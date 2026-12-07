@@ -38,7 +38,7 @@ android {
         ?: "${rootDir}/my-upload-key.jks"
       storeFile = file(keystorePath)
       storePassword = System.getenv("STORE_PASSWORD") ?: keystoreProps.getProperty("storePassword")
-      keyAlias = keystoreProps.getProperty("keyAlias") ?: "upload"
+      keyAlias = System.getenv("KEY_ALIAS") ?: keystoreProps.getProperty("keyAlias") ?: "upload"
       keyPassword = System.getenv("KEY_PASSWORD") ?: keystoreProps.getProperty("keyPassword")
     }
     create("debugConfig") {
