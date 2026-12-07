@@ -11,8 +11,8 @@ class RemoteConfigRepository(
   private val preferences: VeilPreferences
 ) {
   companion object {
-    const val CONFIG_URL = "https://raw.githubusercontent.com/bfactuals/Notes-app/main/config.json"
-    const val VERSION_URL = "https://raw.githubusercontent.com/bfactuals/Notes-app/main/version.json"
+    const val CONFIG_URL = "https://raw.githubusercontent.com/bfactuals/my-apps-config/main/veil-notes-config.json"
+    const val VERSION_URL = "https://raw.githubusercontent.com/bfactuals/my-apps-config/main/veil-notes-version.json"
     const val AUTO_REFRESH_COOLDOWN_MS = 5L * 60L * 1000L // 5 minutes rate limit
     private const val MAX_JSON_BYTES = 256 * 1024 // 256 KB safety cap
   }
