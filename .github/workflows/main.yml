@@ -42,8 +42,22 @@ jobs:
             echo "Decoding release keystore..."
             echo "$KEYSTORE_BASE64" | tr -d '[:space:]' | base64 --decode > "${{ runner.temp }}/veil-upload-key.jks"
             chmod 600 "${{ runner.temp }}/veil-upload-key.jks"
-            keytool -list -keystore "${{ runner.temp }}/veil-upload-key.jks" -storepass "$STORE_PASSWORD" -alias "$KEY_ALIAS" > /dev/null
+            CLEAN_ALIAS=$(printf '%s' "${KEY_ALIAS:-upload}" | tr -d '[:space:]')
+            CLEAN_STORE_PASS=$(printf '%s' "$STORE_PASSWORD" | tr -d '\r\n')
+            CLEAN_KEY_PASS=$(printf '%s' "$KEY_PASSWORD" | tr -d '\r\n')
+            if [ -z "$CLEAN_STORE_PASS" ] || [ -z "$CLEAN_KEY_PASS" ]; then
+              echo "::error::STORE_PASSWORD or KEY_PASSWORD secret is empty."
+              exit 1
+            fi
+            if ! keytool -list -keystore "${{ runner.temp }}/veil-upload-key.jks" -storepass "$CLEAN_STORE_PASS" -alias "$CLEAN_ALIAS" > /dev/null 2>&1; then
+              echo "::error::Keystore verification failed! Check STORE_PASSWORD or KEY_ALIAS (expected alias: $CLEAN_ALIAS)."
+              keytool -list -keystore "${{ runner.temp }}/veil-upload-key.jks" -storepass "$CLEAN_STORE_PASS" -alias "$CLEAN_ALIAS" || true
+              exit 1
+            fi
             export KEYSTORE_PATH="${{ runner.temp }}/veil-upload-key.jks"
+            export STORE_PASSWORD="$CLEAN_STORE_PASS"
+            export KEY_ALIAS="$CLEAN_ALIAS"
+            export KEY_PASSWORD="$CLEAN_KEY_PASS"
             ./gradlew assembleRelease --no-daemon
             echo "BUILT_RELEASE=true" >> "$GITHUB_ENV"
           else
