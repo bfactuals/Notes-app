@@ -33,13 +33,13 @@ android {
           keystorePropsFile.inputStream().use { load(it) }
         }
       }
-      val keystorePath = System.getenv("KEYSTORE_PATH")
+      val keystorePath = System.getenv("KEYSTORE_PATH")?.trim()?.takeIf { it.isNotEmpty() }
         ?: keystoreProps.getProperty("storeFile")?.let { "${rootDir}/$it" }
         ?: "${rootDir}/my-upload-key.jks"
       storeFile = file(keystorePath)
-      storePassword = System.getenv("STORE_PASSWORD") ?: keystoreProps.getProperty("storePassword")
-      keyAlias = System.getenv("KEY_ALIAS") ?: keystoreProps.getProperty("keyAlias") ?: "upload"
-      keyPassword = System.getenv("KEY_PASSWORD") ?: keystoreProps.getProperty("keyPassword")
+      storePassword = System.getenv("STORE_PASSWORD")?.trim() ?: keystoreProps.getProperty("storePassword")
+      keyAlias = System.getenv("KEY_ALIAS")?.trim()?.takeIf { it.isNotEmpty() } ?: keystoreProps.getProperty("keyAlias") ?: "upload"
+      keyPassword = System.getenv("KEY_PASSWORD")?.trim() ?: keystoreProps.getProperty("keyPassword")
     }
     create("debugConfig") {
       storeFile = file("${rootDir}/debug.keystore")

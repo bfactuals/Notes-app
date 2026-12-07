@@ -26,6 +26,8 @@ jobs:
 
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: wrapper
 
       - name: Build Signed Release or Debug APK
         env:
@@ -37,8 +39,10 @@ jobs:
           sed -i 's/\r$//' gradlew
           chmod +x gradlew
           if [ -n "$KEYSTORE_BASE64" ] && [ "${{ github.event_name }}" != "pull_request" ]; then
+            echo "Decoding release keystore..."
             echo "$KEYSTORE_BASE64" | tr -d '[:space:]' | base64 --decode > "${{ runner.temp }}/veil-upload-key.jks"
             chmod 600 "${{ runner.temp }}/veil-upload-key.jks"
+            keytool -list -keystore "${{ runner.temp }}/veil-upload-key.jks" -storepass "$STORE_PASSWORD" -alias "$KEY_ALIAS" > /dev/null
             export KEYSTORE_PATH="${{ runner.temp }}/veil-upload-key.jks"
             ./gradlew assembleRelease --no-daemon
             echo "BUILT_RELEASE=true" >> "$GITHUB_ENV"
