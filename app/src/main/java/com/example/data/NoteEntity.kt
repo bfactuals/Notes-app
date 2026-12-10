@@ -18,5 +18,10 @@ data class NoteEntity(
   val reminderTime: Long = 0L,
   val sortOrder: Int = 0,
   val createdAt: Long = System.currentTimeMillis(),
-  val updatedAt: Long = System.currentTimeMillis()
+  val updatedAt: Long = System.currentTimeMillis(),
+  val isLinkCard: Boolean = false,
+  val sourcePlatform: String = "",
+  val cleanUrl: String = "",
+  val intentTag: String = "",
+  val reasonNote: String = ""
 )

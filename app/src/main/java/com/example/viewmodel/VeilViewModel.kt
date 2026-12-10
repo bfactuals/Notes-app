@@ -3,37 +3,45 @@ package com.example.viewmodel
 import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
-import com.example.BuildConfig
-import com.example.data.AppUpdateDownloader
+import com.example.data.AppIntegrityGuard
 import com.example.data.NoteEntity
 import com.example.data.NoteExtrasCodec
-import com.example.data.NoteExtrasData
 import com.example.data.NoteReminderScheduler
 import com.example.data.NoteRepository
-import com.example.data.NoteVersionSnapshot
 import com.example.data.ProFeaturesConfig
+import com.example.data.StickyNoteNotificationHelper
 import com.example.data.RemoteConfig
 import com.example.data.RemoteConfigRepository
-import com.example.data.RemoteConfigValidator
 import com.example.data.RemoteVersionInfo
-import com.example.data.RichSpanData
 import com.example.data.UpdateDownloadState
-import com.example.data.VeilBackupCrypto
+import android.net.Uri
+import com.example.data.NoteExtrasData
+import com.example.data.NoteImageHelper
+import com.example.data.BackupPreferences
+import com.example.data.DriveBackupConfigState
+import com.example.data.SmartLinkUtils
 import com.example.data.VeilDatabase
 import com.example.data.VeilPreferences
-import kotlinx.coroutines.Job
+import com.example.share.VeilPackageCodec
+import com.example.workspace.PcWorkspaceServer
+import com.example.workspace.PcWorkspaceState
+import com.example.workspace.WorkspaceStreamMessage
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.withContext
+import java.io.File
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 
 class VeilViewModel(application: Application) : AndroidViewModel(application) {
   companion object {
@@ -41,31 +49,60 @@ class VeilViewModel(application: Application) : AndroidViewModel(application) {
     private const val SELF_DESTRUCT_CHECK_INTERVAL_MS = 30_000L
   }
 
-  private val repository: NoteRepository
-  private val preferences: VeilPreferences
-  private val remoteConfigRepository: RemoteConfigRepository
-  private var updateDownloadJob: Job? = null
+  internal val repository: NoteRepository
+  internal val preferences: VeilPreferences
+  internal val backupPreferences: BackupPreferences
+  internal val remoteConfigRepository: RemoteConfigRepository
+  internal var updateDownloadJob: Job? = null
+  private val pcWorkspaceServer: PcWorkspaceServer by lazy {
+    PcWorkspaceServer(
+      appContext = getApplication(),
+      unlockedNotesProvider = { activeNotes.value },
+      onSaveMessageToNote = { msg -> persistWorkspaceMessageAsNote(msg) }
+    )
+  }
+  val pcWorkspaceState: StateFlow<PcWorkspaceState> get() = pcWorkspaceServer.state
 
-  // Tracks last offered clipboard string in session so dismissed/saved snippets aren't re-prompted
-  private var lastHandledClipboardText: String? = null
+  private val _hasRoomLoaded = MutableStateFlow(false)
+  private val _hasSeededChecked = MutableStateFlow(false)
+
+  val isLoading: StateFlow<Boolean> = combine(
+    _hasRoomLoaded,
+    _hasSeededChecked
+  ) { roomLoaded, seedChecked ->
+    !roomLoaded || !seedChecked
+  }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), true)
+
+  private val _isAppIntegrityTrusted = MutableStateFlow(true)
+  val isAppIntegrityTrusted: StateFlow<Boolean> = _isAppIntegrityTrusted
 
   init {
+    val integrity = AppIntegrityGuard.verifyAppIntegrity(application)
+    _isAppIntegrityTrusted.value = integrity.isTrusted
     val db = VeilDatabase.getDatabase(application)
     repository = NoteRepository(db.noteDao())
     preferences = VeilPreferences(application)
+    backupPreferences = BackupPreferences(application)
     remoteConfigRepository = RemoteConfigRepository(preferences)
     NoteReminderScheduler.ensureNotificationChannel(application)
+    StickyNoteNotificationHelper.ensureChannel(application)
     viewModelScope.launch {
       preferences.ensureFirstInstallTimeRecorded()
       _remoteConfig.value = remoteConfigRepository.loadCachedConfig()
-      refreshRemoteData(force = false)
+      if (integrity.isTrusted) {
+        refreshRemoteData(force = false)
+      }
     }
-    seedWelcomeNoteIfFirstLaunch()
+    viewModelScope.launch {
+      VeilWelcomeSeeder.seedWelcomeNoteIfFirstLaunch(repository, preferences)
+      _hasSeededChecked.value = true
+    }
     runStartupMaintenance()
     startPeriodicSelfDestructWatcher()
   }
 
   val activeNotes: StateFlow<List<NoteEntity>> = repository.activeNotes
+    .onEach { _hasRoomLoaded.value = true }
     .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
   val hiddenNotes: StateFlow<List<NoteEntity>> = repository.hiddenNotes
@@ -82,6 +119,15 @@ class VeilViewModel(application: Application) : AndroidViewModel(application) {
 
   val themeMode: StateFlow<String> = preferences.themeMode
     .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), "system")
+
+  val accentColor: StateFlow<String> = preferences.accentColor
+    .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), "indigo")
+
+  val isIndigoSolid: StateFlow<Boolean> = preferences.isIndigoSolid
+    .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
+
+  val driveBackupConfig: StateFlow<DriveBackupConfigState> = backupPreferences.configState
+    .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), DriveBackupConfigState())
 
   val secretPasswordHash: StateFlow<String> = preferences.secretPasswordHash
     .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), "")
@@ -102,7 +148,7 @@ class VeilViewModel(application: Application) : AndroidViewModel(application) {
     .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), true)
 
   val moveTickedToBottom: StateFlow<Boolean> = preferences.moveTickedToBottom
-    .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
+    .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), true)
 
   val hapticFeedbackEnabled: StateFlow<Boolean> = preferences.hapticFeedbackEnabled
     .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), true)
@@ -119,7 +165,7 @@ class VeilViewModel(application: Application) : AndroidViewModel(application) {
   val proGiftClaimed: StateFlow<Boolean> = preferences.proGiftClaimed
     .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
 
-  private val _proCelebrationEvent = MutableStateFlow(0)
+  internal val _proCelebrationEvent = MutableStateFlow(0)
   val proCelebrationEvent: StateFlow<Int> = _proCelebrationEvent
 
   val fontSize: StateFlow<String> = preferences.fontSize
@@ -128,29 +174,28 @@ class VeilViewModel(application: Application) : AndroidViewModel(application) {
   val fontStyle: StateFlow<String> = preferences.fontStyle
     .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), "sans")
 
-  // Remote Config, Announcements, Star Nudge & Update System State
-  private val _remoteConfig = MutableStateFlow(RemoteConfig())
+  internal val _remoteConfig = MutableStateFlow(RemoteConfig())
   val remoteConfig: StateFlow<RemoteConfig> = _remoteConfig
 
-  private val _isRefreshingConfig = MutableStateFlow(false)
+  internal val _isRefreshingConfig = MutableStateFlow(false)
   val isRefreshingConfig: StateFlow<Boolean> = _isRefreshingConfig
 
-  private val _remoteVersionInfo = MutableStateFlow<RemoteVersionInfo?>(null)
+  internal val _remoteVersionInfo = MutableStateFlow<RemoteVersionInfo?>(null)
   val remoteVersionInfo: StateFlow<RemoteVersionInfo?> = _remoteVersionInfo
 
-  private val _availableUpdate = MutableStateFlow<RemoteVersionInfo?>(null)
+  internal val _availableUpdate = MutableStateFlow<RemoteVersionInfo?>(null)
   val availableUpdate: StateFlow<RemoteVersionInfo?> = _availableUpdate
 
-  private val _isMandatoryUpdate = MutableStateFlow(false)
+  internal val _isMandatoryUpdate = MutableStateFlow(false)
   val isMandatoryUpdate: StateFlow<Boolean> = _isMandatoryUpdate
 
-  private val _isOptionalUpdateDismissed = MutableStateFlow(false)
+  internal val _isOptionalUpdateDismissed = MutableStateFlow(false)
   val isOptionalUpdateDismissed: StateFlow<Boolean> = _isOptionalUpdateDismissed
 
-  private val _updateDownloadState = MutableStateFlow<UpdateDownloadState>(UpdateDownloadState.Idle)
+  internal val _updateDownloadState = MutableStateFlow<UpdateDownloadState>(UpdateDownloadState.Idle)
   val updateDownloadState: StateFlow<UpdateDownloadState> = _updateDownloadState
 
-  private val _qrReachableMap = MutableStateFlow<Map<String, Boolean>>(emptyMap())
+  internal val _qrReachableMap = MutableStateFlow<Map<String, Boolean>>(emptyMap())
   val qrReachableMap: StateFlow<Map<String, Boolean>> = _qrReachableMap
 
   val dismissedAnnouncementHash: StateFlow<String> = preferences.dismissedAnnouncementHash
@@ -165,6 +210,39 @@ class VeilViewModel(application: Application) : AndroidViewModel(application) {
   val giftProMilestoneDismissed: StateFlow<Boolean> = preferences.giftProMilestoneDismissed
     .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), true)
 
+  val dismissedPromoId: StateFlow<String> = preferences.dismissedPromoId
+    .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), "")
+
+  val dismissedTelegramPopupId: StateFlow<String> = preferences.dismissedTelegramPopupId
+    .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), "")
+
+  val telegramPopupRemindAfterMs: StateFlow<Long> = preferences.telegramPopupRemindAfterMs
+    .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), 0L)
+
+  val showNotePills: StateFlow<Boolean> = preferences.showNotePills
+    .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), true)
+
+  val showTopFilterTabs: StateFlow<Boolean> = preferences.showTopFilterTabs
+    .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
+
+  val swipeToArchive: StateFlow<Boolean> = preferences.swipeToArchive
+    .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
+
+  val showTransferIconOnHome: StateFlow<Boolean> = preferences.showTransferIconOnHome
+    .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), true)
+
+  val quickIntentChipsOnLinkShare: StateFlow<Boolean> = preferences.quickIntentChipsOnLinkShare
+    .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), true)
+
+  val showLockIconOnLockedCards: StateFlow<Boolean> = preferences.showLockIconOnLockedCards
+    .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
+
+  val quickIntentTags: StateFlow<List<String>> = preferences.quickIntentTags
+    .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), SmartLinkUtils.QUICK_INTENT_TAGS)
+
+  val hdImageEnabled: StateFlow<Boolean> = preferences.hdImageEnabled
+    .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
+
   val allLabels: StateFlow<List<String>> = combine(
     repository.activeNotes,
     repository.archivedNotes,
@@ -177,14 +255,21 @@ class VeilViewModel(application: Application) : AndroidViewModel(application) {
     (saved + fromNotes).distinct().sortedBy { it.lowercase() }
   }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
-  // UI state
   private val _searchQuery = MutableStateFlow("")
   val searchQuery: StateFlow<String> = _searchQuery
 
   private val _areHiddenNotesRevealed = MutableStateFlow(false)
   val areHiddenNotesRevealed: StateFlow<Boolean> = _areHiddenNotesRevealed
 
-  // "notes", "reminders", "labels"
+  private val _isStealthEditorOpen = MutableStateFlow(false)
+
+  val isStealthSessionActive: StateFlow<Boolean> = combine(
+    _areHiddenNotesRevealed,
+    _isStealthEditorOpen
+  ) { vaultRevealed, editorSecured ->
+    vaultRevealed || editorSecured
+  }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
+
   private val _currentDrawerScreen = MutableStateFlow("notes")
   val currentDrawerScreen: StateFlow<String> = _currentDrawerScreen
 
@@ -194,14 +279,49 @@ class VeilViewModel(application: Application) : AndroidViewModel(application) {
   private val _selectedNoteIds = MutableStateFlow<Set<Long>>(emptySet())
   val selectedNoteIds: StateFlow<Set<Long>> = _selectedNoteIds
 
+  private val _pendingIncomingVeilFile = MutableStateFlow<File?>(null)
+  val pendingIncomingVeilFile: StateFlow<File?> = _pendingIncomingVeilFile.asStateFlow()
+
+  fun enqueueIncomingVeilFile(file: File) {
+    _pendingIncomingVeilFile.value = file
+  }
+
+  fun consumeIncomingVeilFile() {
+    _pendingIncomingVeilFile.value = null
+  }
+
   private fun runStartupMaintenance() {
     viewModelScope.launch(Dispatchers.IO) {
+      migrateLegacyUrlOnlyNotesIfNeeded()
       purgeExpiredSelfDestructNotesNow()
-      val config = preferences.proFeatures.first()
-      if (config.autoEmptyTrashEnabled) {
-        purgeExpiredTrashNotesNow()
+      purgeExpiredTrashNotesNow()
+    }
+  }
+
+  private suspend fun migrateLegacyUrlOnlyNotesIfNeeded() {
+    if (preferences.hasMigratedLegacyLinks.first()) return
+    val allNotes = repository.getAllNotesSnapshot()
+    allNotes.forEach { note ->
+      val extras = NoteExtrasCodec.decode(note.checklistJson)
+      val legacyLink = SmartLinkUtils.detectLegacyUrlOnlyLink(note, extras)
+      if (legacyLink != null) {
+        val nextExtrasJson = NoteExtrasCodec.encode(extras.copy(savedLink = legacyLink))
+        val nextTitle = legacyLink.reason.ifBlank { legacyLink.domain }
+        repository.updateNote(
+          note.copy(
+            title = nextTitle,
+            content = "",
+            checklistJson = nextExtrasJson,
+            isLinkCard = true,
+            sourcePlatform = legacyLink.platformId,
+            cleanUrl = legacyLink.cleanUrl,
+            intentTag = note.intentTag.ifBlank { legacyLink.intentTag },
+            reasonNote = note.reasonNote.ifBlank { legacyLink.reason }
+          )
+        )
       }
     }
+    preferences.markLegacyLinksMigrated()
   }
 
   private fun startPeriodicSelfDestructWatcher() {
@@ -216,138 +336,9 @@ class VeilViewModel(application: Application) : AndroidViewModel(application) {
   fun onAppForegrounded() {
     viewModelScope.launch(Dispatchers.IO) {
       purgeExpiredSelfDestructNotesNow()
-      val config = preferences.proFeatures.first()
-      if (config.autoEmptyTrashEnabled) {
-        purgeExpiredTrashNotesNow()
-      }
+      purgeExpiredTrashNotesNow()
     }
     refreshRemoteData(force = false)
-  }
-
-  fun refreshRemoteData(force: Boolean = false, onFinished: ((Boolean) -> Unit)? = null) {
-    viewModelScope.launch {
-      if (force) {
-        _isRefreshingConfig.value = true
-      }
-      var fetchedFresh = false
-      try {
-        val (cfg, cfgUpdated) = remoteConfigRepository.fetchConfig(force)
-        _remoteConfig.value = cfg
-        fetchedFresh = cfgUpdated
-
-        val qrUrl = cfg.support.qrImageUrl
-        if (cfg.support.enabled && cfg.support.upiEnabled && qrUrl.isNotEmpty()) {
-          if (force || !_qrReachableMap.value.containsKey(qrUrl)) {
-            val reachable = remoteConfigRepository.isImageUrlReachable(qrUrl)
-            _qrReachableMap.update { it + (qrUrl to reachable) }
-          }
-        }
-
-        val verInfo = remoteConfigRepository.fetchVersionInfo(force)
-        _remoteVersionInfo.value = verInfo
-        evaluateVersionUpdate(verInfo, reopenIfOptional = force)
-      } finally {
-        if (force) {
-          _isRefreshingConfig.value = false
-        }
-        onFinished?.invoke(fetchedFresh)
-      }
-    }
-  }
-
-  private fun evaluateVersionUpdate(info: RemoteVersionInfo?, reopenIfOptional: Boolean) {
-    if (info == null || !RemoteConfigValidator.isValidHttpsUrl(info.updateUrl)) {
-      _availableUpdate.value = null
-      _isMandatoryUpdate.value = false
-      return
-    }
-    val installedCode = BuildConfig.VERSION_CODE
-    val installedName = BuildConfig.VERSION_NAME
-    val newerByCode = info.versionCode > installedCode
-    val newerByName = info.latestVersion.isNotBlank() &&
-      RemoteConfigValidator.compareVersions(info.latestVersion, installedName) > 0
-    val hasUpdate = newerByCode || newerByName
-
-    if (!hasUpdate) {
-      _availableUpdate.value = null
-      _isMandatoryUpdate.value = false
-      return
-    }
-
-    val belowMin = info.minVersion.isNotBlank() &&
-      RemoteConfigValidator.compareVersions(installedName, info.minVersion) < 0
-    val mandatory = info.forceUpdate || belowMin
-
-    _availableUpdate.value = info
-    _isMandatoryUpdate.value = mandatory
-    if (mandatory || reopenIfOptional) {
-      _isOptionalUpdateDismissed.value = false
-    }
-  }
-
-  fun checkQrReachability(url: String) {
-    if (url.isBlank() || _qrReachableMap.value.containsKey(url)) return
-    viewModelScope.launch {
-      val reachable = remoteConfigRepository.isImageUrlReachable(url)
-      _qrReachableMap.update { it + (url to reachable) }
-    }
-  }
-
-  fun dismissAnnouncement(hash: String) {
-    if (hash.isBlank()) return
-    viewModelScope.launch { preferences.dismissAnnouncement(hash) }
-  }
-
-  fun dismissStarNudge() {
-    viewModelScope.launch { preferences.dismissStarNudge() }
-  }
-
-  fun dismissGiftProMilestone() {
-    viewModelScope.launch { preferences.dismissGiftProMilestone() }
-  }
-
-  fun dismissOptionalUpdate() {
-    if (!_isMandatoryUpdate.value) {
-      _isOptionalUpdateDismissed.value = true
-    }
-  }
-
-  fun reopenUpdateDialog() {
-    if (_availableUpdate.value != null) {
-      _isOptionalUpdateDismissed.value = false
-    }
-  }
-
-  fun startApkUpdateDownload() {
-    val update = _availableUpdate.value ?: return
-    if (_updateDownloadState.value is UpdateDownloadState.Downloading ||
-      _updateDownloadState.value is UpdateDownloadState.Verifying
-    ) {
-      return
-    }
-    updateDownloadJob?.cancel()
-    updateDownloadJob = viewModelScope.launch {
-      AppUpdateDownloader.downloadAndVerifyApk(
-        context = getApplication(),
-        updateUrl = update.updateUrl,
-        expectedSha256 = update.sha256,
-        onStateChange = { state ->
-          _updateDownloadState.value = state
-        }
-      )
-    }
-  }
-
-  fun installDownloadedApk(): String? {
-    val ready = _updateDownloadState.value as? UpdateDownloadState.ReadyToInstall
-      ?: return "Update package is not ready yet."
-    return AppUpdateDownloader.launchPackageInstaller(getApplication(), ready.apkFile)
-  }
-
-  fun resetUpdateDownloadState() {
-    updateDownloadJob?.cancel()
-    updateDownloadJob = null
-    _updateDownloadState.value = UpdateDownloadState.Idle
   }
 
   private suspend fun purgeExpiredSelfDestructNotesNow() {
@@ -356,14 +347,13 @@ class VeilViewModel(application: Application) : AndroidViewModel(application) {
     allNotes.forEach { note ->
       val extras = NoteExtrasCodec.decode(note.checklistJson)
       if (extras.expiresAt > 0L && extras.expiresAt <= now) {
-        // Permanently delete bypassing Trash
         NoteReminderScheduler.cancelReminder(getApplication(), note.id)
         repository.deleteNoteById(note.id)
       }
     }
   }
 
-  private suspend fun purgeExpiredTrashNotesNow() {
+  internal suspend fun purgeExpiredTrashNotesNow() {
     val now = System.currentTimeMillis()
     val cutoff = now - THIRTY_DAYS_MS
     val allNotes = repository.getAllNotesSnapshot()
@@ -379,119 +369,10 @@ class VeilViewModel(application: Application) : AndroidViewModel(application) {
     }
   }
 
-  fun shouldOfferClipboardText(text: String): Boolean {
-    val trimmed = text.trim()
-    if (trimmed.isEmpty() || trimmed == lastHandledClipboardText) return false
-    val alreadyExists = (activeNotes.value + hiddenNotes.value + archivedNotes.value).any { n ->
-      n.content.trim() == trimmed || n.title.trim() == trimmed
-    }
-    return !alreadyExists
+  internal fun triggerThemeSwitchShimmer() {
+    // Theme colors animate smoothly via VeilThemeTokens without flashing skeleton loaders.
   }
 
-  fun markClipboardTextHandled(text: String) {
-    lastHandledClipboardText = text.trim()
-  }
-
-  fun quickSaveClipboardNote(text: String) {
-    val trimmed = text.trim()
-    if (trimmed.isEmpty()) return
-    lastHandledClipboardText = trimmed
-    viewModelScope.launch {
-      val now = System.currentTimeMillis()
-      val defaultCol = preferences.defaultNoteColor.first()
-      val lines = trimmed.lines().map { it.trim() }.filter { it.isNotEmpty() }
-      val autoTitle = if (lines.size > 1 && lines.first().length <= 60) lines.first() else ""
-      val autoContent = if (autoTitle.isNotEmpty()) trimmed.substringAfter("\n").trim() else trimmed
-      val nextSortOrder = repository.getMinSortOrder() - 1
-      val newNote = NoteEntity(
-        title = autoTitle,
-        content = autoContent,
-        color = defaultCol,
-        sortOrder = nextSortOrder,
-        createdAt = now,
-        updatedAt = now
-      )
-      val newId = repository.insertNote(newNote)
-      preferences.incrementTotalNotesCreated()
-      val existingOrder = preferences.customNoteOrder.first()
-      if (existingOrder.isNotEmpty()) {
-        preferences.setCustomNoteOrder(listOf(newId) + existingOrder)
-      }
-    }
-  }
-
-  private fun seedWelcomeNoteIfFirstLaunch() {
-    viewModelScope.launch {
-      val alreadySeeded = preferences.hasSeededWelcome.first()
-      if (!alreadySeeded) {
-        preferences.markWelcomeSeeded()
-        val now = System.currentTimeMillis()
-        val body = buildString {
-          appendLine("1. Everyday Features")
-          appendLine("• Format notes seamlessly with Bold, Italic, Underline, Strikethrough, Highlight, and Headings using the Aa bar — zero raw symbols.")
-          appendLine("• Tap + in the editor to attach photos, extract text from images (OCR), start a checklist, sketch full-page or inline, or dictate voice notes.")
-          appendLine("• Long-press an inline Draw Box to resize smoothly, or swipe cards on Home to archive.")
-          appendLine("• Use Read Mode from the editor menu for distraction-free scrolling with clickable links.")
-          appendLine()
-          appendLine("2. Secret Vault Instructions")
-          appendLine("• Create Secret Code: Open Settings and tap \"Version 1.1\" 5 times rapidly.")
-          appendLine("• Change Secret Code: Once set, 5 taps does nothing — tap \"Version 1.1\" 7 times rapidly and verify your old code first.")
-          appendLine("• Silently Hide / Unhide a Note: Press and hold (1.5 seconds) on the Pin icon inside any note.")
-          appendLine("• Open Hidden Notes: Type your exact Secret Code in the Search Bar and press Enter / Search. Clear the search to hide them again.")
-          appendLine("• Encrypted Backups: Exported backups are AES-GCM encrypted and always require your password to open or restore.")
-          appendLine()
-          append("⚠️ PRIVACY REMINDER: Once you've memorized these steps, delete this note (and empty your Trash) so nobody else can ever discover the hidden features of this app.")
-        }
-
-        // Clean WYSIWYG rich spans & H2 section headings (zero Markdown syntax symbols)
-        val spans = mutableListOf<RichSpanData>()
-        fun addSpan(target: String, style: String) {
-          val idx = body.indexOf(target)
-          if (idx >= 0) spans.add(RichSpanData(idx, idx + target.length, style))
-        }
-        addSpan("Bold", "b")
-        addSpan("Italic", "i")
-        addSpan("Underline", "u")
-        addSpan("Strikethrough", "s")
-        addSpan("Highlight", "hl")
-        addSpan("Create Secret Code:", "b")
-        addSpan("Change Secret Code:", "b")
-        addSpan("Silently Hide / Unhide a Note:", "b")
-        addSpan("Open Hidden Notes:", "b")
-        addSpan("Encrypted Backups:", "b")
-        addSpan("⚠️ PRIVACY REMINDER:", "b")
-        addSpan("⚠️ PRIVACY REMINDER:", "hl")
-
-        val headings = mapOf(
-          0 to 2, // "1. Everyday Features" -> H2
-          6 to 2  // "2. Secret Vault Instructions" -> H2
-        )
-
-        val welcomeExtras = NoteExtrasCodec.encode(
-          NoteExtrasData(
-            richSpans = spans,
-            lineHeadings = headings
-          )
-        )
-
-        val welcomeNote = NoteEntity(
-          title = "Welcome to Veil — Quick Guide",
-          content = body,
-          color = "lavender",
-          isPinned = true,
-          checklistJson = welcomeExtras,
-          createdAt = now,
-          updatedAt = now
-        )
-        repository.insertNote(welcomeNote)
-      }
-    }
-  }
-
-  /**
-   * Plain search typing: never auto-reveals hidden notes while typing.
-   * Clearing the search immediately hides unlocked notes again.
-   */
   fun setSearchQuery(query: String) {
     _searchQuery.value = query
     if (query.isEmpty()) {
@@ -499,10 +380,6 @@ class VeilViewModel(application: Application) : AndroidViewModel(application) {
     }
   }
 
-  /**
-   * Explicitly triggered only when the user presses Enter / Search on the keyboard.
-   * Silently unlocks hidden notes if the exact code matches; gives zero feedback otherwise.
-   */
   fun submitSearch() {
     val candidate = _searchQuery.value.trim()
     if (candidate.isEmpty()) {
@@ -523,7 +400,12 @@ class VeilViewModel(application: Application) : AndroidViewModel(application) {
 
   fun panicHide() {
     _areHiddenNotesRevealed.value = false
+    _isStealthEditorOpen.value = false
     _searchQuery.value = ""
+  }
+
+  fun setStealthEditorOpen(open: Boolean) {
+    _isStealthEditorOpen.value = open
   }
 
   fun setDrawerScreen(screen: String, labelFilter: String? = null) {
@@ -566,451 +448,136 @@ class VeilViewModel(application: Application) : AndroidViewModel(application) {
     _selectedNoteIds.value = emptySet()
   }
 
-  fun setThemeMode(mode: String) {
-    viewModelScope.launch { preferences.setThemeMode(mode) }
-  }
-
-  fun setSecretPassword(password: String) {
-    viewModelScope.launch { preferences.setSecretPassword(password) }
-  }
-
-  fun setGridView(isGrid: Boolean) {
-    viewModelScope.launch { preferences.setGridView(isGrid) }
-  }
-
-  fun setDefaultNoteColor(color: String) {
-    viewModelScope.launch { preferences.setDefaultNoteColor(color) }
-  }
-
-  fun setSortOrder(order: String) {
-    viewModelScope.launch { preferences.setSortOrder(order) }
-  }
-
-  fun updateCustomNoteOrder(orderedIds: List<Long>) {
-    viewModelScope.launch {
-      repository.updateNotePositions(orderedIds)
-      preferences.setSortOrder("custom")
-      preferences.setCustomNoteOrder(orderedIds)
+  fun startPcWorkspace() {
+    viewModelScope.launch(Dispatchers.IO) {
+      pcWorkspaceServer.start()
     }
   }
 
-  fun setEnableSharing(enabled: Boolean) {
-    viewModelScope.launch { preferences.setEnableSharing(enabled) }
-  }
-
-  fun setMoveTickedToBottom(enabled: Boolean) {
-    viewModelScope.launch { preferences.setMoveTickedToBottom(enabled) }
-  }
-
-  fun setHapticFeedbackEnabled(enabled: Boolean) {
-    viewModelScope.launch { preferences.setHapticFeedbackEnabled(enabled) }
-  }
-
-  // Pro Features setters & Free Gift experience
-  fun claimFreeProGift() {
-    viewModelScope.launch {
-      preferences.claimProGift()
-      _proCelebrationEvent.update { it + 1 }
-      withContext(Dispatchers.IO) { purgeExpiredTrashNotesNow() }
+  fun stopPcWorkspace() {
+    viewModelScope.launch(Dispatchers.IO) {
+      pcWorkspaceServer.stopAndWipe()
     }
   }
 
-  fun dismissProGift() {
-    viewModelScope.launch {
-      preferences.dismissProGift()
-    }
+  fun sendPcWorkspaceText(text: String) {
+    pcWorkspaceServer.sendMobileText(text)
   }
 
-  fun setAllProFeatures(enabled: Boolean) {
+  fun sendPcWorkspaceImage(uri: Uri, onComplete: (Result<Unit>) -> Unit) {
     viewModelScope.launch {
-      val wasClaimedBefore = preferences.proGiftClaimed.first()
-      preferences.setAllProFeatures(enabled)
-      if (enabled) {
-        if (!wasClaimedBefore) {
-          _proCelebrationEvent.update { it + 1 }
-        }
-        withContext(Dispatchers.IO) { purgeExpiredTrashNotesNow() }
+      val result = withContext(Dispatchers.IO) {
+        pcWorkspaceServer.sendMobileImageFromUri(uri)
       }
+      onComplete(result)
     }
   }
 
-  fun setProSelfDestruct(enabled: Boolean) {
-    viewModelScope.launch { preferences.setProSelfDestruct(enabled) }
-  }
-
-  fun setProInlineCalc(enabled: Boolean) {
-    viewModelScope.launch { preferences.setProInlineCalc(enabled) }
-  }
-
-  fun setProAutoEmptyTrash(enabled: Boolean) {
-    viewModelScope.launch {
-      preferences.setProAutoEmptyTrash(enabled)
-      if (enabled) {
-        withContext(Dispatchers.IO) { purgeExpiredTrashNotesNow() }
-      }
+  fun deletePcWorkspaceMessage(messageId: String) {
+    viewModelScope.launch(Dispatchers.IO) {
+      pcWorkspaceServer.deleteMessage(messageId)
     }
   }
 
-  fun setProCodeBlocks(enabled: Boolean) {
-    viewModelScope.launch { preferences.setProCodeBlocks(enabled) }
+  fun savePcWorkspaceMessageAsNote(messageId: String) {
+    viewModelScope.launch(Dispatchers.IO) {
+      pcWorkspaceServer.saveMessageToNote(messageId)
+    }
   }
 
-  fun setProVersionHistory(enabled: Boolean) {
-    viewModelScope.launch { preferences.setProVersionHistory(enabled) }
-  }
-
-  fun setProClipboardPill(enabled: Boolean) {
-    viewModelScope.launch { preferences.setProClipboardPill(enabled) }
-  }
-
-  fun setProAutoCategories(enabled: Boolean) {
-    viewModelScope.launch { preferences.setProAutoCategories(enabled) }
-  }
-
-  // Typography setters
-  fun setFontSize(size: String) {
-    viewModelScope.launch { preferences.setFontSize(size) }
-  }
-
-  fun setFontStyle(style: String) {
-    viewModelScope.launch { preferences.setFontStyle(style) }
-  }
-
-  fun saveNote(
-    id: Long = 0L,
-    title: String,
-    content: String,
-    color: String,
-    isPinned: Boolean,
-    isHidden: Boolean,
-    labels: String,
-    checklistJson: String,
-    reminderTime: Long
-  ) {
-    viewModelScope.launch {
+  private fun persistWorkspaceMessageAsNote(msg: WorkspaceStreamMessage) {
+    viewModelScope.launch(Dispatchers.IO) {
       val now = System.currentTimeMillis()
-      val parsedLabels = labels.split(",").map { it.trim() }.filter { it.isNotEmpty() }
-      parsedLabels.forEach { preferences.addSavedLabel(it) }
+      val nextSort = repository.getMinSortOrder() - 1
+      val defaultColor = preferences.defaultNoteColor.first()
+      val savedImagePaths = mutableListOf<String>()
+      val tmpPath = msg.imageFilePath
+      if (tmpPath != null) {
+        val srcFile = File(tmpPath)
+        if (srcFile.exists()) {
+          val destDir = File(getApplication<Application>().filesDir, "note_images").apply { mkdirs() }
+          val ext = srcFile.extension.ifBlank { "jpg" }
+          val destFile = File(destDir, "ws_${now}_${msg.id.take(6)}.$ext")
+          runCatching {
+            srcFile.copyTo(destFile, overwrite = true)
+            savedImagePaths.add(destFile.absolutePath)
+          }
+        }
+      }
+      val extrasJson = if (savedImagePaths.isNotEmpty()) {
+        NoteExtrasCodec.encode(NoteExtrasData(images = savedImagePaths))
+      } else {
+        ""
+      }
+      val noteTitle = if (savedImagePaths.isNotEmpty()) {
+        "Workspace Image"
+      } else {
+        msg.text.lineSequence().firstOrNull { it.isNotBlank() }?.trim()?.take(48).orEmpty()
+      }
+      val entity = NoteEntity(
+        title = noteTitle,
+        content = msg.text,
+        color = defaultColor,
+        isPinned = false,
+        isHidden = false,
+        checklistJson = extrasJson,
+        sortOrder = nextSort,
+        createdAt = now,
+        updatedAt = now
+      )
+      val newId = repository.insertNote(entity)
+      preferences.incrementTotalNotesCreated()
+      val existingOrder = preferences.customNoteOrder.first()
+      if (existingOrder.isNotEmpty()) {
+        preferences.setCustomNoteOrder(listOf(newId) + existingOrder)
+      }
+      scheduleDebouncedDriveBackupIfEnabled()
+    }
+  }
 
-      if (id == 0L) {
-        val nextSortOrder = repository.getMinSortOrder() - 1
-        val note = NoteEntity(
-          title = title,
-          content = content,
-          color = color,
-          isPinned = isPinned,
-          isHidden = isHidden,
-          labels = parsedLabels.joinToString(", "),
-          checklistJson = checklistJson,
-          reminderTime = reminderTime,
-          sortOrder = nextSortOrder,
+  fun importSharedNote(imported: NoteEntity, onDone: (Long) -> Unit = {}) {
+    viewModelScope.launch {
+      val resolvedId = withContext(Dispatchers.IO) {
+        val targetFingerprint = VeilPackageCodec.computeNoteFingerprint(imported)
+        val existingMatch = repository.getAllNotesSnapshot()
+          .firstOrNull { candidate ->
+            !candidate.isTrashed && VeilPackageCodec.computeNoteFingerprint(candidate) == targetFingerprint
+          }
+        if (existingMatch != null) {
+          return@withContext existingMatch.id
+        }
+
+        val now = System.currentTimeMillis()
+        val nextSort = repository.getMinSortOrder() - 1
+        val extras = NoteExtrasCodec.decode(imported.checklistJson)
+        val shouldHideInVault = imported.isHidden || extras.isBiometricLocked
+        val cleanNote = imported.copy(
+          id = 0L,
+          isArchived = false,
+          isTrashed = false,
+          isHidden = shouldHideInVault,
+          sortOrder = nextSort,
           createdAt = now,
           updatedAt = now
         )
-        val newId = repository.insertNote(note)
+        val id = repository.insertNote(cleanNote)
         preferences.incrementTotalNotesCreated()
-        syncNativeReminder(newId, title, content, checklistJson, reminderTime)
+        cleanNote.labels.split(",").map { it.trim() }.filter { it.isNotEmpty() }.forEach {
+          preferences.addSavedLabel(it)
+        }
         val existingOrder = preferences.customNoteOrder.first()
         if (existingOrder.isNotEmpty()) {
-          preferences.setCustomNoteOrder(listOf(newId) + existingOrder)
+          preferences.setCustomNoteOrder(listOf(id) + existingOrder)
         }
-      } else {
-        val existing = repository.getNoteById(id)
-        if (existing != null) {
-          val proCfg = preferences.proFeatures.first()
-          val incomingExtras = NoteExtrasCodec.decode(checklistJson)
-          val oldExtras = NoteExtrasCodec.decode(existing.checklistJson)
-
-          // Local Version History: record lightweight snapshot of previous state on meaningful edit (max 5)
-          val finalExtras = if (proCfg.versionHistoryEnabled) {
-            val prevHadText = existing.title.isNotBlank() || existing.content.isNotBlank()
-            val meaningfulChange = prevHadText &&
-              (existing.title.trim() != title.trim() || existing.content.trim() != content.trim())
-            if (meaningfulChange) {
-              val snapshot = NoteVersionSnapshot(
-                timestamp = existing.updatedAt.takeIf { it > 0L } ?: now,
-                title = existing.title,
-                content = existing.content,
-                richSpans = oldExtras.richSpans,
-                lineHeadings = oldExtras.lineHeadings
-              )
-              val mergedHistory = (listOf(snapshot) + oldExtras.versionHistory)
-                .distinctBy { "${it.title}\u0000${it.content}" }
-                .take(5)
-              incomingExtras.copy(versionHistory = mergedHistory)
-            } else {
-              incomingExtras.copy(versionHistory = oldExtras.versionHistory)
-            }
-          } else {
-            incomingExtras.copy(versionHistory = oldExtras.versionHistory)
-          }
-
-          val encodedExtras = NoteExtrasCodec.encode(finalExtras)
-          val updated = existing.copy(
-            title = title,
-            content = content,
-            color = color,
-            isPinned = isPinned,
-            isHidden = isHidden,
-            labels = parsedLabels.joinToString(", "),
-            checklistJson = encodedExtras,
-            reminderTime = reminderTime,
-            updatedAt = now
-          )
-          repository.updateNote(updated)
-          syncNativeReminder(updated.id, updated.title, updated.content, encodedExtras, updated.reminderTime)
-        }
+        id
       }
+      scheduleDebouncedDriveBackupIfEnabled()
+      onDone(resolvedId)
     }
   }
 
-  private fun syncNativeReminder(
-    noteId: Long,
-    title: String,
-    content: String,
-    checklistJson: String,
-    reminderTime: Long
-  ) {
-    if (noteId <= 0L) return
-    val app = getApplication<Application>()
-    if (reminderTime > System.currentTimeMillis()) {
-      val extras = NoteExtrasCodec.decode(checklistJson)
-      val preview = when {
-        content.isNotBlank() -> content.trim()
-        extras.checklist.isNotEmpty() -> extras.checklist.take(3).joinToString(" · ") { it.text }
-        else -> "Tap to open your note"
-      }
-      NoteReminderScheduler.scheduleReminder(
-        context = app,
-        noteId = noteId,
-        title = title.ifBlank { "Note Reminder" },
-        preview = preview,
-        triggerAtMillis = reminderTime
-      )
-    } else {
-      NoteReminderScheduler.cancelReminder(app, noteId)
-    }
+  override fun onCleared() {
+    pcWorkspaceServer.stopAndWipe()
+    super.onCleared()
   }
-
-  suspend fun getNoteById(id: Long): NoteEntity? = repository.getNoteById(id)
-
-  fun togglePin(note: NoteEntity) {
-    viewModelScope.launch {
-      repository.updateNote(note.copy(isPinned = !note.isPinned, updatedAt = System.currentTimeMillis()))
-    }
-  }
-
-  fun setNotesPinned(notes: List<NoteEntity>, pinned: Boolean) {
-    viewModelScope.launch {
-      val now = System.currentTimeMillis()
-      notes.forEach { note ->
-        repository.updateNote(note.copy(isPinned = pinned, updatedAt = now))
-      }
-    }
-  }
-
-  fun toggleHide(note: NoteEntity) {
-    viewModelScope.launch {
-      repository.updateNote(note.copy(isHidden = !note.isHidden, updatedAt = System.currentTimeMillis()))
-    }
-  }
-
-  fun archiveNote(note: NoteEntity) {
-    viewModelScope.launch {
-      repository.updateNote(note.copy(isArchived = true, isPinned = false, updatedAt = System.currentTimeMillis()))
-    }
-  }
-
-  fun unarchiveNote(note: NoteEntity, restorePinned: Boolean = false) {
-    viewModelScope.launch {
-      repository.updateNote(
-        note.copy(
-          isArchived = false,
-          isPinned = restorePinned || note.isPinned,
-          updatedAt = System.currentTimeMillis()
-        )
-      )
-    }
-  }
-
-  fun trashNote(note: NoteEntity) {
-    viewModelScope.launch {
-      val now = System.currentTimeMillis()
-      val extras = NoteExtrasCodec.decode(note.checklistJson)
-      val stampedJson = NoteExtrasCodec.encode(extras.copy(deletedAt = now))
-      NoteReminderScheduler.cancelReminder(getApplication(), note.id)
-      repository.updateNote(
-        note.copy(
-          isTrashed = true,
-          isPinned = false,
-          isArchived = false,
-          checklistJson = stampedJson,
-          updatedAt = now
-        )
-      )
-    }
-  }
-
-  fun restoreNote(note: NoteEntity) {
-    viewModelScope.launch {
-      val now = System.currentTimeMillis()
-      val extras = NoteExtrasCodec.decode(note.checklistJson)
-      val clearedJson = NoteExtrasCodec.encode(extras.copy(deletedAt = 0L))
-      repository.updateNote(
-        note.copy(
-          isTrashed = false,
-          checklistJson = clearedJson,
-          updatedAt = now
-        )
-      )
-      syncNativeReminder(note.id, note.title, note.content, clearedJson, note.reminderTime)
-    }
-  }
-
-  fun deletePermanently(note: NoteEntity) {
-    viewModelScope.launch {
-      NoteReminderScheduler.cancelReminder(getApplication(), note.id)
-      repository.deleteNoteById(note.id)
-    }
-  }
-
-  fun emptyTrash() {
-    viewModelScope.launch {
-      trashedNotes.value.forEach { n ->
-        NoteReminderScheduler.cancelReminder(getApplication(), n.id)
-      }
-      repository.emptyTrash()
-    }
-  }
-
-  fun duplicateNote(note: NoteEntity) {
-    viewModelScope.launch {
-      val now = System.currentTimeMillis()
-      val nextSortOrder = repository.getMinSortOrder() - 1
-      val copy = note.copy(
-        id = 0L,
-        title = if (note.title.isNotBlank()) "${note.title} (Copy)" else "",
-        sortOrder = nextSortOrder,
-        createdAt = now,
-        updatedAt = now
-      )
-      val newId = repository.insertNote(copy)
-      preferences.incrementTotalNotesCreated()
-      val existingOrder = preferences.customNoteOrder.first()
-      if (existingOrder.isNotEmpty()) {
-        preferences.setCustomNoteOrder(listOf(newId) + existingOrder)
-      }
-    }
-  }
-
-  fun duplicateDraftNote(
-    title: String,
-    content: String,
-    color: String,
-    isPinned: Boolean,
-    isHidden: Boolean,
-    labels: String,
-    checklistJson: String,
-    reminderTime: Long
-  ) {
-    viewModelScope.launch {
-      val now = System.currentTimeMillis()
-      val nextSortOrder = repository.getMinSortOrder() - 1
-      val copy = NoteEntity(
-        id = 0L,
-        title = if (title.isNotBlank()) "$title (Copy)" else "",
-        content = content,
-        color = color,
-        isPinned = isPinned,
-        isHidden = isHidden,
-        labels = labels,
-        checklistJson = checklistJson,
-        reminderTime = reminderTime,
-        sortOrder = nextSortOrder,
-        createdAt = now,
-        updatedAt = now
-      )
-      val newId = repository.insertNote(copy)
-      preferences.incrementTotalNotesCreated()
-      val existingOrder = preferences.customNoteOrder.first()
-      if (existingOrder.isNotEmpty()) {
-        preferences.setCustomNoteOrder(listOf(newId) + existingOrder)
-      }
-    }
-  }
-
-  fun updateNotesStyle(notes: List<NoteEntity>, color: String?, pattern: String?) {
-    viewModelScope.launch {
-      val now = System.currentTimeMillis()
-      notes.forEach { note ->
-        val nextColor = color ?: note.color
-        val nextChecklistJson = if (pattern != null) {
-          val extras = NoteExtrasCodec.decode(note.checklistJson)
-          NoteExtrasCodec.encode(extras.copy(backgroundPattern = pattern))
-        } else {
-          note.checklistJson
-        }
-        repository.updateNote(
-          note.copy(
-            color = nextColor,
-            checklistJson = nextChecklistJson,
-            updatedAt = now
-          )
-        )
-      }
-    }
-  }
-
-  fun updateNotesReminder(notes: List<NoteEntity>, reminderTime: Long) {
-    viewModelScope.launch {
-      val now = System.currentTimeMillis()
-      notes.forEach { note ->
-        repository.updateNote(note.copy(reminderTime = reminderTime, updatedAt = now))
-        syncNativeReminder(note.id, note.title, note.content, note.checklistJson, reminderTime)
-      }
-    }
-  }
-
-  fun toggleLabelForNotes(notes: List<NoteEntity>, label: String) {
-    val cleaned = label.trim()
-    if (cleaned.isEmpty()) return
-    viewModelScope.launch {
-      preferences.addSavedLabel(cleaned)
-      val now = System.currentTimeMillis()
-      val allHaveLabel = notes.all { n ->
-        n.labels.split(",").map { it.trim() }.any { it.equals(cleaned, ignoreCase = true) }
-      }
-      notes.forEach { note ->
-        val current = note.labels.split(",").map { it.trim() }.filter { it.isNotEmpty() }.toMutableList()
-        val updated = if (allHaveLabel) {
-          current.filterNot { it.equals(cleaned, ignoreCase = true) }
-        } else {
-          if (current.none { it.equals(cleaned, ignoreCase = true) }) current.add(cleaned)
-          current
-        }
-        repository.updateNote(note.copy(labels = updated.joinToString(", "), updatedAt = now))
-      }
-    }
-  }
-
-  suspend fun exportEncryptedBackup(password: String): Result<ByteArray> = withContext(Dispatchers.IO) {
-    runCatching {
-      val allNotes = repository.getAllNotesSnapshot()
-      VeilBackupCrypto.encryptNotes(allNotes, password)
-    }
-  }
-
-  suspend fun restoreEncryptedBackup(encryptedBytes: ByteArray, password: String): Result<Int> =
-    withContext(Dispatchers.IO) {
-      runCatching {
-        val restored = VeilBackupCrypto.decryptNotes(encryptedBytes, password)
-        repository.insertNotes(restored)
-        restored.forEach { n ->
-          n.labels.split(",").map { it.trim() }.filter { it.isNotEmpty() }.forEach {
-            preferences.addSavedLabel(it)
-          }
-        }
-        restored.size
-      }
-    }
 }

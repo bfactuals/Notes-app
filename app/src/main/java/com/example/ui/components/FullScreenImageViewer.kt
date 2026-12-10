@@ -7,9 +7,9 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -19,140 +19,37 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
+import com.example.data.NoteImageHelper
 import com.example.ui.theme.VeilTextStyles
 import com.example.ui.theme.VeilThemeTokens
+import kotlinx.coroutines.launch
 import java.io.File
+import kotlin.math.roundToInt
 
 /**
- * Clean responsive grid of attached note images shown at the top of the Note Editor.
- */
-@Composable
-fun NoteImagesGrid(
-  imagePaths: List<String>,
-  onImageClick: (Int) -> Unit,
-  modifier: Modifier = Modifier
-) {
-  if (imagePaths.isEmpty()) return
-  val context = LocalContext.current
-  val shape = RoundedCornerShape(14.dp)
-
-  Column(
-    modifier = modifier.fillMaxWidth(),
-    verticalArrangement = Arrangement.spacedBy(8.dp)
-  ) {
-    when (imagePaths.size) {
-      1 -> {
-        ImageGridTile(
-          path = imagePaths[0],
-          context = context,
-          onClick = { onImageClick(0) },
-          modifier = Modifier
-            .fillMaxWidth()
-            .height(200.dp)
-            .clip(shape)
-            .testTag("note_image_0")
-        )
-      }
-
-      2 -> {
-        Row(
-          modifier = Modifier.fillMaxWidth(),
-          horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-          imagePaths.forEachIndexed { idx, path ->
-            ImageGridTile(
-              path = path,
-              context = context,
-              onClick = { onImageClick(idx) },
-              modifier = Modifier
-                .weight(1f)
-                .height(155.dp)
-                .clip(shape)
-                .testTag("note_image_$idx")
-            )
-          }
-        }
-      }
-
-      else -> {
-        // Hero first image + clean 2-column grid for remaining attachments
-        ImageGridTile(
-          path = imagePaths[0],
-          context = context,
-          onClick = { onImageClick(0) },
-          modifier = Modifier
-            .fillMaxWidth()
-            .height(180.dp)
-            .clip(shape)
-            .testTag("note_image_0")
-        )
-        val rest = imagePaths.drop(1)
-        val rows = rest.chunked(2)
-        rows.forEachIndexed { rowIdx, pair ->
-          Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-          ) {
-            pair.forEachIndexed { colIdx, path ->
-              val realIdx = 1 + rowIdx * 2 + colIdx
-              ImageGridTile(
-                path = path,
-                context = context,
-                onClick = { onImageClick(realIdx) },
-                modifier = Modifier
-                  .weight(1f)
-                  .height(126.dp)
-                  .clip(shape)
-                  .testTag("note_image_$realIdx")
-              )
-            }
-            if (pair.size == 1) {
-              Spacer(modifier = Modifier.weight(1f))
-            }
-          }
-        }
-      }
-    }
-  }
-}
-
-@Composable
-private fun ImageGridTile(
-  path: String,
-  context: android.content.Context,
-  onClick: () -> Unit,
-  modifier: Modifier = Modifier
-) {
-  val colors = VeilThemeTokens.colors
-  Box(
-    modifier = modifier
-      .background(colors.surface)
-      .tactilePress(scaleDown = 0.97f, hapticOnClick = false, onClick = onClick)
-  ) {
-    AsyncImage(
-      model = ImageRequest.Builder(context)
-        .data(File(path))
-        .crossfade(true)
-        .build(),
-      contentDescription = "Attached note image",
-      contentScale = ContentScale.Crop,
-      modifier = Modifier.fillMaxSize()
-    )
-  }
-}
-
-/**
- * Full-screen immersive image viewer with pinch-to-zoom, multi-image navigation,
- * and a Three-Dot Menu containing Grab Image Text (OCR), Copy Image, Send/Share, and Delete Image.
+ * Full-screen immersive image viewer:
+ * - Uncropped ContentScale.Fit display with pinch-to-zoom and double-tap zoom toggle.
+ * - Direct bottom actions: Grab Text (offline ML Kit in-place line highlights), Share, Delete.
+ * - Tapping Grab Text highlights every detected line directly over the image so users can tap
+ *   individual lines to toggle-select and Copy or Insert into Note.
  */
 @Composable
 fun FullScreenImageViewer(
@@ -161,7 +58,8 @@ fun FullScreenImageViewer(
   enableSharing: Boolean,
   isRunningOcr: Boolean,
   onDismiss: () -> Unit,
-  onGrabImageText: (String) -> Unit,
+  onCopyOcrText: (String) -> Unit,
+  onInsertOcrText: (String) -> Unit,
   onCopyImage: (String) -> Unit,
   onShareImage: (String) -> Unit,
   onDeleteImage: (String) -> Unit
@@ -173,6 +71,10 @@ fun FullScreenImageViewer(
 
   val colors = VeilThemeTokens.colors
   val context = LocalContext.current
+  val density = LocalDensity.current
+  val haptic = LocalHapticFeedback.current
+  val scope = rememberCoroutineScope()
+
   var currentIndex by remember(imagePaths.size, initialIndex) {
     mutableIntStateOf(initialIndex.coerceIn(0, (imagePaths.size - 1).coerceAtLeast(0)))
   }
@@ -180,9 +82,54 @@ fun FullScreenImageViewer(
 
   var scale by remember(currentPath) { mutableFloatStateOf(1f) }
   var offset by remember(currentPath) { mutableStateOf(Offset.Zero) }
+  var containerSize by remember { mutableStateOf(IntSize.Zero) }
   var menuExpanded by remember { mutableStateOf(false) }
 
-  BackHandler { onDismiss() }
+  var isScanningOcr by remember(currentPath) { mutableStateOf(false) }
+  var ocrResult by remember(currentPath) { mutableStateOf<NoteImageHelper.OcrImageResult?>(null) }
+  var selectedLineIds by remember(currentPath) { mutableStateOf<Set<Int>>(emptySet()) }
+  var ocrNotice by remember(currentPath) { mutableStateOf<String?>(null) }
+
+  fun runInPlaceOcr() {
+    if (isScanningOcr) return
+    isScanningOcr = true
+    ocrNotice = null
+    scope.launch {
+      val res = NoteImageHelper.extractOcrLinesFromImage(context, currentPath)
+      isScanningOcr = false
+      res.onSuccess { result ->
+        if (result.lines.isEmpty()) {
+          ocrResult = null
+          selectedLineIds = emptySet()
+          ocrNotice = "No readable text found in image."
+        } else {
+          ocrResult = result
+          selectedLineIds = emptySet()
+        }
+      }.onFailure {
+        ocrNotice = "Could not extract text from image."
+      }
+    }
+  }
+
+  fun resolvedSelectedText(): String {
+    val result = ocrResult ?: return ""
+    val lines = if (selectedLineIds.isEmpty()) {
+      result.lines
+    } else {
+      result.lines.filter { selectedLineIds.contains(it.id) }
+    }
+    return lines.joinToString("\n") { it.text }.trim()
+  }
+
+  BackHandler {
+    if (ocrResult != null) {
+      ocrResult = null
+      selectedLineIds = emptySet()
+    } else {
+      onDismiss()
+    }
+  }
 
   val statusBarTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
   val effectiveTopPadding = if (statusBarTop > 40.dp) statusBarTop + 8.dp else 48.dp
@@ -193,10 +140,23 @@ fun FullScreenImageViewer(
       .background(Color(0xF50B0B14))
       .testTag("full_screen_image_viewer")
   ) {
-    // Zoomable image canvas
+    // Zoomable image canvas + synchronized in-place OCR highlight overlay
     Box(
       modifier = Modifier
         .fillMaxSize()
+        .onSizeChanged { containerSize = it }
+        .pointerInput(currentPath) {
+          detectTapGestures(
+            onDoubleTap = {
+              if (scale > 1.05f) {
+                scale = 1f
+                offset = Offset.Zero
+              } else {
+                scale = 2.2f
+              }
+            }
+          )
+        }
         .pointerInput(currentPath) {
           detectTransformGestures { _, pan, zoom, _ ->
             val nextScale = (scale * zoom).coerceIn(1f, 4f)
@@ -206,13 +166,7 @@ fun FullScreenImageViewer(
         },
       contentAlignment = Alignment.Center
     ) {
-      AsyncImage(
-        model = ImageRequest.Builder(context)
-          .data(File(currentPath))
-          .crossfade(true)
-          .build(),
-        contentDescription = "Full screen attached image",
-        contentScale = ContentScale.Fit,
+      Box(
         modifier = Modifier
           .fillMaxSize()
           .graphicsLayer {
@@ -221,12 +175,80 @@ fun FullScreenImageViewer(
             translationX = offset.x
             translationY = offset.y
           }
-      )
+      ) {
+        AsyncImage(
+          model = ImageRequest.Builder(context)
+            .data(File(currentPath))
+            .crossfade(true)
+            .build(),
+          contentDescription = "Full screen attached image",
+          contentScale = ContentScale.Fit,
+          modifier = Modifier.fillMaxSize()
+        )
+
+        val activeOcr = ocrResult
+        if (activeOcr != null && containerSize.width > 0 && containerSize.height > 0) {
+          val cw = containerSize.width.toFloat()
+          val ch = containerSize.height.toFloat()
+          val imgAspect = activeOcr.imageWidth.toFloat() / activeOcr.imageHeight.coerceAtLeast(1).toFloat()
+          val containerAspect = cw / ch.coerceAtLeast(1f)
+          val displayedW: Float
+          val displayedH: Float
+          if (imgAspect > containerAspect) {
+            displayedW = cw
+            displayedH = cw / imgAspect
+          } else {
+            displayedH = ch
+            displayedW = ch * imgAspect
+          }
+          val offsetX = (cw - displayedW) / 2f
+          val offsetY = (ch - displayedH) / 2f
+          val minBoxPx = with(density) { 18.dp.toPx() }
+          val padPx = with(density) { 3.dp.toPx() }
+
+          activeOcr.lines.forEach { line ->
+            val isSelected = selectedLineIds.contains(line.id)
+            val leftPx = (offsetX + line.normalizedBox.left * displayedW - padPx).coerceAtLeast(0f)
+            val topPx = (offsetY + line.normalizedBox.top * displayedH - padPx).coerceAtLeast(0f)
+            val widthPx = (line.normalizedBox.width() * displayedW + padPx * 2f).coerceAtLeast(minBoxPx)
+            val heightPx = (line.normalizedBox.height() * displayedH + padPx * 2f).coerceAtLeast(minBoxPx)
+            val boxW = with(density) { widthPx.toDp() }
+            val boxH = with(density) { heightPx.toDp() }
+            val boxShape = RoundedCornerShape(4.dp)
+
+            Box(
+              modifier = Modifier
+                .offset { IntOffset(leftPx.roundToInt(), topPx.roundToInt()) }
+                .size(width = boxW, height = boxH)
+                .clip(boxShape)
+                .background(
+                  if (isSelected) colors.accent.copy(alpha = 0.42f)
+                  else Color.White.copy(alpha = 0.22f)
+                )
+                .border(
+                  width = if (isSelected) 1.8.dp else 1.dp,
+                  color = if (isSelected) colors.accent else Color.White.copy(alpha = 0.78f),
+                  shape = boxShape
+                )
+                .clickable {
+                  haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                  selectedLineIds = if (isSelected) {
+                    selectedLineIds - line.id
+                  } else {
+                    selectedLineIds + line.id
+                  }
+                }
+                .semantics { contentDescription = "Detected text: ${line.text}" }
+                .testTag("ocr_line_box_${line.id}")
+            )
+          }
+        }
+      }
     }
 
-    // OCR progress overlay
+    // OCR scanning indicator
     AnimatedVisibility(
-      visible = isRunningOcr,
+      visible = isScanningOcr || isRunningOcr,
       enter = fadeIn(),
       exit = fadeOut(),
       modifier = Modifier.align(Alignment.Center)
@@ -244,7 +266,7 @@ fun FullScreenImageViewer(
           color = colors.accent,
           strokeWidth = 2.dp
         )
-        Text("Extracting text…", style = VeilTextStyles.cardTitle, color = colors.text)
+        Text("Scanning text…", style = VeilTextStyles.cardTitle, color = colors.text)
       }
     }
 
@@ -257,7 +279,14 @@ fun FullScreenImageViewer(
       horizontalArrangement = Arrangement.SpaceBetween
     ) {
       IconButton(
-        onClick = onDismiss,
+        onClick = {
+          if (ocrResult != null) {
+            ocrResult = null
+            selectedLineIds = emptySet()
+          } else {
+            onDismiss()
+          }
+        },
         modifier = Modifier
           .size(48.dp)
           .semantics { contentDescription = "Close image viewer" }
@@ -266,7 +295,13 @@ fun FullScreenImageViewer(
         VeilIcons.ArrowBack(tint = Color.White, size = 24.dp)
       }
 
-      if (imagePaths.size > 1) {
+      if (ocrResult != null) {
+        Text(
+          text = if (selectedLineIds.isEmpty()) "Tap text to select" else "${selectedLineIds.size} selected",
+          style = VeilTextStyles.cardTitle,
+          color = Color.White
+        )
+      } else if (imagePaths.size > 1) {
         Text(
           text = "${currentIndex + 1} / ${imagePaths.size}",
           style = VeilTextStyles.cardTitle,
@@ -292,11 +327,11 @@ fun FullScreenImageViewer(
           shape = RoundedCornerShape(18.dp)
         ) {
           DropdownMenuItem(
-            text = { Text("Grab image text", style = VeilTextStyles.cardBody, color = colors.text) },
+            text = { Text("Grab text (OCR)", style = VeilTextStyles.cardBody, color = colors.text) },
             leadingIcon = { VeilIcons.TextScanOutline(tint = colors.accent, size = 20.dp) },
             onClick = {
               menuExpanded = false
-              onGrabImageText(currentPath)
+              runInPlaceOcr()
             },
             modifier = Modifier.testTag("image_action_ocr")
           )
@@ -311,7 +346,7 @@ fun FullScreenImageViewer(
           )
           if (enableSharing) {
             DropdownMenuItem(
-              text = { Text("Send / Share", style = VeilTextStyles.cardBody, color = colors.text) },
+              text = { Text("Share image", style = VeilTextStyles.cardBody, color = colors.text) },
               leadingIcon = { VeilIcons.ShareOutline(tint = colors.text, size = 20.dp) },
               onClick = {
                 menuExpanded = false
@@ -334,41 +369,223 @@ fun FullScreenImageViewer(
       }
     }
 
-    // Bottom thumbnail selector strip if there are multiple images
-    if (imagePaths.size > 1) {
-      Row(
-        modifier = Modifier
-          .align(Alignment.BottomCenter)
-          .navigationBarsPadding()
-          .padding(bottom = 24.dp)
-          .clip(RoundedCornerShape(24.dp))
-          .background(Color(0xAA141422))
-          .padding(horizontal = 10.dp, vertical = 8.dp),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-        verticalAlignment = Alignment.CenterVertically
-      ) {
-        imagePaths.forEachIndexed { idx, path ->
-          val active = idx == currentIndex
-          Box(
-            modifier = Modifier
-              .size(if (active) 48.dp else 40.dp)
-              .clip(RoundedCornerShape(10.dp))
-              .border(
-                width = if (active) 2.dp else 0.dp,
-                color = if (active) colors.accent else Color.Transparent,
-                shape = RoundedCornerShape(10.dp)
-              )
-              .clickable { currentIndex = idx }
+    // Bottom bar: either in-place OCR Selection Bar OR standard Grab Text / Share / Delete bar
+    Column(
+      modifier = Modifier
+        .align(Alignment.BottomCenter)
+        .navigationBarsPadding()
+        .padding(horizontal = 16.dp, vertical = 20.dp),
+      horizontalAlignment = Alignment.CenterHorizontally,
+      verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+      ocrNotice?.let { notice ->
+        Box(
+          modifier = Modifier
+            .clip(RoundedCornerShape(16.dp))
+            .background(Color(0xDD1A1C28))
+            .border(1.dp, Color.White.copy(alpha = 0.14f), RoundedCornerShape(16.dp))
+            .padding(horizontal = 14.dp, vertical = 8.dp)
+        ) {
+          Text(notice, style = VeilTextStyles.meta, color = Color.White)
+        }
+      }
+
+      val activeOcr = ocrResult
+      if (activeOcr != null) {
+        val allSelected = selectedLineIds.size == activeOcr.lines.size
+        val selectionLabel = if (selectedLineIds.isEmpty()) "All" else "${selectedLineIds.size}"
+        Column(
+          modifier = Modifier
+            .fillMaxWidth()
+            .widthIn(max = 460.dp)
+            .clip(RoundedCornerShape(22.dp))
+            .background(Color(0xEB151824))
+            .border(1.dp, Color.White.copy(alpha = 0.14f), RoundedCornerShape(22.dp))
+            .padding(horizontal = 12.dp, vertical = 10.dp)
+            .testTag("ocr_overlay_action_bar"),
+          verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+          Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
           ) {
-            AsyncImage(
-              model = File(path),
-              contentDescription = "Thumbnail ${idx + 1}",
-              contentScale = ContentScale.Crop,
-              modifier = Modifier.fillMaxSize()
+            Text(
+              text = if (selectedLineIds.isEmpty()) {
+                "${activeOcr.lines.size} lines detected · Tap any to select"
+              } else {
+                "${selectedLineIds.size} of ${activeOcr.lines.size} lines selected"
+              },
+              style = VeilTextStyles.meta.copy(fontSize = 11.5.sp),
+              color = Color.White.copy(alpha = 0.82f)
             )
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+              Text(
+                text = if (allSelected) "Clear" else "Select All",
+                style = VeilTextStyles.labelChip.copy(fontWeight = FontWeight.SemiBold),
+                color = colors.accent,
+                modifier = Modifier
+                  .clip(RoundedCornerShape(10.dp))
+                  .clickable {
+                    selectedLineIds = if (allSelected) emptySet() else activeOcr.lines.map { it.id }.toSet()
+                  }
+                  .padding(horizontal = 8.dp, vertical = 4.dp)
+                  .testTag("ocr_select_all_button")
+              )
+              Text(
+                text = "Done",
+                style = VeilTextStyles.labelChip.copy(fontWeight = FontWeight.SemiBold),
+                color = Color.White.copy(alpha = 0.85f),
+                modifier = Modifier
+                  .clip(RoundedCornerShape(10.dp))
+                  .clickable {
+                    ocrResult = null
+                    selectedLineIds = emptySet()
+                  }
+                  .padding(horizontal = 8.dp, vertical = 4.dp)
+                  .testTag("ocr_done_button")
+              )
+            }
+          }
+
+          Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+          ) {
+            ViewerBottomActionPill(
+              label = "Copy ($selectionLabel)",
+              bgColor = Color(0xFF252A3C),
+              contentColor = Color.White,
+              testTag = "ocr_copy_selected_button",
+              modifier = Modifier.weight(1f),
+              onClick = {
+                val text = resolvedSelectedText()
+                if (text.isNotEmpty()) {
+                  onCopyOcrText(text)
+                  ocrNotice = "Copied to clipboard."
+                }
+              },
+              icon = { VeilIcons.CopyOutline(tint = Color.White, size = 16.dp) }
+            )
+            ViewerBottomActionPill(
+              label = "Insert ($selectionLabel)",
+              bgColor = colors.accent,
+              contentColor = colors.onAccent,
+              testTag = "ocr_insert_selected_button",
+              modifier = Modifier.weight(1f),
+              onClick = {
+                val text = resolvedSelectedText()
+                if (text.isNotEmpty()) {
+                  onInsertOcrText(text)
+                }
+              },
+              icon = { VeilIcons.Plus(tint = colors.onAccent, size = 16.dp) }
+            )
+          }
+        }
+      } else {
+        Row(
+          modifier = Modifier
+            .clip(RoundedCornerShape(24.dp))
+            .background(Color(0xDD171926))
+            .border(1.dp, Color.White.copy(alpha = 0.14f), RoundedCornerShape(24.dp))
+            .padding(horizontal = 8.dp, vertical = 6.dp),
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+          ViewerBottomActionPill(
+            label = "Grab Text",
+            bgColor = colors.accent.copy(alpha = 0.22f),
+            contentColor = Color.White,
+            testTag = "image_viewer_extract_text_pill",
+            onClick = { runInPlaceOcr() },
+            icon = { VeilIcons.TextScanOutline(tint = colors.accent, size = 16.dp) }
+          )
+          if (enableSharing) {
+            ViewerBottomActionPill(
+              label = "Share",
+              bgColor = Color.White.copy(alpha = 0.10f),
+              contentColor = Color.White,
+              testTag = "image_viewer_share_pill",
+              onClick = { onShareImage(currentPath) },
+              icon = { VeilIcons.ShareOutline(tint = Color.White, size = 16.dp) }
+            )
+          }
+          ViewerBottomActionPill(
+            label = "Delete",
+            bgColor = colors.doodlePink.copy(alpha = 0.18f),
+            contentColor = colors.doodlePink,
+            testTag = "image_viewer_delete_pill",
+            onClick = { onDeleteImage(currentPath) },
+            icon = { VeilIcons.Trash(tint = colors.doodlePink, size = 16.dp) }
+          )
+        }
+
+        if (imagePaths.size > 1) {
+          Row(
+            modifier = Modifier
+              .clip(RoundedCornerShape(24.dp))
+              .background(Color(0xAA141422))
+              .padding(horizontal = 10.dp, vertical = 8.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically
+          ) {
+            imagePaths.forEachIndexed { idx, path ->
+              val active = idx == currentIndex
+              Box(
+                modifier = Modifier
+                  .size(if (active) 48.dp else 40.dp)
+                  .clip(RoundedCornerShape(10.dp))
+                  .border(
+                    width = if (active) 2.dp else 0.dp,
+                    color = if (active) colors.accent else Color.Transparent,
+                    shape = RoundedCornerShape(10.dp)
+                  )
+                  .clickable { currentIndex = idx }
+              ) {
+                AsyncImage(
+                  model = File(path),
+                  contentDescription = "Thumbnail ${idx + 1}",
+                  contentScale = ContentScale.Crop,
+                  modifier = Modifier.fillMaxSize()
+                )
+              }
+            }
           }
         }
       }
     }
+  }
+}
+
+@Composable
+private fun ViewerBottomActionPill(
+  label: String,
+  bgColor: Color,
+  contentColor: Color,
+  testTag: String,
+  onClick: () -> Unit,
+  modifier: Modifier = Modifier,
+  icon: @Composable () -> Unit
+) {
+  val shape = RoundedCornerShape(18.dp)
+  Row(
+    modifier = modifier
+      .height(38.dp)
+      .clip(shape)
+      .background(bgColor)
+      .tactilePress(scaleDown = 0.95f, hapticOnClick = true, role = Role.Button, onClick = onClick)
+      .padding(horizontal = 12.dp)
+      .testTag(testTag),
+    verticalAlignment = Alignment.CenterVertically,
+    horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally)
+  ) {
+    icon()
+    Text(
+      text = label,
+      style = VeilTextStyles.labelChip.copy(fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold),
+      color = contentColor,
+      maxLines = 1
+    )
   }
 }

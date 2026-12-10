@@ -421,7 +421,7 @@ fun migrateLegacyMarkdownIfNeeded(
   if (existingSpans.isNotEmpty() || existingHeadings.isNotEmpty()) {
     return Triple(rawText, existingSpans, existingHeadings)
   }
-  val hasLegacyTokens = Regex("(^##?\\s|\\*[^*\n]+\\*|__[^_\n]+__|(?<!_)_[^_\n]+_(?!_)|~[^~\n]+~|==[^=\n]+==)", RegexOption.MULTILINE)
+  val hasLegacyTokens = Regex("(^##?\\s|\\*[^*\n]+\\*|__[^_\n]+__|(?<![\\w_])_[^_\n]+_(?![\\w_])|~[^~\n]+~|==[^=\n]+==)", RegexOption.MULTILINE)
     .containsMatchIn(rawText)
   if (!hasLegacyTokens) {
     return Triple(rawText, emptyList(), emptyMap())
@@ -446,7 +446,7 @@ fun migrateLegacyMarkdownIfNeeded(
       }
     }
 
-    val tokenRegex = Regex("(==([^=\n]+)==|__([^_\n]+)__|\\*([^*\n]+)\\*|(?<!_)_([^_\n]+)_(?!_)|~([^~\n]+)~)")
+    val tokenRegex = Regex("(==([^=\n]+)==|__([^_\n]+)__|\\*([^*\n]+)\\*|(?<![\\w_])_([^_\n]+)_(?![\\w_])|~([^~\n]+)~)")
     var cursor = 0
     for (m in tokenRegex.findAll(line)) {
       if (m.range.first > cursor) {

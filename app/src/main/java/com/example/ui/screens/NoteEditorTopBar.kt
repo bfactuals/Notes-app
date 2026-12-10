@@ -1,0 +1,330 @@
+package com.example.ui.screens
+
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.waitForUpOrCancellation
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.unit.dp
+import com.example.ui.components.FindInNoteBar
+import com.example.ui.components.VeilIcons
+import com.example.ui.components.tactilePress
+import com.example.ui.theme.VeilTextStyles
+import com.example.ui.theme.VeilThemeTokens
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+
+@Composable
+fun NoteEditorTopBar(
+  state: NoteEditorState,
+  formatting: NoteEditorFormattingController,
+  screenBg: Color,
+  tonalSurfaceColor: Color,
+  isColoredNote: Boolean,
+  findMatchCount: Int,
+  haptic: androidx.compose.ui.hapticfeedback.HapticFeedback,
+  onBack: () -> Unit,
+  modifier: Modifier = Modifier
+) {
+  NoteEditorTopBar(
+    noteId = state.effectiveNoteId,
+    isReadOnlyMode = state.isReadOnlyMode,
+    isAnnotatingOverNote = state.isAnnotatingOverNote,
+    onDoneAnnotating = {
+      state.isAnnotatingOverNote = false
+      state.showInlineBrushPopover = false
+    },
+    onToggleReadOnlyMode = {
+      val nextRead = !state.isReadOnlyMode
+      state.isReadOnlyMode = nextRead
+      if (nextRead) {
+        formatting.dismissKeyboardAndSelection()
+        state.showFormatBar = false
+        state.selectedImagePath = null
+        state.isCropPanActive = false
+        state.dismissInlineDrawFocus()
+        state.isAnnotatingOverNote = false
+      }
+    },
+    showTextUndoRedo = !state.isReadOnlyMode && !state.isAnnotatingOverNote && (state.isBodyFocused || state.textUndoStack.isNotEmpty() || state.textRedoStack.isNotEmpty()),
+    canUndoText = state.textUndoStack.isNotEmpty(),
+    canRedoText = state.textRedoStack.isNotEmpty(),
+    onUndoText = { formatting.performTextUndo() },
+    onRedoText = { formatting.performTextRedo() },
+    isPinned = state.isPinned,
+    onTogglePin = { state.isPinned = !state.isPinned },
+    onStealthVaultHold = {
+      val nextHidden = !state.isHidden
+      state.isHidden = nextHidden
+      state.persistNote(overrideHidden = nextHidden)
+      onBack()
+    },
+    onBack = {
+      haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+      state.persistNote()
+      onBack()
+    },
+    showFindBar = state.showFindBar,
+    findQuery = state.findQuery,
+    findMatchCount = findMatchCount,
+    activeFindIndex = state.activeFindIndex,
+    onFindQueryChange = { state.findQuery = it; state.activeFindIndex = 0 },
+    onFindPrev = {
+      if (findMatchCount > 0) state.activeFindIndex = (state.activeFindIndex - 1 + findMatchCount) % findMatchCount
+    },
+    onFindNext = {
+      if (findMatchCount > 0) state.activeFindIndex = (state.activeFindIndex + 1) % findMatchCount
+    },
+    onCloseFindBar = { state.showFindBar = false; state.findQuery = "" },
+    screenBg = screenBg,
+    tonalSurfaceColor = tonalSurfaceColor,
+    isColoredNote = isColoredNote,
+    modifier = modifier
+  )
+}
+
+@Composable
+fun NoteEditorTopBar(
+  noteId: Long,
+  isReadOnlyMode: Boolean,
+  isAnnotatingOverNote: Boolean = false,
+  onDoneAnnotating: () -> Unit = {},
+  onToggleReadOnlyMode: () -> Unit,
+  showTextUndoRedo: Boolean,
+  canUndoText: Boolean,
+  canRedoText: Boolean,
+  onUndoText: () -> Unit,
+  onRedoText: () -> Unit,
+  isPinned: Boolean,
+  onTogglePin: () -> Unit,
+  onStealthVaultHold: () -> Unit,
+  onBack: () -> Unit,
+  showFindBar: Boolean,
+  findQuery: String,
+  findMatchCount: Int,
+  activeFindIndex: Int,
+  onFindQueryChange: (String) -> Unit,
+  onFindPrev: () -> Unit,
+  onFindNext: () -> Unit,
+  onCloseFindBar: () -> Unit,
+  screenBg: Color,
+  tonalSurfaceColor: Color,
+  isColoredNote: Boolean,
+  modifier: Modifier = Modifier
+) {
+  val colors = VeilThemeTokens.colors
+  val haptic = LocalHapticFeedback.current
+  val scope = rememberCoroutineScope()
+  val isLightSurface = screenBg.luminance() > 0.45f
+  val surfaceInk = if (isLightSurface) Color(0xFF1B1B2F) else Color(0xFFEDEDF7)
+  val pinnedPillBg = if (isColoredNote) surfaceInk else colors.accent
+  val pinnedIconTint = if (isColoredNote) {
+    if (isLightSurface) Color.White else Color(0xFF1B1B2F)
+  } else {
+    colors.onAccent
+  }
+  val activePillBg = if (isColoredNote) tonalSurfaceColor else colors.accentContainer
+  val activeLabelTint = if (isColoredNote) surfaceInk else colors.onAccentContainer
+
+  Column(modifier = modifier.fillMaxWidth()) {
+    Row(
+      modifier = Modifier
+        .fillMaxWidth()
+        .statusBarsPadding()
+        .padding(start = 12.dp, end = 14.dp, top = 8.dp, bottom = 6.dp),
+      verticalAlignment = Alignment.CenterVertically
+    ) {
+      IconButton(
+        onClick = onBack,
+        modifier = Modifier
+          .size(48.dp)
+          .semantics { contentDescription = "Navigate back" }
+          .testTag("editor_back_button")
+      ) {
+        VeilIcons.ArrowBack(tint = colors.text, size = 24.dp)
+      }
+
+      Spacer(modifier = Modifier.weight(1f))
+
+      AnimatedVisibility(
+        visible = isAnnotatingOverNote && !isReadOnlyMode,
+        enter = fadeIn(tween(150)),
+        exit = fadeOut(tween(120))
+      ) {
+        Row(
+          modifier = Modifier
+            .padding(end = 8.dp)
+            .clip(RoundedCornerShape(12.dp))
+            .background(activePillBg)
+            .tactilePress(scaleDown = 0.94f, hapticOnClick = true, onClick = onDoneAnnotating)
+            .padding(horizontal = 10.dp, vertical = 7.dp)
+            .testTag("annotate_done_pill"),
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.spacedBy(5.dp)
+        ) {
+          VeilIcons.Highlighter(tint = activeLabelTint, size = 15.dp)
+          Text("Drawing · Done", style = VeilTextStyles.labelChip, color = activeLabelTint)
+        }
+      }
+
+      AnimatedVisibility(
+        visible = isReadOnlyMode,
+        enter = fadeIn(tween(150)),
+        exit = fadeOut(tween(120))
+      ) {
+        Row(
+          modifier = Modifier
+            .padding(end = 8.dp)
+            .clip(RoundedCornerShape(12.dp))
+            .background(activePillBg)
+            .tactilePress(scaleDown = 0.94f, hapticOnClick = true, onClick = onToggleReadOnlyMode)
+            .padding(horizontal = 10.dp, vertical = 7.dp)
+            .testTag("read_mode_indicator_pill"),
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.spacedBy(5.dp)
+        ) {
+          VeilIcons.ReadBookOutline(tint = activeLabelTint, size = 15.dp)
+          Text("Read mode", style = VeilTextStyles.labelChip, color = activeLabelTint)
+        }
+      }
+
+      AnimatedVisibility(
+        visible = showTextUndoRedo,
+        enter = fadeIn(tween(150)),
+        exit = fadeOut(tween(120))
+      ) {
+        Row(
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.spacedBy(8.dp),
+          modifier = Modifier.padding(end = 8.dp)
+        ) {
+          Box(
+            modifier = Modifier
+              .size(40.dp)
+              .clip(RoundedCornerShape(12.dp))
+              .background(if (canUndoText) tonalSurfaceColor else tonalSurfaceColor.copy(alpha = 0.45f))
+              .tactilePress(scaleDown = 0.90f, enabled = canUndoText, hapticOnClick = false) {
+                onUndoText()
+              }
+              .semantics { contentDescription = "Undo text edit" }
+              .testTag("editor_text_undo_button"),
+            contentAlignment = Alignment.Center
+          ) {
+            VeilIcons.Undo(
+              tint = if (canUndoText) colors.text else colors.muted.copy(alpha = 0.35f),
+              size = 19.dp
+            )
+          }
+
+          Box(
+            modifier = Modifier
+              .size(40.dp)
+              .clip(RoundedCornerShape(12.dp))
+              .background(if (canRedoText) tonalSurfaceColor else tonalSurfaceColor.copy(alpha = 0.45f))
+              .tactilePress(scaleDown = 0.90f, enabled = canRedoText, hapticOnClick = false) {
+                onRedoText()
+              }
+              .semantics { contentDescription = "Redo text edit" }
+              .testTag("editor_text_redo_button"),
+            contentAlignment = Alignment.Center
+          ) {
+            VeilIcons.Redo(
+              tint = if (canRedoText) colors.text else colors.muted.copy(alpha = 0.35f),
+              size = 19.dp
+            )
+          }
+        }
+      }
+
+      val pinShape = RoundedCornerShape(12.dp)
+      Box(
+        modifier = Modifier
+          .size(40.dp)
+          .clip(pinShape)
+          .background(if (isPinned) pinnedPillBg else tonalSurfaceColor)
+          .then(
+            if (!isPinned && isLightSurface) {
+              Modifier.border(1.dp, surfaceInk.copy(alpha = 0.08f), pinShape)
+            } else {
+              Modifier
+            }
+          )
+          .pointerInput(noteId) {
+            awaitEachGesture {
+              awaitFirstDown(requireUnconsumed = false)
+              var triggeredVault = false
+              val holdJob = scope.launch {
+                delay(1500L)
+                triggeredVault = true
+                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                onStealthVaultHold()
+              }
+              val up = waitForUpOrCancellation()
+              holdJob.cancel()
+              if (!triggeredVault && up != null) {
+                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                onTogglePin()
+              }
+            }
+          }
+          .semantics { contentDescription = if (isPinned) "Unpin note" else "Pin note" }
+          .testTag("editor_pin_button"),
+        contentAlignment = Alignment.Center
+      ) {
+        VeilIcons.Pin(
+          tint = if (isPinned) pinnedIconTint else surfaceInk,
+          size = 20.dp
+        )
+      }
+    }
+
+    AnimatedVisibility(
+      visible = showFindBar,
+      enter = expandVertically(spring(dampingRatio = Spring.DampingRatioNoBouncy)) + fadeIn(tween(180)),
+      exit = shrinkVertically() + fadeOut(tween(150))
+    ) {
+      FindInNoteBar(
+        query = findQuery,
+        matchCount = findMatchCount,
+        activeIndex = activeFindIndex,
+        onQueryChange = onFindQueryChange,
+        onPrev = onFindPrev,
+        onNext = onFindNext,
+        onClose = onCloseFindBar
+      )
+    }
+  }
+}

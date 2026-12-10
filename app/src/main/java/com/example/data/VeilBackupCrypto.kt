@@ -39,6 +39,11 @@ object VeilBackupCrypto {
         put("reminderTime", n.reminderTime)
         put("createdAt", n.createdAt)
         put("updatedAt", n.updatedAt)
+        put("isLinkCard", n.isLinkCard)
+        put("sourcePlatform", n.sourcePlatform)
+        put("cleanUrl", n.cleanUrl)
+        put("intentTag", n.intentTag)
+        put("reasonNote", n.reasonNote)
       }
       jsonArray.put(obj)
     }
@@ -103,7 +108,12 @@ object VeilBackupCrypto {
           checklistJson = obj.optString("checklistJson", ""),
           reminderTime = obj.optLong("reminderTime", 0L),
           createdAt = obj.optLong("createdAt", System.currentTimeMillis()),
-          updatedAt = obj.optLong("updatedAt", System.currentTimeMillis())
+          updatedAt = obj.optLong("updatedAt", System.currentTimeMillis()),
+          isLinkCard = obj.optBoolean("isLinkCard", false),
+          sourcePlatform = obj.optString("sourcePlatform", ""),
+          cleanUrl = obj.optString("cleanUrl", ""),
+          intentTag = obj.optString("intentTag", ""),
+          reasonNote = obj.optString("reasonNote", "")
         )
       )
     }

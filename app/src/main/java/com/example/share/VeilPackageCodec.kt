@@ -1,0 +1,587 @@
+package com.example.share
+
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Matrix
+import android.media.ExifInterface
+import android.net.Uri
+import android.util.Base64
+import com.example.data.ChecklistItemData
+import com.example.data.CodeBlockData
+import com.example.data.DoodleBlockData
+import com.example.data.DoodleStrokeData
+import com.example.data.NoteEntity
+import com.example.data.NoteExtrasCodec
+import com.example.data.NoteExtrasData
+import com.example.data.RichSpanData
+import com.example.data.SavedLinkData
+import com.example.data.SmartLinkUtils
+import com.example.data.toSavedLinkData
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
+import java.io.File
+import java.io.FileInputStream
+import java.io.FileOutputStream
+import java.security.MessageDigest
+import java.util.UUID
+import java.util.zip.GZIPInputStream
+import java.util.zip.GZIPOutputStream
+
+/**
+ * Binary .veil package codec with strict magic-header verification and anti-malware guards.
+ * Format: [11-byte ASCII "VEIL_PKG_V1"] + [1-byte '\n'] + [GZIP UTF-8 strict JSON schema]
+ */
+object VeilPackageCodec {
+  private val MAGIC_HEADER = "VEIL_PKG_V1".toByteArray(Charsets.US_ASCII)
+  const val MAX_VEIL_FILE_BYTES = 16 * 1024 * 1024
+  private const val MAX_DECOMPRESSED_BYTES = 24 * 1024 * 1024
+  private const val MAX_IMAGE_COUNT = 10
+  private const val MAX_SINGLE_IMAGE_DECODED_BYTES = 4 * 1024 * 1024
+  private const val MAX_IMAGE_DIMENSION_PX = 1280
+  private const val JPEG_QUALITY = 80
+  private const val MAGIC_SNIFF_BYTES = 16
+  const val INCOMING_CACHE_FILE_NAME = "incoming_import.veil"
+  const val INVALID_VEIL_FILE_MESSAGE = "Only valid .veil note files can be opened"
+  private const val UNSAFE_ERROR = INVALID_VEIL_FILE_MESSAGE
+
+  /**
+   * Strictly checks the first bytes against the 11-byte ASCII "VEIL_PKG_V1" magic header.
+   */
+  fun hasValidMagicHeader(firstBytes: ByteArray, length: Int): Boolean {
+    if (length < MAGIC_HEADER.size + 2) return false
+    for (i in MAGIC_HEADER.indices) {
+      if (firstBytes[i] != MAGIC_HEADER[i]) return false
+    }
+    val next = firstBytes[MAGIC_HEADER.size]
+    return next == '\n'.code.toByte() || next == '\r'.code.toByte()
+  }
+
+  /**
+   * Reads ONLY the first 16 bytes of a content/file URI first to verify the exact VEIL_PKG_V1
+   * magic header. Immediately closes the stream and fails without loading non-Veil files.
+   * Never calls takePersistableUriPermission() so ColorOS / MIUI / WhatsApp / Telegram URIs work cleanly.
+   */
+  fun stageValidatedVeilUriToCache(
+    context: Context,
+    uri: Uri,
+    cacheFileName: String = INCOMING_CACHE_FILE_NAME
+  ): Result<File> = runCatching {
+    val input = context.contentResolver.openInputStream(uri)
+      ?: throw IllegalArgumentException(INVALID_VEIL_FILE_MESSAGE)
+    val tempFile = File(context.cacheDir, "${cacheFileName}.tmp")
+    val targetFile = File(context.cacheDir, cacheFileName)
+
+    input.use { src ->
+      val headBuf = ByteArray(MAGIC_SNIFF_BYTES)
+      var headRead = 0
+      while (headRead < MAGIC_SNIFF_BYTES) {
+        val n = src.read(headBuf, headRead, MAGIC_SNIFF_BYTES - headRead)
+        if (n < 0) break
+        headRead += n
+      }
+      if (!hasValidMagicHeader(headBuf, headRead)) {
+        throw IllegalArgumentException(INVALID_VEIL_FILE_MESSAGE)
+      }
+
+      try {
+        FileOutputStream(tempFile).use { dst ->
+          dst.write(headBuf, 0, headRead)
+          var total = headRead
+          val buf = ByteArray(16 * 1024)
+          while (true) {
+            val n = src.read(buf)
+            if (n < 0) break
+            total += n
+            if (total > MAX_VEIL_FILE_BYTES) {
+              throw IllegalArgumentException(INVALID_VEIL_FILE_MESSAGE)
+            }
+            dst.write(buf, 0, n)
+          }
+        }
+        if (targetFile.exists()) targetFile.delete()
+        if (!tempFile.renameTo(targetFile)) {
+          tempFile.copyTo(targetFile, overwrite = true)
+          tempFile.delete()
+        }
+      } catch (t: Throwable) {
+        runCatching { tempFile.delete() }
+        throw t
+      }
+    }
+    targetFile
+  }
+
+  fun decodeAndValidateFile(context: Context, file: File): NoteEntity {
+    if (!file.exists() || !file.isFile || file.length() > MAX_VEIL_FILE_BYTES) {
+      throw IllegalArgumentException(INVALID_VEIL_FILE_MESSAGE)
+    }
+    val rawBytes = FileInputStream(file).use { src ->
+      val headBuf = ByteArray(MAGIC_SNIFF_BYTES)
+      var headRead = 0
+      while (headRead < MAGIC_SNIFF_BYTES) {
+        val n = src.read(headBuf, headRead, MAGIC_SNIFF_BYTES - headRead)
+        if (n < 0) break
+        headRead += n
+      }
+      if (!hasValidMagicHeader(headBuf, headRead)) {
+        throw IllegalArgumentException(INVALID_VEIL_FILE_MESSAGE)
+      }
+      val out = ByteArrayOutputStream(file.length().toInt().coerceAtLeast(headRead))
+      out.write(headBuf, 0, headRead)
+      val buf = ByteArray(16 * 1024)
+      var total = headRead
+      while (true) {
+        val n = src.read(buf)
+        if (n < 0) break
+        total += n
+        if (total > MAX_VEIL_FILE_BYTES) throw IllegalArgumentException(INVALID_VEIL_FILE_MESSAGE)
+        out.write(buf, 0, n)
+      }
+      out.toByteArray()
+    }
+    return decodeAndValidatePackage(context, rawBytes)
+  }
+
+  /**
+   * Stable content fingerprint used to deduplicate double-tapped or re-imported notes.
+   */
+  fun computeNoteFingerprint(note: NoteEntity): String {
+    val extras = NoteExtrasCodec.decode(note.checklistJson)
+    val canonical = buildString {
+      append(note.title.trim()).append('\u0000')
+      append(note.content.trim()).append('\u0000')
+      append(note.cleanUrl.trim()).append('\u0000')
+      append(note.reasonNote.trim()).append('\u0000')
+      append(note.intentTag.trim()).append('\u0000')
+      append(note.labels.trim()).append('\u0000')
+      append(note.isHidden || extras.isBiometricLocked).append('\u0000')
+      extras.checklist.forEach { append(it.text.trim()).append(':').append(it.checked).append('|') }
+      append('\u0000')
+      extras.codeBlocks.forEach { append(it.text.trim()).append('|') }
+      append('\u0000')
+      append(extras.doodle?.strokes?.size ?: 0).append(':').append(extras.overlayStrokes.size)
+      append(':').append(extras.images.size)
+    }
+    val digest = MessageDigest.getInstance("SHA-256").digest(canonical.toByteArray(Charsets.UTF_8))
+    return digest.joinToString("") { "%02x".format(it) }
+  }
+
+  fun encodeNotePackage(note: NoteEntity): ByteArray {
+    val extras = NoteExtrasCodec.decode(note.checklistJson)
+    val savedLink = note.toSavedLinkData(extras)
+    val isLocked = note.isHidden || extras.isBiometricLocked
+
+    val noteObj = JSONObject().apply {
+      if (note.title.isNotEmpty()) put("t", note.title)
+      if (note.content.isNotEmpty()) put("c", note.content)
+      if (note.color.isNotEmpty() && note.color != "plain") put("col", note.color)
+      if (note.labels.isNotEmpty()) put("l", note.labels)
+      if (extras.backgroundPattern.isNotBlank() && extras.backgroundPattern != "none") {
+        put("bg", extras.backgroundPattern)
+      }
+      if (isLocked) put("locked", true)
+
+      if (extras.checklist.isNotEmpty()) {
+        put("cl", JSONArray().apply {
+          extras.checklist.forEach { item ->
+            put(JSONObject().put("t", item.text).put("k", item.checked))
+          }
+        })
+      }
+      if (extras.codeBlocks.isNotEmpty()) {
+        put("cb", JSONArray().apply {
+          extras.codeBlocks.forEach { cb -> if (cb.text.isNotBlank()) put(cb.text) }
+        })
+      }
+      if (extras.richSpans.isNotEmpty()) {
+        put("sp", JSONArray().apply {
+          extras.richSpans.forEach { sp ->
+            if (sp.end > sp.start) {
+              put(JSONObject().put("s", sp.start).put("e", sp.end).put("t", sp.style))
+            }
+          }
+        })
+      }
+      if (extras.lineHeadings.isNotEmpty()) {
+        put("hd", JSONObject().apply {
+          extras.lineHeadings.forEach { (line, lvl) ->
+            if (lvl == 1 || lvl == 2) put(line.toString(), lvl)
+          }
+        })
+      }
+      if (savedLink != null && savedLink.cleanUrl.isNotBlank()) {
+        put("lk", JSONObject().apply {
+          put("u", savedLink.cleanUrl)
+          put("p", savedLink.platformId)
+          if (savedLink.domain.isNotEmpty()) put("d", savedLink.domain)
+          if (savedLink.reason.isNotEmpty()) put("r", savedLink.reason)
+          if (savedLink.intentTag.isNotEmpty()) put("i", savedLink.intentTag)
+        })
+      }
+      extras.doodle?.let { dd ->
+        put("dd", JSONObject().apply {
+          put("h", dd.heightDp.toDouble())
+          put("w", dd.widthFraction.toDouble())
+          put("fp", dd.isFullPage)
+          put("s", encodeStrokes(dd.strokes))
+        })
+      }
+      if (extras.overlayStrokes.isNotEmpty()) {
+        put("ov", encodeStrokes(extras.overlayStrokes))
+      }
+
+      if (extras.images.isNotEmpty()) {
+        val imgArr = JSONArray()
+        extras.images.take(MAX_IMAGE_COUNT).forEach { path ->
+          val compressed = compressImageFileToJpeg(path) ?: return@forEach
+          val b64 = Base64.encodeToString(compressed, Base64.NO_WRAP)
+          imgArr.put(JSONObject().apply {
+            put("b64", b64)
+            if (extras.imageFitModes.contains(path)) put("fit", true)
+            val bias = extras.imageCropBiases[path]
+            if (bias != null && bias != 0f) put("bias", bias.coerceIn(-1f, 1f).toDouble())
+          })
+        }
+        if (imgArr.length() > 0) put("imgs", imgArr)
+      }
+    }
+
+    val root = JSONObject().apply {
+      put("format", "veil_pkg")
+      put("v", 1)
+      put("note", noteObj)
+    }
+    val jsonBytes = root.toString().toByteArray(Charsets.UTF_8)
+    val gzipped = ByteArrayOutputStream(jsonBytes.size / 2 + 64).apply {
+      GZIPOutputStream(this).use { gz -> gz.write(jsonBytes) }
+    }.toByteArray()
+
+    return ByteArrayOutputStream(MAGIC_HEADER.size + 1 + gzipped.size).apply {
+      write(MAGIC_HEADER)
+      write('\n'.code)
+      write(gzipped)
+    }.toByteArray()
+  }
+
+  fun decodeAndValidatePackage(context: Context, rawBytes: ByteArray): NoteEntity {
+    require(rawBytes.size in (MAGIC_HEADER.size + 4)..MAX_VEIL_FILE_BYTES) { UNSAFE_ERROR }
+    rejectDangerousSignatures(rawBytes)
+
+    for (i in MAGIC_HEADER.indices) {
+      if (rawBytes[i] != MAGIC_HEADER[i]) throw IllegalArgumentException(UNSAFE_ERROR)
+    }
+
+    var payloadStart = MAGIC_HEADER.size
+    if (payloadStart < rawBytes.size && rawBytes[payloadStart] == '\r'.code.toByte()) payloadStart++
+    if (payloadStart < rawBytes.size && rawBytes[payloadStart] == '\n'.code.toByte()) payloadStart++
+    require(payloadStart < rawBytes.size) { UNSAFE_ERROR }
+
+    val jsonBytes = runCatching {
+      ByteArrayInputStream(rawBytes, payloadStart, rawBytes.size - payloadStart).use { bis ->
+        GZIPInputStream(bis).use { gz ->
+          val out = ByteArrayOutputStream()
+          val buf = ByteArray(8192)
+          var total = 0
+          while (true) {
+            val n = gz.read(buf)
+            if (n < 0) break
+            total += n
+            if (total > MAX_DECOMPRESSED_BYTES) throw IllegalArgumentException(UNSAFE_ERROR)
+            out.write(buf, 0, n)
+          }
+          out.toByteArray()
+        }
+      }
+    }.getOrElse { throw IllegalArgumentException(UNSAFE_ERROR) }
+
+    val root = runCatching { JSONObject(String(jsonBytes, Charsets.UTF_8)) }
+      .getOrElse { throw IllegalArgumentException(UNSAFE_ERROR) }
+    if (root.optString("format", "") != "veil_pkg" || root.optInt("v", 0) != 1) {
+      throw IllegalArgumentException(UNSAFE_ERROR)
+    }
+    val obj = root.optJSONObject("note") ?: throw IllegalArgumentException(UNSAFE_ERROR)
+    return parseNoteObject(context, obj)
+  }
+
+  private fun parseNoteObject(context: Context, obj: JSONObject): NoteEntity {
+    val title = obj.optString("t", "").take(2_000)
+    val content = obj.optString("c", "").take(250_000)
+    val color = obj.optString("col", "plain").ifBlank { "plain" }.take(24)
+    val labels = obj.optString("l", "").take(1_000)
+    val bgPattern = obj.optString("bg", "none").ifBlank { "none" }.take(24)
+    val isLocked = obj.optBoolean("locked", false)
+
+    val checklist = mutableListOf<ChecklistItemData>()
+    obj.optJSONArray("cl")?.let { arr ->
+      for (i in 0 until minOf(arr.length(), 1000)) {
+        val item = arr.optJSONObject(i) ?: continue
+        checklist.add(ChecklistItemData(id = (i + 1).toLong(), text = item.optString("t", ""), checked = item.optBoolean("k", false)))
+      }
+    }
+
+    val codeBlocks = mutableListOf<CodeBlockData>()
+    obj.optJSONArray("cb")?.let { arr ->
+      for (i in 0 until minOf(arr.length(), 100)) {
+        val t = arr.optString(i, "")
+        if (t.isNotBlank()) codeBlocks.add(CodeBlockData(id = (i + 1).toLong(), text = t))
+      }
+    }
+
+    val richSpans = mutableListOf<RichSpanData>()
+    obj.optJSONArray("sp")?.let { arr ->
+      for (i in 0 until minOf(arr.length(), 2000)) {
+        val sp = arr.optJSONObject(i) ?: continue
+        val s = sp.optInt("s", 0)
+        val e = sp.optInt("e", 0)
+        val st = sp.optString("t", "")
+        if (e > s && st.isNotEmpty()) richSpans.add(RichSpanData(s, e, st))
+      }
+    }
+
+    val lineHeadings = mutableMapOf<Int, Int>()
+    obj.optJSONObject("hd")?.let { hObj ->
+      val keys = hObj.keys()
+      while (keys.hasNext()) {
+        val k = keys.next()
+        val lineIdx = k.toIntOrNull()
+        val lvl = hObj.optInt(k, 0)
+        if (lineIdx != null && (lvl == 1 || lvl == 2)) lineHeadings[lineIdx] = lvl
+      }
+    }
+
+    val lkObj = obj.optJSONObject("lk")
+    val savedLink = if (lkObj != null && lkObj.optString("u", "").isNotBlank()) {
+      val cleanUrl = lkObj.optString("u", "").trim()
+      SavedLinkData(
+        cleanUrl = cleanUrl,
+        domain = lkObj.optString("d", "").ifBlank { SmartLinkUtils.extractCleanDomain(cleanUrl) },
+        platformId = lkObj.optString("p", "").ifBlank { SmartLinkUtils.detectPlatform(cleanUrl).id },
+        reason = lkObj.optString("r", ""),
+        intentTag = lkObj.optString("i", "")
+      )
+    } else null
+
+    val ddObj = obj.optJSONObject("dd")
+    val doodle = if (ddObj != null) {
+      DoodleBlockData(
+        strokes = decodeStrokes(ddObj.optJSONArray("s")),
+        heightDp = ddObj.optDouble("h", 160.0).toFloat().coerceIn(100f, 480f),
+        widthFraction = ddObj.optDouble("w", 1.0).toFloat().coerceIn(0.45f, 1f),
+        isFullPage = ddObj.optBoolean("fp", false)
+      )
+    } else null
+
+    val overlayStrokes = decodeStrokes(obj.optJSONArray("ov"))
+
+    val restoredImages = mutableListOf<String>()
+    val restoredFitModes = mutableSetOf<String>()
+    val restoredCropBiases = mutableMapOf<String, Float>()
+    obj.optJSONArray("imgs")?.let { arr ->
+      val destDir = File(context.filesDir, "note_images").apply { if (!exists()) mkdirs() }
+      val ts = System.currentTimeMillis()
+      for (i in 0 until minOf(arr.length(), MAX_IMAGE_COUNT)) {
+        val imgObj = arr.optJSONObject(i) ?: continue
+        val b64 = imgObj.optString("b64", "")
+        if (b64.isBlank()) continue
+        val imgBytes = runCatching { Base64.decode(b64, Base64.DEFAULT) }.getOrNull() ?: continue
+        if (imgBytes.isEmpty() || imgBytes.size > MAX_SINGLE_IMAGE_DECODED_BYTES) continue
+        if (!isSafeImageBytes(imgBytes)) throw IllegalArgumentException(UNSAFE_ERROR)
+        val ext = detectSafeImageExtension(imgBytes)
+        val outFile = File(destDir, "veil_${ts}_${i}_${UUID.randomUUID().toString().take(5)}.$ext")
+        FileOutputStream(outFile).use { it.write(imgBytes) }
+        val path = outFile.absolutePath
+        restoredImages.add(path)
+        if (imgObj.optBoolean("fit", false)) restoredFitModes.add(path)
+        if (imgObj.has("bias")) {
+          restoredCropBiases[path] = imgObj.optDouble("bias", 0.0).toFloat().coerceIn(-1f, 1f)
+        }
+      }
+    }
+
+    val extras = NoteExtrasData(
+      isChecklistMode = checklist.isNotEmpty(),
+      checklist = checklist,
+      doodle = doodle,
+      images = restoredImages,
+      backgroundPattern = bgPattern,
+      richSpans = richSpans,
+      lineHeadings = lineHeadings,
+      codeBlocks = codeBlocks,
+      isBiometricLocked = isLocked,
+      savedLink = savedLink,
+      overlayStrokes = overlayStrokes,
+      imageFitModes = restoredFitModes,
+      imageCropBiases = restoredCropBiases
+    )
+
+    val now = System.currentTimeMillis()
+    return NoteEntity(
+      id = 0L,
+      title = title,
+      content = content,
+      color = color,
+      isPinned = false,
+      isArchived = false,
+      isTrashed = false,
+      isHidden = isLocked,
+      labels = labels,
+      checklistJson = NoteExtrasCodec.encode(extras),
+      createdAt = now,
+      updatedAt = now,
+      isLinkCard = savedLink != null,
+      sourcePlatform = savedLink?.platformId.orEmpty(),
+      cleanUrl = savedLink?.cleanUrl.orEmpty(),
+      intentTag = savedLink?.intentTag.orEmpty(),
+      reasonNote = savedLink?.reason.orEmpty()
+    )
+  }
+
+  private fun compressImageFileToJpeg(path: String): ByteArray? = runCatching {
+    val file = File(path)
+    if (!file.exists() || !file.isFile) return null
+    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    BitmapFactory.decodeFile(path, bounds)
+    if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+
+    var sample = 1
+    while ((bounds.outWidth / sample) > MAX_IMAGE_DIMENSION_PX ||
+      (bounds.outHeight / sample) > MAX_IMAGE_DIMENSION_PX
+    ) {
+      sample *= 2
+    }
+
+    val decodeOpts = BitmapFactory.Options().apply {
+      inSampleSize = sample
+      inPreferredConfig = Bitmap.Config.ARGB_8888
+    }
+    var bitmap = BitmapFactory.decodeFile(path, decodeOpts) ?: return null
+    try {
+      val orientation = runCatching {
+        ExifInterface(path).getAttributeInt(
+          ExifInterface.TAG_ORIENTATION,
+          ExifInterface.ORIENTATION_NORMAL
+        )
+      }.getOrDefault(ExifInterface.ORIENTATION_NORMAL)
+      val rotationDeg = when (orientation) {
+        ExifInterface.ORIENTATION_ROTATE_90 -> 90f
+        ExifInterface.ORIENTATION_ROTATE_180 -> 180f
+        ExifInterface.ORIENTATION_ROTATE_270 -> 270f
+        else -> 0f
+      }
+      if (rotationDeg != 0f) {
+        val m = Matrix().apply { postRotate(rotationDeg) }
+        val rotated = Bitmap.createBitmap(bitmap, 0, 0, bitmap.width, bitmap.height, m, true)
+        if (rotated != bitmap) bitmap.recycle()
+        bitmap = rotated
+      }
+
+      val maxDim = maxOf(bitmap.width, bitmap.height)
+      if (maxDim > MAX_IMAGE_DIMENSION_PX) {
+        val scale = MAX_IMAGE_DIMENSION_PX.toFloat() / maxDim.toFloat()
+        val scaled = Bitmap.createScaledBitmap(
+          bitmap,
+          (bitmap.width * scale).toInt().coerceAtLeast(1),
+          (bitmap.height * scale).toInt().coerceAtLeast(1),
+          true
+        )
+        if (scaled != bitmap) bitmap.recycle()
+        bitmap = scaled
+      }
+
+      ByteArrayOutputStream().use { out ->
+        bitmap.compress(Bitmap.CompressFormat.JPEG, JPEG_QUALITY, out)
+        out.toByteArray()
+      }
+    } finally {
+      if (!bitmap.isRecycled) bitmap.recycle()
+    }
+  }.getOrNull()
+
+  private fun rejectDangerousSignatures(bytes: ByteArray) {
+    if (bytes.size >= 2 && bytes[0] == 0x50.toByte() && bytes[1] == 0x4B.toByte()) {
+      throw IllegalArgumentException(UNSAFE_ERROR) // PK (APK/ZIP/JAR)
+    }
+    if (bytes.size >= 2 && bytes[0] == 0x4D.toByte() && bytes[1] == 0x5A.toByte()) {
+      throw IllegalArgumentException(UNSAFE_ERROR) // MZ (EXE/DLL)
+    }
+    if (bytes.size >= 4 &&
+      bytes[0] == 0x7F.toByte() && bytes[1] == 'E'.code.toByte() &&
+      bytes[2] == 'L'.code.toByte() && bytes[3] == 'F'.code.toByte()
+    ) {
+      throw IllegalArgumentException(UNSAFE_ERROR) // ELF binary
+    }
+    if (bytes.size >= 2 && bytes[0] == '#'.code.toByte() && bytes[1] == '!'.code.toByte()) {
+      throw IllegalArgumentException(UNSAFE_ERROR) // shell script
+    }
+    val head = String(bytes, 0, minOf(bytes.size, 32), Charsets.US_ASCII).trimStart().lowercase()
+    if (head.startsWith("<html") || head.startsWith("<!doctype") || head.startsWith("<script") || head.startsWith("%pdf")) {
+      throw IllegalArgumentException(UNSAFE_ERROR)
+    }
+  }
+
+  private fun isSafeImageBytes(bytes: ByteArray): Boolean {
+    val isJpeg = bytes.size >= 3 && bytes[0] == 0xFF.toByte() && bytes[1] == 0xD8.toByte() && bytes[2] == 0xFF.toByte()
+    val isPng = bytes.size >= 4 && bytes[0] == 0x89.toByte() && bytes[1] == 0x50.toByte() && bytes[2] == 0x4E.toByte() && bytes[3] == 0x47.toByte()
+    val isWebp = bytes.size >= 12 &&
+      bytes[0] == 'R'.code.toByte() && bytes[1] == 'I'.code.toByte() && bytes[2] == 'F'.code.toByte() && bytes[3] == 'F'.code.toByte() &&
+      bytes[8] == 'W'.code.toByte() && bytes[9] == 'E'.code.toByte() && bytes[10] == 'B'.code.toByte() && bytes[11] == 'P'.code.toByte()
+    if (!isJpeg && !isPng && !isWebp) return false
+    val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
+    return opts.outWidth > 0 && opts.outHeight > 0
+  }
+
+  private fun detectSafeImageExtension(bytes: ByteArray): String = when {
+    bytes.size >= 4 && bytes[0] == 0x89.toByte() && bytes[1] == 0x50.toByte() -> "png"
+    bytes.size >= 12 && bytes[8] == 'W'.code.toByte() -> "webp"
+    else -> "jpg"
+  }
+
+  private fun encodeStrokes(strokes: List<DoodleStrokeData>): JSONArray = JSONArray().apply {
+    strokes.forEach { s ->
+      put(JSONObject().apply {
+        put("ci", s.colorIndex)
+        put("wd", s.widthDp.toDouble())
+        put("a", s.alpha.toDouble())
+        if (s.brushType != 0) put("bt", s.brushType)
+        if (s.isAbsoluteDp) put("dp", true)
+        val pArr = JSONArray()
+        val prec = if (s.isAbsoluteDp) 100.0 else 10000.0
+        s.points.forEach { (x, y) ->
+          pArr.put(Math.round(x * prec) / prec)
+          pArr.put(Math.round(y * prec) / prec)
+        }
+        put("p", pArr)
+      })
+    }
+  }
+
+  private fun decodeStrokes(arr: JSONArray?): List<DoodleStrokeData> {
+    if (arr == null) return emptyList()
+    val list = mutableListOf<DoodleStrokeData>()
+    for (i in 0 until minOf(arr.length(), 4000)) {
+      val sObj = arr.optJSONObject(i) ?: continue
+      val pArr = sObj.optJSONArray("p") ?: continue
+      val pts = mutableListOf<Pair<Float, Float>>()
+      var idx = 0
+      while (idx + 1 < minOf(pArr.length(), 10_000)) {
+        pts.add(pArr.optDouble(idx, 0.0).toFloat() to pArr.optDouble(idx + 1, 0.0).toFloat())
+        idx += 2
+      }
+      list.add(
+        DoodleStrokeData(
+          points = pts,
+          colorIndex = sObj.optInt("ci", 0),
+          widthDp = sObj.optDouble("wd", 3.0).toFloat(),
+          alpha = sObj.optDouble("a", 1.0).toFloat(),
+          brushType = sObj.optInt("bt", 0),
+          isAbsoluteDp = sObj.optBoolean("dp", false)
+        )
+      )
+    }
+    return list
+  }
+}

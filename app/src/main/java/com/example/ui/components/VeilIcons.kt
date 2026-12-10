@@ -426,16 +426,27 @@ object VeilIcons {
 
   @Composable
   fun ChecklistCircle(checked: Boolean, tint: Color, accent: Color, modifier: Modifier = Modifier) {
+    val veilColors = com.example.ui.theme.VeilThemeTokens.colors
+    val isSolid = veilColors.isSolidAccent
+    val checkColor = if (isSolid) veilColors.onAccent else accent
     Canvas(modifier = modifier.size(16.dp)) {
       val strokePx = 1.6.dp.toPx()
       val stroke = Stroke(width = strokePx, cap = StrokeCap.Round, join = StrokeJoin.Round)
       val r = size.minDimension / 2f - strokePx
-      drawCircle(
-        color = if (checked) accent else tint.copy(alpha = 0.55f),
-        radius = r,
-        center = center,
-        style = stroke
-      )
+      if (checked && isSolid) {
+        drawCircle(
+          color = accent,
+          radius = size.minDimension / 2f - 0.5.dp.toPx(),
+          center = center
+        )
+      } else {
+        drawCircle(
+          color = if (checked) accent else tint.copy(alpha = 0.55f),
+          radius = r,
+          center = center,
+          style = stroke
+        )
+      }
       if (checked) {
         val s = size.width / 16f
         val check = Path().apply {
@@ -443,7 +454,7 @@ object VeilIcons {
           lineTo(7.1f * s, 10.5f * s)
           lineTo(11.4f * s, 5.8f * s)
         }
-        drawPath(check, accent, style = stroke)
+        drawPath(check, checkColor, style = stroke)
       }
     }
   }
@@ -1373,6 +1384,55 @@ object VeilIcons {
         lineTo(15.8f * s, 9.2f * s)
       }
       drawPath(check, tint, style = stroke)
+    }
+  }
+
+  @Composable
+  fun TransferArrows(tint: Color, modifier: Modifier = Modifier, size: Dp = 20.dp) {
+    Canvas(modifier = modifier.size(size)) {
+      val s = this.size.width / 24f
+      val stroke = Stroke(width = 1.9.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
+      // Right arrow (top)
+      drawLine(tint, Offset(4f * s, 8.5f * s), Offset(19.5f * s, 8.5f * s), strokeWidth = stroke.width, cap = StrokeCap.Round)
+      val rightHead = Path().apply {
+        moveTo(15.5f * s, 4.8f * s)
+        lineTo(19.8f * s, 8.5f * s)
+        lineTo(15.5f * s, 12.2f * s)
+      }
+      drawPath(rightHead, tint, style = stroke)
+      // Left arrow (bottom)
+      drawLine(tint, Offset(20f * s, 15.5f * s), Offset(4.5f * s, 15.5f * s), strokeWidth = stroke.width, cap = StrokeCap.Round)
+      val leftHead = Path().apply {
+        moveTo(8.5f * s, 11.8f * s)
+        lineTo(4.2f * s, 15.5f * s)
+        lineTo(8.5f * s, 19.2f * s)
+      }
+      drawPath(leftHead, tint, style = stroke)
+    }
+  }
+
+  @Composable
+  fun QrCodeOutline(tint: Color, modifier: Modifier = Modifier, size: Dp = 21.dp) {
+    Canvas(modifier = modifier.size(size)) {
+      val s = this.size.width / 24f
+      val stroke = Stroke(width = 1.9.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
+      drawRoundRect(tint, Offset(3.5f * s, 3.5f * s), Size(6.5f * s, 6.5f * s), CornerRadius(1.5f * s), style = stroke)
+      drawRoundRect(tint, Offset(14f * s, 3.5f * s), Size(6.5f * s, 6.5f * s), CornerRadius(1.5f * s), style = stroke)
+      drawRoundRect(tint, Offset(3.5f * s, 14f * s), Size(6.5f * s, 6.5f * s), CornerRadius(1.5f * s), style = stroke)
+      drawCircle(tint, radius = 1.2f * s, center = Offset(15.5f * s, 15.5f * s))
+      drawCircle(tint, radius = 1.2f * s, center = Offset(19.5f * s, 15.5f * s))
+      drawCircle(tint, radius = 1.2f * s, center = Offset(15.5f * s, 19.5f * s))
+      drawCircle(tint, radius = 1.2f * s, center = Offset(19.5f * s, 19.5f * s))
+    }
+  }
+
+  @Composable
+  fun LaptopOutline(tint: Color, modifier: Modifier = Modifier, size: Dp = 21.dp) {
+    Canvas(modifier = modifier.size(size)) {
+      val s = this.size.width / 24f
+      val stroke = Stroke(width = 1.9.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
+      drawRoundRect(tint, Offset(4f * s, 5f * s), Size(16f * s, 11f * s), CornerRadius(2f * s), style = stroke)
+      drawLine(tint, Offset(2f * s, 19f * s), Offset(22f * s, 19f * s), strokeWidth = stroke.width, cap = StrokeCap.Round)
     }
   }
 }

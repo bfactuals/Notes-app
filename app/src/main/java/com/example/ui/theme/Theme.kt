@@ -4,9 +4,13 @@ import android.provider.Settings
 import android.view.HapticFeedbackConstants
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.CubicBezierEasing
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.text.selection.LocalTextSelectionColors
+import androidx.compose.foundation.text.selection.TextSelectionColors
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ProvideTextStyle
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
@@ -113,6 +117,42 @@ object VeilThemeTokens {
         lineHeight = (20.3f * prefs.scale).sp
       )
     }
+
+  val sectionLabelStyle: TextStyle
+    @Composable
+    @ReadOnlyComposable
+    get() {
+      val prefs = LocalVeilTypographyPrefs.current
+      return VeilTextStyles.sectionLabel.copy(
+        fontFamily = prefs.family,
+        fontSize = (12f * prefs.scale).sp,
+        lineHeight = (16f * prefs.scale).sp
+      )
+    }
+
+  val metaStyle: TextStyle
+    @Composable
+    @ReadOnlyComposable
+    get() {
+      val prefs = LocalVeilTypographyPrefs.current
+      return VeilTextStyles.meta.copy(
+        fontFamily = prefs.family,
+        fontSize = (12f * prefs.scale).sp,
+        lineHeight = (16f * prefs.scale).sp
+      )
+    }
+
+  val labelChipStyle: TextStyle
+    @Composable
+    @ReadOnlyComposable
+    get() {
+      val prefs = LocalVeilTypographyPrefs.current
+      return VeilTextStyles.labelChip.copy(
+        fontFamily = prefs.family,
+        fontSize = (11f * prefs.scale).sp,
+        lineHeight = (14f * prefs.scale).sp
+      )
+    }
 }
 
 @Composable
@@ -136,7 +176,7 @@ private fun animateVeilColor(target: Color, reduceMotion: Boolean): Color {
   if (reduceMotion) return target
   val animated by animateColorAsState(
     targetValue = target,
-    animationSpec = tween(durationMillis = 300, easing = VeilEasing),
+    animationSpec = tween(durationMillis = 260, easing = FastOutSlowInEasing),
     label = "veil_theme_color"
   )
   return animated
@@ -145,6 +185,9 @@ private fun animateVeilColor(target: Color, reduceMotion: Boolean): Color {
 @Composable
 fun VeilTheme(
   darkTheme: Boolean = isSystemInDarkTheme(),
+  oledBlack: Boolean = false,
+  accentColor: String = "indigo",
+  isIndigoSolid: Boolean = false,
   hapticEnabled: Boolean = true,
   fontSize: String = "medium",
   fontStyle: String = "sans",
@@ -154,6 +197,9 @@ fun VeilTheme(
   val view = LocalView.current
   val typographyPrefs = remember(fontSize, fontStyle) {
     VeilTypographyPrefs(fontSize = fontSize, fontStyle = fontStyle)
+  }
+  val dynamicTypography = remember(typographyPrefs) {
+    buildVeilTypography(typographyPrefs)
   }
   val controlledHaptic = remember(hapticEnabled, view) {
     object : HapticFeedback {
@@ -171,20 +217,37 @@ fun VeilTheme(
       }
     }
   }
-  val target = if (darkTheme) DarkVeilColors else LightVeilColors
+  val effectiveDark = darkTheme || oledBlack
+  val target = remember(effectiveDark, oledBlack, accentColor, isIndigoSolid) {
+    val basePalette = when {
+      oledBlack -> OledVeilColors
+      effectiveDark -> DarkVeilColors
+      else -> LightVeilColors
+    }
+    basePalette.withAccent(
+      accentKey = accentColor,
+      isIndigoSolid = isIndigoSolid
+    )
+  }
 
   val animatedColors = VeilColors(
-    isDark = darkTheme,
+    isDark = effectiveDark,
+    isOled = oledBlack,
     bg = animateVeilColor(target.bg, reduceMotion),
     surface = animateVeilColor(target.surface, reduceMotion),
     text = animateVeilColor(target.text, reduceMotion),
     muted = animateVeilColor(target.muted, reduceMotion),
     accent = animateVeilColor(target.accent, reduceMotion),
+    onAccent = animateVeilColor(target.onAccent, reduceMotion),
     accentSoft = animateVeilColor(target.accentSoft, reduceMotion),
+    accentContainer = animateVeilColor(target.accentContainer, reduceMotion),
+    onAccentContainer = animateVeilColor(target.onAccentContainer, reduceMotion),
+    isSolidAccent = target.isSolidAccent,
     shadow = animateVeilColor(target.shadow, reduceMotion),
     toolbarShadow = animateVeilColor(target.toolbarShadow, reduceMotion),
     bottomBarShadow = animateVeilColor(target.bottomBarShadow, reduceMotion),
     hiddenBorder = animateVeilColor(target.hiddenBorder, reduceMotion),
+    cardBorder = animateVeilColor(target.cardBorder, reduceMotion),
     bannerBg = animateVeilColor(target.bannerBg, reduceMotion),
     bannerText = animateVeilColor(target.bannerText, reduceMotion),
     highlight = animateVeilColor(target.highlight, reduceMotion),
@@ -201,15 +264,15 @@ fun VeilTheme(
     doodlePink = target.doodlePink,
     doodleHighlighter = target.doodleHighlighter,
     doodleMint = target.doodleMint,
-    fabShadow = target.fabShadow
+    fabShadow = animateVeilColor(target.fabShadow, reduceMotion)
   )
 
-  val colorScheme = if (darkTheme) {
+  val colorScheme = if (effectiveDark) {
     darkColorScheme(
       primary = animatedColors.accent,
-      onPrimary = Color.White,
-      primaryContainer = animatedColors.accentSoft,
-      onPrimaryContainer = animatedColors.text,
+      onPrimary = animatedColors.onAccent,
+      primaryContainer = animatedColors.accentContainer,
+      onPrimaryContainer = animatedColors.onAccentContainer,
       background = animatedColors.bg,
       onBackground = animatedColors.text,
       surface = animatedColors.surface,
@@ -222,9 +285,9 @@ fun VeilTheme(
   } else {
     lightColorScheme(
       primary = animatedColors.accent,
-      onPrimary = Color.White,
-      primaryContainer = animatedColors.accentSoft,
-      onPrimaryContainer = animatedColors.text,
+      onPrimary = animatedColors.onAccent,
+      primaryContainer = animatedColors.accentContainer,
+      onPrimaryContainer = animatedColors.onAccentContainer,
       background = animatedColors.bg,
       onBackground = animatedColors.text,
       surface = animatedColors.surface,
@@ -232,7 +295,14 @@ fun VeilTheme(
       surfaceVariant = animatedColors.surface,
       onSurfaceVariant = animatedColors.muted,
       outline = animatedColors.hiddenBorder,
-      outlineVariant = animatedColors.accentSoft
+      outlineVariant = animatedColors.cardBorder
+    )
+  }
+
+  val textSelectionColors = remember(animatedColors.accent) {
+    TextSelectionColors(
+      handleColor = animatedColors.accent,
+      backgroundColor = animatedColors.accent.copy(alpha = 0.28f)
     )
   }
 
@@ -240,12 +310,16 @@ fun VeilTheme(
     LocalVeilColors provides animatedColors,
     LocalReduceMotion provides reduceMotion,
     LocalVeilTypographyPrefs provides typographyPrefs,
-    LocalHapticFeedback provides controlledHaptic
+    LocalHapticFeedback provides controlledHaptic,
+    LocalTextSelectionColors provides textSelectionColors
   ) {
     MaterialTheme(
       colorScheme = colorScheme,
-      typography = Typography,
-      content = content
-    )
+      typography = dynamicTypography
+    ) {
+      ProvideTextStyle(value = TextStyle(fontFamily = typographyPrefs.family)) {
+        content()
+      }
+    }
   }
 }

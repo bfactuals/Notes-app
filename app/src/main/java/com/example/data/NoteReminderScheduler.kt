@@ -21,6 +21,7 @@ object NoteReminderScheduler {
   const val EXTRA_NOTE_ID = "open_note_id"
   const val EXTRA_NOTE_TITLE = "reminder_note_title"
   const val EXTRA_NOTE_PREVIEW = "reminder_note_preview"
+  const val EXTRA_OPEN_LINK_URL = "reminder_open_link_url"
 
   fun ensureNotificationChannel(context: Context) {
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -45,7 +46,8 @@ object NoteReminderScheduler {
     noteId: Long,
     title: String,
     preview: String,
-    triggerAtMillis: Long
+    triggerAtMillis: Long,
+    openUrl: String = ""
   ) {
     if (noteId <= 0L) return
     ensureNotificationChannel(context)
@@ -60,7 +62,8 @@ object NoteReminderScheduler {
       context = context,
       noteId = noteId,
       title = title,
-      preview = preview
+      preview = preview,
+      openUrl = openUrl
     )
 
     runCatching {
@@ -79,7 +82,8 @@ object NoteReminderScheduler {
       context = context,
       noteId = noteId,
       title = "",
-      preview = ""
+      preview = "",
+      openUrl = ""
     )
     runCatching {
       alarmManager.cancel(pendingIntent)
@@ -91,13 +95,17 @@ object NoteReminderScheduler {
     context: Context,
     noteId: Long,
     title: String,
-    preview: String
+    preview: String,
+    openUrl: String
   ): PendingIntent {
     val intent = Intent(context, NoteReminderReceiver::class.java).apply {
       action = "com.example.action.NOTE_REMINDER_$noteId"
       putExtra(EXTRA_NOTE_ID, noteId)
       putExtra(EXTRA_NOTE_TITLE, title.take(120))
       putExtra(EXTRA_NOTE_PREVIEW, preview.take(240))
+      if (openUrl.isNotBlank()) {
+        putExtra(EXTRA_OPEN_LINK_URL, openUrl.take(1024))
+      }
     }
     return PendingIntent.getBroadcast(
       context,
@@ -127,12 +135,21 @@ class NoteReminderReceiver : BroadcastReceiver() {
 
     val rawTitle = intent.getStringExtra(NoteReminderScheduler.EXTRA_NOTE_TITLE).orEmpty().trim()
     val rawPreview = intent.getStringExtra(NoteReminderScheduler.EXTRA_NOTE_PREVIEW).orEmpty().trim()
+    val openLinkUrl = intent.getStringExtra(NoteReminderScheduler.EXTRA_OPEN_LINK_URL).orEmpty().trim()
     val displayTitle = rawTitle.ifBlank { "Note Reminder" }
-    val displayPreview = rawPreview.ifBlank { "Tap to open your note" }
+    val displayPreview = rawPreview.ifBlank {
+      if (openLinkUrl.isNotBlank()) openLinkUrl else "Tap to open your note"
+    }
 
-    val openIntent = Intent(context, MainActivity::class.java).apply {
-      flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
-      putExtra(NoteReminderScheduler.EXTRA_NOTE_ID, noteId)
+    val openIntent = if (openLinkUrl.isNotBlank()) {
+      Intent(Intent.ACTION_VIEW, android.net.Uri.parse(openLinkUrl)).apply {
+        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+      }
+    } else {
+      Intent(context, MainActivity::class.java).apply {
+        flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+        putExtra(NoteReminderScheduler.EXTRA_NOTE_ID, noteId)
+      }
     }
 
     val openPendingIntent = PendingIntent.getActivity(

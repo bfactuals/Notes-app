@@ -12,16 +12,19 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.data.NoteEntity
+import com.example.data.NoteExtrasCodec
+import com.example.ui.components.NoteBiometricHelper
 import com.example.ui.components.VeilIcons
-import com.example.ui.theme.VeilTextStyles
 import com.example.ui.theme.VeilThemeTokens
-import com.example.viewmodel.VeilViewModel
+import com.example.viewmodel.*
+import kotlinx.coroutines.launch
 
 @Composable
 fun ArchiveTrashScreen(
@@ -31,12 +34,93 @@ fun ArchiveTrashScreen(
   onNoteClick: (NoteEntity) -> Unit
 ) {
   val colors = VeilThemeTokens.colors
+  val context = LocalContext.current
   val notes by (if (isTrash) viewModel.trashedNotes else viewModel.archivedNotes).collectAsState()
-  val proFeatures by viewModel.proFeatures.collectAsState()
+  val showLockIconOnLockedCards by viewModel.showLockIconOnLockedCards.collectAsState()
+  val snackbarHostState = remember { SnackbarHostState() }
+  val scope = rememberCoroutineScope()
+  var pendingDeleteNote by remember { mutableStateOf<NoteEntity?>(null) }
+  var showEmptyTrashConfirm by remember { mutableStateOf(false) }
+
+  if (showEmptyTrashConfirm) {
+    AlertDialog(
+      onDismissRequest = { showEmptyTrashConfirm = false },
+      containerColor = colors.surface,
+      titleContentColor = colors.text,
+      shape = RoundedCornerShape(22.dp),
+      title = { Text("Empty Trash?", style = VeilThemeTokens.cardTitleStyle) },
+      text = {
+        Text(
+          "All notes in Trash will be permanently deleted. This cannot be undone.",
+          style = VeilThemeTokens.cardBodyStyle,
+          color = colors.muted
+        )
+      },
+      confirmButton = {
+        TextButton(
+          onClick = {
+            showEmptyTrashConfirm = false
+            viewModel.emptyTrash()
+          },
+          modifier = Modifier.testTag("confirm_empty_trash_button")
+        ) {
+          Text("Empty Trash", color = colors.doodlePink)
+        }
+      },
+      dismissButton = {
+        TextButton(onClick = { showEmptyTrashConfirm = false }) {
+          Text("Cancel", color = colors.muted)
+        }
+      }
+    )
+  }
+
+  pendingDeleteNote?.let { target ->
+    AlertDialog(
+      onDismissRequest = { pendingDeleteNote = null },
+      containerColor = colors.surface,
+      titleContentColor = colors.text,
+      shape = RoundedCornerShape(22.dp),
+      title = { Text("Delete permanently?", style = VeilThemeTokens.cardTitleStyle) },
+      text = {
+        Text(
+          "This note will be permanently deleted and cannot be recovered.",
+          style = VeilThemeTokens.cardBodyStyle,
+          color = colors.muted
+        )
+      },
+      confirmButton = {
+        TextButton(
+          onClick = {
+            pendingDeleteNote = null
+            viewModel.deletePermanently(target)
+          },
+          modifier = Modifier.testTag("confirm_delete_permanently_button")
+        ) {
+          Text("Delete", color = colors.doodlePink)
+        }
+      },
+      dismissButton = {
+        TextButton(onClick = { pendingDeleteNote = null }) {
+          Text("Cancel", color = colors.muted)
+        }
+      }
+    )
+  }
 
   val statusBarTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
   val effectiveTopPadding = if (statusBarTop > 44.dp) statusBarTop + 12.dp else 56.dp
 
+  Scaffold(
+    containerColor = colors.bg,
+    contentWindowInsets = WindowInsets(0, 0, 0, 0),
+    snackbarHost = {
+      SnackbarHost(
+        hostState = snackbarHostState,
+        modifier = Modifier.navigationBarsPadding()
+      )
+    }
+  ) { _ ->
   Column(
     modifier = Modifier
       .fillMaxSize()
@@ -60,7 +144,7 @@ fun ArchiveTrashScreen(
 
       Text(
         text = if (isTrash) "Trash" else "Archive",
-        style = VeilTextStyles.editorTitle,
+        style = VeilThemeTokens.editorTitleStyle,
         color = colors.text,
         modifier = Modifier
           .weight(1f)
@@ -69,7 +153,7 @@ fun ArchiveTrashScreen(
 
       if (isTrash && notes.isNotEmpty()) {
         IconButton(
-          onClick = { viewModel.emptyTrash() },
+          onClick = { showEmptyTrashConfirm = true },
           modifier = Modifier
             .size(48.dp)
             .semantics { contentDescription = "Empty trash" }
@@ -80,8 +164,8 @@ fun ArchiveTrashScreen(
       }
     }
 
-    // Subtle 30-day auto-empty Trash notice when enabled in Pro Features
-    if (isTrash && proFeatures.autoEmptyTrashEnabled) {
+    // Always show 30-day automatic Trash cleanup notice
+    if (isTrash) {
       Row(
         modifier = Modifier
           .fillMaxWidth()
@@ -96,7 +180,7 @@ fun ArchiveTrashScreen(
         VeilIcons.InfoOutline(tint = colors.muted, size = 16.dp)
         Text(
           text = "Notes in Trash are permanently deleted after 30 days.",
-          style = VeilTextStyles.meta,
+          style = VeilThemeTokens.metaStyle,
           color = colors.muted
         )
       }
@@ -134,6 +218,8 @@ fun ArchiveTrashScreen(
         verticalArrangement = Arrangement.spacedBy(12.dp)
       ) {
         items(notes, key = { it.id }) { note ->
+          val extras = remember(note.id, note.updatedAt) { NoteExtrasCodec.decode(note.checklistJson) }
+          val isLocked = extras.isBiometricLocked
           val cardShape = RoundedCornerShape(16.dp)
           Row(
             modifier = Modifier
@@ -141,29 +227,56 @@ fun ArchiveTrashScreen(
               .shadow(2.dp, cardShape, ambientColor = colors.shadow, spotColor = colors.shadow)
               .clip(cardShape)
               .background(colors.noteCardColor(note.color))
-              .clickable { onNoteClick(note) }
+              .clickable {
+                NoteBiometricHelper.openNoteWithBiometricGate(
+                  context = context,
+                  isLocked = isLocked,
+                  title = note.title,
+                  onUnlocked = { onNoteClick(note) },
+                  onError = { msg -> scope.launch { snackbarHostState.showSnackbar(msg) } }
+                )
+              }
               .padding(14.dp),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
           ) {
             Column(modifier = Modifier.weight(1f)) {
-              if (note.title.isNotEmpty()) {
+              if (isLocked) {
+                Row(
+                  verticalAlignment = Alignment.CenterVertically,
+                  horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                  Text(
+                    text = note.title.ifBlank { "Untitled" },
+                    style = VeilThemeTokens.cardTitleStyle,
+                    color = if (note.title.isNotBlank()) colors.text else colors.muted,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false)
+                  )
+                  if (showLockIconOnLockedCards) {
+                    VeilIcons.LockOutline(tint = colors.muted.copy(alpha = 0.72f), size = 14.dp)
+                  }
+                }
+              } else {
+                if (note.title.isNotEmpty()) {
+                  Text(
+                    text = note.title,
+                    style = VeilThemeTokens.cardTitleStyle,
+                    color = colors.text,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                  )
+                  Spacer(modifier = Modifier.height(6.dp))
+                }
                 Text(
-                  text = note.title,
-                  style = VeilThemeTokens.cardTitleStyle,
+                  text = note.content,
+                  style = VeilThemeTokens.cardBodyStyle,
                   color = colors.text,
-                  maxLines = 1,
+                  maxLines = 3,
                   overflow = TextOverflow.Ellipsis
                 )
-                Spacer(modifier = Modifier.height(6.dp))
               }
-              Text(
-                text = note.content,
-                style = VeilThemeTokens.cardBodyStyle,
-                color = colors.text,
-                maxLines = 3,
-                overflow = TextOverflow.Ellipsis
-              )
             }
             Row {
               IconButton(
@@ -179,7 +292,7 @@ fun ArchiveTrashScreen(
               }
               if (isTrash) {
                 IconButton(
-                  onClick = { viewModel.deletePermanently(note) },
+                  onClick = { pendingDeleteNote = note },
                   modifier = Modifier
                     .size(44.dp)
                     .semantics { contentDescription = "Delete permanently" }
@@ -193,5 +306,6 @@ fun ArchiveTrashScreen(
         }
       }
     }
+  }
   }
 }

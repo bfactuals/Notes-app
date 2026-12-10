@@ -10,27 +10,23 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
-import okhttp3.OkHttpClient
-import okhttp3.Request
 import java.io.File
 import java.io.FileOutputStream
+import java.net.URL
 import java.security.MessageDigest
-import java.util.concurrent.TimeUnit
+import javax.net.ssl.HttpsURLConnection
 
 object AppUpdateDownloader {
   private const val MAX_APK_BYTES = 200L * 1024L * 1024L // 200 MB safety cap
   private const val UPDATES_DIR = "updates"
   private const val APK_FILENAME = "veil_update.apk"
-
-  private val client: OkHttpClient = OkHttpClient.Builder()
-    .connectTimeout(15, TimeUnit.SECONDS)
-    .readTimeout(60, TimeUnit.SECONDS)
-    .followRedirects(true)
-    .build()
+  private const val CONNECT_TIMEOUT_MS = 15_000
+  private const val READ_TIMEOUT_MS = 60_000
+  private const val MAX_REDIRECTS = 6
 
   /**
-   * Downloads an APK from a validated HTTPS URL into internal cache, streams progress,
-   * and verifies its SHA-256 digest when expectedSha256 is non-blank.
+   * Downloads an APK from a validated HTTPS URL into internal cache using native HttpsURLConnection,
+   * streams progress, and verifies its SHA-256 digest when expectedSha256 is non-blank.
    */
   suspend fun downloadAndVerifyApk(
     context: Context,
@@ -52,7 +48,6 @@ object AppUpdateDownloader {
     val updatesDir = File(context.cacheDir, UPDATES_DIR).apply { mkdirs() }
     val targetFile = File(updatesDir, APK_FILENAME)
     val tempFile = File(updatesDir, "$APK_FILENAME.tmp")
-    // Confinement check
     val canonicalBase = updatesDir.canonicalPath + File.separator
     if (!targetFile.canonicalPath.startsWith(canonicalBase) || !tempFile.canonicalPath.startsWith(canonicalBase)) {
       onStateChange(UpdateDownloadState.Error("Could not prepare safe download directory."))
@@ -63,18 +58,13 @@ object AppUpdateDownloader {
       tempFile.delete()
       onStateChange(UpdateDownloadState.Downloading(0f, 0L, -1L))
 
-      val request = Request.Builder()
-        .url(updateUrl)
-        .get()
-        .header("User-Agent", "VeilNotes-Android")
-        .build()
-
-      client.newCall(request).execute().use { response ->
-        if (!response.isSuccessful) {
-          throw IllegalStateException("Download failed (HTTP ${response.code})")
+      val conn = openHttpsDownloadConnection(updateUrl)
+      try {
+        val code = conn.responseCode
+        if (code !in 200..299) {
+          throw IllegalStateException("Download failed (HTTP $code)")
         }
-        val body = response.body ?: throw IllegalStateException("Empty update response")
-        val contentLength = body.contentLength()
+        val contentLength = conn.contentLengthLong
         if (contentLength > MAX_APK_BYTES) {
           throw IllegalStateException("Update file exceeds maximum supported size.")
         }
@@ -83,7 +73,7 @@ object AppUpdateDownloader {
         var downloaded = 0L
         var lastEmitMs = 0L
 
-        body.byteStream().use { input ->
+        conn.inputStream.use { input ->
           FileOutputStream(tempFile).use { output ->
             val buf = ByteArray(16 * 1024)
             while (true) {
@@ -138,6 +128,8 @@ object AppUpdateDownloader {
         }
 
         onStateChange(UpdateDownloadState.ReadyToInstall(targetFile))
+      } finally {
+        conn.disconnect()
       }
     }.onFailure { err ->
       tempFile.delete()
@@ -149,10 +141,39 @@ object AppUpdateDownloader {
     }
   }
 
-  /**
-   * Launches Android's native package installer for the verified APK file via FileProvider.
-   * Returns a human-readable message if the user must first grant "Install unknown apps" permission.
-   */
+  private fun openHttpsDownloadConnection(initialUrl: String): HttpsURLConnection {
+    var currentUrl = initialUrl
+    repeat(MAX_REDIRECTS + 1) {
+      if (!RemoteConfigValidator.isValidHttpsUrl(currentUrl)) {
+        throw SecurityException("Blocked non-HTTPS update URL.")
+      }
+      val conn = (URL(currentUrl).openConnection() as? HttpsURLConnection)
+        ?: throw IllegalStateException("HTTPS connection required.")
+      conn.requestMethod = "GET"
+      conn.connectTimeout = CONNECT_TIMEOUT_MS
+      conn.readTimeout = READ_TIMEOUT_MS
+      conn.instanceFollowRedirects = false
+      conn.useCaches = false
+      conn.setRequestProperty("User-Agent", "VeilNotes-Android")
+
+      val code = conn.responseCode
+      if (code in 301..308 && code != 304) {
+        val location = conn.getHeaderField("Location").orEmpty()
+        conn.disconnect()
+        if (location.isBlank()) throw IllegalStateException("Empty redirect location")
+        val resolved = runCatching { URL(URL(currentUrl), location).toString() }.getOrNull()
+          ?: throw SecurityException("Malformed redirect URL")
+        if (!RemoteConfigValidator.isValidHttpsUrl(resolved)) {
+          throw SecurityException("Redirect blocked: non-HTTPS target.")
+        }
+        currentUrl = resolved
+      } else {
+        return conn
+      }
+    }
+    throw IllegalStateException("Too many update redirects.")
+  }
+
   fun launchPackageInstaller(context: Context, apkFile: File): String? {
     if (!apkFile.exists() || apkFile.length() <= 0L) {
       return "Update file not found. Please download again."

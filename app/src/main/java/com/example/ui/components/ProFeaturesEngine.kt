@@ -2,6 +2,7 @@ package com.example.ui.components
 
 import com.example.data.NoteEntity
 import com.example.data.NoteExtrasData
+import com.example.data.isEffectiveLinkCard
 import java.io.File
 import java.math.BigDecimal
 import java.math.RoundingMode
@@ -11,7 +12,7 @@ import java.util.Locale
 import kotlin.math.abs
 
 enum class NoteSmartCategory(val label: String) {
-  ALL("All"),
+  ALL("Notes"),
   LINKS("Links"),
   EXPENSES("Expenses"),
   CHECKLISTS("Checklists"),
@@ -30,26 +31,23 @@ fun matchesSmartCategory(
   extras: NoteExtrasData,
   category: NoteSmartCategory
 ): Boolean {
+  val isLink = note.isEffectiveLinkCard(extras)
   return when (category) {
-    NoteSmartCategory.ALL -> true
-    NoteSmartCategory.LINKS -> {
-      detectUrls(note.content).isNotEmpty() ||
-        detectUrls(note.title).isNotEmpty() ||
-        extras.checklist.any { detectUrls(it.text).isNotEmpty() } ||
-        extras.codeBlocks.any { detectUrls(it.text).isNotEmpty() }
-    }
+    NoteSmartCategory.ALL -> !isLink
+    NoteSmartCategory.LINKS -> isLink
     NoteSmartCategory.EXPENSES -> {
+      if (isLink) return false
       val combined = buildString {
         append(note.title).append('\n').append(note.content)
         extras.checklist.forEach { append('\n').append(it.text) }
       }
       CURRENCY_REGEX.containsMatchIn(combined) || CALC_TOTAL_REGEX.containsMatchIn(combined)
     }
-    NoteSmartCategory.CHECKLISTS -> extras.checklist.isNotEmpty()
+    NoteSmartCategory.CHECKLISTS -> !isLink && extras.checklist.isNotEmpty()
     NoteSmartCategory.DRAWINGS -> {
-      (extras.doodle?.strokes?.isNotEmpty() == true) || extractDoodleCount(note.content) > 0
+      !isLink && ((extras.doodle?.strokes?.isNotEmpty() == true) || extractDoodleCount(note.content) > 0)
     }
-    NoteSmartCategory.IMAGES -> extras.images.any { File(it).exists() }
+    NoteSmartCategory.IMAGES -> !isLink && extras.images.any { File(it).exists() }
   }
 }
 

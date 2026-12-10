@@ -21,28 +21,11 @@ import javax.crypto.spec.PBEKeySpec
 
 val Context.dataStore: DataStore<Preferences> by preferencesDataStore(name = "veil_prefs")
 
-data class ProFeaturesConfig(
-  val selfDestructEnabled: Boolean = false,
-  val inlineCalcEnabled: Boolean = false,
-  val autoEmptyTrashEnabled: Boolean = false,
-  val codeBlocksEnabled: Boolean = false,
-  val versionHistoryEnabled: Boolean = false,
-  val clipboardPillEnabled: Boolean = false,
-  val autoCategoriesEnabled: Boolean = false
-) {
-  val allEnabled: Boolean
-    get() = selfDestructEnabled &&
-      inlineCalcEnabled &&
-      autoEmptyTrashEnabled &&
-      codeBlocksEnabled &&
-      versionHistoryEnabled &&
-      clipboardPillEnabled &&
-      autoCategoriesEnabled
-}
-
 class VeilPreferences(private val context: Context) {
   companion object {
     val THEME_MODE = stringPreferencesKey("theme_mode") // "system", "light", "dark"
+    val ACCENT_COLOR = stringPreferencesKey("accent_color") // "indigo", "mono", "lime", "emerald", "coral", "pink", "cyan", "amber"
+    val IS_INDIGO_SOLID = booleanPreferencesKey("is_indigo_solid")
     val SECRET_PASSWORD_HASH = stringPreferencesKey("secret_password_hash")
     val SECRET_PASSWORD_SALT = stringPreferencesKey("secret_password_salt")
     val IS_GRID_VIEW = booleanPreferencesKey("is_grid_view")
@@ -58,11 +41,11 @@ class VeilPreferences(private val context: Context) {
     // Pro Features toggles & Free Gift experience
     val PRO_SELF_DESTRUCT = booleanPreferencesKey("pro_self_destruct")
     val PRO_INLINE_CALC = booleanPreferencesKey("pro_inline_calc")
-    val PRO_AUTO_EMPTY_TRASH = booleanPreferencesKey("pro_auto_empty_trash")
     val PRO_CODE_BLOCKS = booleanPreferencesKey("pro_code_blocks")
     val PRO_VERSION_HISTORY = booleanPreferencesKey("pro_version_history")
-    val PRO_CLIPBOARD_PILL = booleanPreferencesKey("pro_clipboard_pill")
-    val PRO_AUTO_CATEGORIES = booleanPreferencesKey("pro_auto_categories")
+    val PRO_PIN_NOTIFICATION = booleanPreferencesKey("pro_pin_notification")
+    val PRO_BIOMETRIC_LOCK = booleanPreferencesKey("pro_biometric_lock")
+    val PRO_SMART_LINK_SAVER = booleanPreferencesKey("pro_smart_link_saver")
     val FIRST_INSTALL_TIME_MS = longPreferencesKey("first_install_time_ms")
     val PRO_GIFT_RESOLVED = booleanPreferencesKey("pro_gift_resolved")
     val PRO_GIFT_CLAIMED = booleanPreferencesKey("pro_gift_claimed")
@@ -80,10 +63,33 @@ class VeilPreferences(private val context: Context) {
     val TOTAL_NOTES_CREATED = intPreferencesKey("total_notes_created")
     val STAR_NUDGE_DISMISSED = booleanPreferencesKey("star_nudge_dismissed")
     val GIFT_PRO_MILESTONE_DISMISSED = booleanPreferencesKey("gift_pro_milestone_dismissed")
+    val DISMISSED_PROMO_ID = stringPreferencesKey("dismissed_promo_id")
+
+    // General UI & gesture preferences
+    val SHOW_NOTE_PILLS = booleanPreferencesKey("show_note_pills")
+    val SHOW_TOP_FILTER_TABS = booleanPreferencesKey("show_top_filter_tabs")
+    val SWIPE_TO_ARCHIVE = booleanPreferencesKey("swipe_to_archive")
+    val SHOW_TRANSFER_ICON_HOME = booleanPreferencesKey("show_transfer_icon_home")
+    val QUICK_INTENT_CHIPS_LINK_SHARE = booleanPreferencesKey("quick_intent_chips_link_share")
+    val SHOW_LOCK_ICON_ON_LOCKED_CARDS = booleanPreferencesKey("show_lock_icon_on_locked_cards")
+    val QUICK_INTENT_TAGS_LIST = stringPreferencesKey("quick_intent_tags_list")
+    val HAS_MIGRATED_LEGACY_LINKS = booleanPreferencesKey("has_migrated_legacy_links")
+    val CACHED_GIST_CONFIG_JSON = stringPreferencesKey("cached_gist_config_json")
+    val DISMISSED_TELEGRAM_POPUP_ID = stringPreferencesKey("dismissed_telegram_popup_id")
+    val TELEGRAM_POPUP_REMIND_AFTER_MS = longPreferencesKey("telegram_popup_remind_after_ms")
+    val HD_IMAGE_MODE = booleanPreferencesKey("hd_image_mode")
   }
 
   val themeMode: Flow<String> = context.dataStore.data.map { prefs ->
     prefs[THEME_MODE] ?: "system"
+  }
+
+  val accentColor: Flow<String> = context.dataStore.data.map { prefs ->
+    prefs[ACCENT_COLOR] ?: "indigo"
+  }
+
+  val isIndigoSolid: Flow<Boolean> = context.dataStore.data.map { prefs ->
+    prefs[IS_INDIGO_SOLID] ?: false
   }
 
   val secretPasswordHash: Flow<String> = context.dataStore.data.map { prefs ->
@@ -116,12 +122,10 @@ class VeilPreferences(private val context: Context) {
     else raw.split(",").mapNotNull { it.trim().toLongOrNull() }
   }
 
-  val enableSharing: Flow<Boolean> = context.dataStore.data.map { prefs ->
-    prefs[ENABLE_SHARING] ?: true
-  }
+  val enableSharing: Flow<Boolean> = context.dataStore.data.map { true }
 
   val moveTickedToBottom: Flow<Boolean> = context.dataStore.data.map { prefs ->
-    prefs[MOVE_TICKED_TO_BOTTOM] ?: false
+    prefs[MOVE_TICKED_TO_BOTTOM] ?: true
   }
 
   val hapticFeedbackEnabled: Flow<Boolean> = context.dataStore.data.map { prefs ->
@@ -129,14 +133,15 @@ class VeilPreferences(private val context: Context) {
   }
 
   val proFeatures: Flow<ProFeaturesConfig> = context.dataStore.data.map { prefs ->
+    val claimed = prefs[PRO_GIFT_CLAIMED] ?: false
     ProFeaturesConfig(
       selfDestructEnabled = prefs[PRO_SELF_DESTRUCT] ?: false,
       inlineCalcEnabled = prefs[PRO_INLINE_CALC] ?: false,
-      autoEmptyTrashEnabled = prefs[PRO_AUTO_EMPTY_TRASH] ?: false,
       codeBlocksEnabled = prefs[PRO_CODE_BLOCKS] ?: false,
       versionHistoryEnabled = prefs[PRO_VERSION_HISTORY] ?: false,
-      clipboardPillEnabled = prefs[PRO_CLIPBOARD_PILL] ?: false,
-      autoCategoriesEnabled = prefs[PRO_AUTO_CATEGORIES] ?: false
+      pinNotificationEnabled = prefs[PRO_PIN_NOTIFICATION] ?: false,
+      biometricLockEnabled = prefs[PRO_BIOMETRIC_LOCK] ?: false,
+      smartLinkSaverEnabled = prefs[PRO_SMART_LINK_SAVER] ?: claimed
     )
   }
 
@@ -176,9 +181,76 @@ class VeilPreferences(private val context: Context) {
     prefs[GIFT_PRO_MILESTONE_DISMISSED] ?: false
   }
 
+  val dismissedPromoId: Flow<String> = context.dataStore.data.map { prefs ->
+    prefs[DISMISSED_PROMO_ID] ?: ""
+  }
+
+  val showNotePills: Flow<Boolean> = context.dataStore.data.map { prefs ->
+    prefs[SHOW_NOTE_PILLS] ?: true
+  }
+
+  val showTopFilterTabs: Flow<Boolean> = context.dataStore.data.map { prefs ->
+    prefs[SHOW_TOP_FILTER_TABS] ?: false
+  }
+
+  val swipeToArchive: Flow<Boolean> = context.dataStore.data.map { prefs ->
+    prefs[SWIPE_TO_ARCHIVE] ?: false
+  }
+
+  val showTransferIconOnHome: Flow<Boolean> = context.dataStore.data.map { prefs ->
+    prefs[SHOW_TRANSFER_ICON_HOME] ?: true
+  }
+
+  val quickIntentChipsOnLinkShare: Flow<Boolean> = context.dataStore.data.map { prefs ->
+    prefs[QUICK_INTENT_CHIPS_LINK_SHARE] ?: true
+  }
+
+  val showLockIconOnLockedCards: Flow<Boolean> = context.dataStore.data.map { prefs ->
+    prefs[SHOW_LOCK_ICON_ON_LOCKED_CARDS] ?: false
+  }
+
+  val quickIntentTags: Flow<List<String>> = context.dataStore.data.map { prefs ->
+    val raw = prefs[QUICK_INTENT_TAGS_LIST]
+    if (raw == null) {
+      SmartLinkUtils.QUICK_INTENT_TAGS
+    } else if (raw.isEmpty()) {
+      emptyList()
+    } else {
+      raw.split("\n").map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+    }
+  }
+
+  val hasMigratedLegacyLinks: Flow<Boolean> = context.dataStore.data.map { prefs ->
+    prefs[HAS_MIGRATED_LEGACY_LINKS] ?: false
+  }
+
+  val dismissedTelegramPopupId: Flow<String> = context.dataStore.data.map { prefs ->
+    prefs[DISMISSED_TELEGRAM_POPUP_ID] ?: ""
+  }
+
+  val telegramPopupRemindAfterMs: Flow<Long> = context.dataStore.data.map { prefs ->
+    prefs[TELEGRAM_POPUP_REMIND_AFTER_MS] ?: 0L
+  }
+
+  val hdImageEnabled: Flow<Boolean> = context.dataStore.data.map { prefs ->
+    prefs[HD_IMAGE_MODE] ?: false
+  }
+
   suspend fun setThemeMode(mode: String) {
     context.dataStore.edit { prefs ->
       prefs[THEME_MODE] = mode
+    }
+  }
+
+  suspend fun setAccentColor(color: String) {
+    context.dataStore.edit { prefs ->
+      prefs[ACCENT_COLOR] = color
+    }
+  }
+
+  suspend fun setIndigoSolid(enabled: Boolean) {
+    context.dataStore.edit { prefs ->
+      prefs[IS_INDIGO_SOLID] = enabled
     }
   }
 
@@ -283,11 +355,11 @@ class VeilPreferences(private val context: Context) {
     context.dataStore.edit { prefs ->
       prefs[PRO_SELF_DESTRUCT] = true
       prefs[PRO_INLINE_CALC] = true
-      prefs[PRO_AUTO_EMPTY_TRASH] = true
       prefs[PRO_CODE_BLOCKS] = true
       prefs[PRO_VERSION_HISTORY] = true
-      prefs[PRO_CLIPBOARD_PILL] = true
-      prefs[PRO_AUTO_CATEGORIES] = true
+      prefs[PRO_PIN_NOTIFICATION] = true
+      prefs[PRO_BIOMETRIC_LOCK] = true
+      prefs[PRO_SMART_LINK_SAVER] = true
       prefs[PRO_GIFT_RESOLVED] = true
       prefs[PRO_GIFT_CLAIMED] = true
     }
@@ -303,11 +375,11 @@ class VeilPreferences(private val context: Context) {
     context.dataStore.edit { prefs ->
       prefs[PRO_SELF_DESTRUCT] = enabled
       prefs[PRO_INLINE_CALC] = enabled
-      prefs[PRO_AUTO_EMPTY_TRASH] = enabled
       prefs[PRO_CODE_BLOCKS] = enabled
       prefs[PRO_VERSION_HISTORY] = enabled
-      prefs[PRO_CLIPBOARD_PILL] = enabled
-      prefs[PRO_AUTO_CATEGORIES] = enabled
+      prefs[PRO_PIN_NOTIFICATION] = enabled
+      prefs[PRO_BIOMETRIC_LOCK] = enabled
+      prefs[PRO_SMART_LINK_SAVER] = enabled
       if (enabled) {
         prefs[PRO_GIFT_RESOLVED] = true
         prefs[PRO_GIFT_CLAIMED] = true
@@ -323,10 +395,6 @@ class VeilPreferences(private val context: Context) {
     context.dataStore.edit { it[PRO_INLINE_CALC] = enabled }
   }
 
-  suspend fun setProAutoEmptyTrash(enabled: Boolean) {
-    context.dataStore.edit { it[PRO_AUTO_EMPTY_TRASH] = enabled }
-  }
-
   suspend fun setProCodeBlocks(enabled: Boolean) {
     context.dataStore.edit { it[PRO_CODE_BLOCKS] = enabled }
   }
@@ -335,12 +403,16 @@ class VeilPreferences(private val context: Context) {
     context.dataStore.edit { it[PRO_VERSION_HISTORY] = enabled }
   }
 
-  suspend fun setProClipboardPill(enabled: Boolean) {
-    context.dataStore.edit { it[PRO_CLIPBOARD_PILL] = enabled }
+  suspend fun setProPinNotification(enabled: Boolean) {
+    context.dataStore.edit { it[PRO_PIN_NOTIFICATION] = enabled }
   }
 
-  suspend fun setProAutoCategories(enabled: Boolean) {
-    context.dataStore.edit { it[PRO_AUTO_CATEGORIES] = enabled }
+  suspend fun setProBiometricLock(enabled: Boolean) {
+    context.dataStore.edit { it[PRO_BIOMETRIC_LOCK] = enabled }
+  }
+
+  suspend fun setProSmartLinkSaver(enabled: Boolean) {
+    context.dataStore.edit { it[PRO_SMART_LINK_SAVER] = enabled }
   }
 
   suspend fun setFontSize(size: String) {
@@ -398,6 +470,68 @@ class VeilPreferences(private val context: Context) {
 
   suspend fun dismissGiftProMilestone() {
     context.dataStore.edit { it[GIFT_PRO_MILESTONE_DISMISSED] = true }
+  }
+
+  suspend fun dismissPromoCard(id: String) {
+    context.dataStore.edit { it[DISMISSED_PROMO_ID] = id }
+  }
+
+  suspend fun setShowNotePills(enabled: Boolean) {
+    context.dataStore.edit { it[SHOW_NOTE_PILLS] = enabled }
+  }
+
+  suspend fun setShowTopFilterTabs(enabled: Boolean) {
+    context.dataStore.edit { it[SHOW_TOP_FILTER_TABS] = enabled }
+  }
+
+  suspend fun setSwipeToArchive(enabled: Boolean) {
+    context.dataStore.edit { it[SWIPE_TO_ARCHIVE] = enabled }
+  }
+
+  suspend fun setShowTransferIconOnHome(enabled: Boolean) {
+    context.dataStore.edit { it[SHOW_TRANSFER_ICON_HOME] = enabled }
+  }
+
+  suspend fun setQuickIntentChipsOnLinkShare(enabled: Boolean) {
+    context.dataStore.edit { it[QUICK_INTENT_CHIPS_LINK_SHARE] = enabled }
+  }
+
+  suspend fun setShowLockIconOnLockedCards(enabled: Boolean) {
+    context.dataStore.edit { it[SHOW_LOCK_ICON_ON_LOCKED_CARDS] = enabled }
+  }
+
+  suspend fun setQuickIntentTags(tags: List<String>) {
+    val cleaned = tags.map { it.replace("\n", " ").trim().take(24) }
+      .filter { it.isNotEmpty() }
+      .distinct()
+    context.dataStore.edit { it[QUICK_INTENT_TAGS_LIST] = cleaned.joinToString("\n") }
+  }
+
+  suspend fun markLegacyLinksMigrated() {
+    context.dataStore.edit { it[HAS_MIGRATED_LEGACY_LINKS] = true }
+  }
+
+  suspend fun getCachedGistConfigJson(): String {
+    return context.dataStore.data.first()[CACHED_GIST_CONFIG_JSON] ?: ""
+  }
+
+  suspend fun saveCachedGistConfig(rawJson: String) {
+    context.dataStore.edit { it[CACHED_GIST_CONFIG_JSON] = rawJson }
+  }
+
+  suspend fun dismissTelegramPopup(popupId: String) {
+    context.dataStore.edit {
+      it[DISMISSED_TELEGRAM_POPUP_ID] = popupId
+      it[TELEGRAM_POPUP_REMIND_AFTER_MS] = 0L
+    }
+  }
+
+  suspend fun snoozeTelegramPopup(remindAfterMs: Long) {
+    context.dataStore.edit { it[TELEGRAM_POPUP_REMIND_AFTER_MS] = remindAfterMs }
+  }
+
+  suspend fun setHdImageEnabled(enabled: Boolean) {
+    context.dataStore.edit { it[HD_IMAGE_MODE] = enabled }
   }
 
   private fun pbkdf2Hash(password: String, salt: ByteArray): String {

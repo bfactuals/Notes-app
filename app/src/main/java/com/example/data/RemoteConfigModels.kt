@@ -1,10 +1,8 @@
 package com.example.data
 
-import android.net.Uri
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
-import java.security.MessageDigest
 
 data class AboutConfig(
   val creatorName: String = "Bfactuals",
@@ -82,10 +80,59 @@ data class AnnouncementConfig(
     get() = RemoteConfigValidator.sha256Short("$title|$message|$link")
 }
 
+data class PromoCardConfig(
+  val enabled: Boolean = false,
+  val showInDrawer: Boolean = false,
+  val showOnHome: Boolean = false,
+  val id: String = "",
+  val title: String = "",
+  val subtitle: String = "",
+  val buttonText: String = "Learn More",
+  val url: String = ""
+) {
+  val isValidDisplayable: Boolean
+    get() = enabled && title.isNotBlank() && RemoteConfigValidator.isValidHttpsUrl(url)
+
+  val resolvedId: String
+    get() = id.ifBlank { RemoteConfigValidator.sha256Short("$title|$subtitle|$url") }
+}
+
 data class AppSettingsConfig(
   val maintenanceMode: Boolean = false,
   val maintenanceMessage: String = "Veil is undergoing scheduled maintenance. Please check back shortly."
 )
+
+data class TelegramPopupConfig(
+  val enabled: Boolean = false,
+  val popupId: String = "",
+  val title: String = "Join Veil on Telegram",
+  val message: String = "",
+  val telegramUrl: String = "",
+  val remindHours: Int = 24
+) {
+  val resolvedId: String
+    get() = popupId.ifBlank { RemoteConfigValidator.sha256Short("$title|$message|$telegramUrl") }
+
+  val isDisplayable: Boolean
+    get() = enabled && title.isNotBlank() && RemoteConfigValidator.isValidHttpsUrl(telegramUrl)
+}
+
+data class SoftUpdateConfig(
+  val enabled: Boolean = false,
+  val versionCode: Int = 0,
+  val versionName: String = "",
+  val label: String = "Update available",
+  val message: String = "",
+  val url: String = ""
+) {
+  fun hasAvailableUpdate(installedCode: Int, installedName: String): Boolean {
+    if (!enabled || !RemoteConfigValidator.isValidHttpsUrl(url)) return false
+    val newerCode = versionCode > 0 && versionCode > installedCode
+    val newerName = versionName.isNotBlank() &&
+      RemoteConfigValidator.compareVersions(versionName, installedName) > 0
+    return newerCode || newerName || (versionCode == 0 && versionName.isBlank())
+  }
+}
 
 data class RemoteConfig(
   val about: AboutConfig = AboutConfig(),
@@ -94,8 +141,21 @@ data class RemoteConfig(
   val legal: LegalConfig = LegalConfig(),
   val support: SupportConfig = SupportConfig(),
   val announcements: AnnouncementConfig = AnnouncementConfig(),
-  val appSettings: AppSettingsConfig = AppSettingsConfig()
-)
+  val promoCard: PromoCardConfig = PromoCardConfig(),
+  val appSettings: AppSettingsConfig = AppSettingsConfig(),
+  val appDownloadUrl: String = "",
+  val gistUrl: String = "",
+  val telegramPopup: TelegramPopupConfig = TelegramPopupConfig(),
+  val softUpdate: SoftUpdateConfig = SoftUpdateConfig()
+) {
+  fun resolvedDownloadUrl(): String {
+    if (RemoteConfigValidator.isValidHttpsUrl(appDownloadUrl)) return appDownloadUrl
+    val repo = socialLinks.githubRepo
+      .takeIf { RemoteConfigValidator.isValidHttpsUrl(it) }
+      ?: SocialLinksConfig.DEFAULT_GITHUB_REPO
+    return "${repo.trimEnd('/')}/releases/latest"
+  }
+}
 
 data class RemoteVersionInfo(
   val versionCode: Int = 0,
@@ -119,106 +179,6 @@ sealed class UpdateDownloadState {
   data object Verifying : UpdateDownloadState()
   data class ReadyToInstall(val apkFile: File) : UpdateDownloadState()
   data class Error(val message: String) : UpdateDownloadState()
-}
-
-object RemoteConfigValidator {
-  private val EMAIL_REGEX = Regex("^[A-Za-z0-9._%+\\-]{1,64}@[A-Za-z0-9.\\-]{1,253}\\.[A-Za-z]{2,24}$")
-  private val UPI_ID_REGEX = Regex("^[A-Za-z0-9._\\-]{2,128}@[A-Za-z0-9.\\-]{2,64}$")
-  private val SHA256_HEX_REGEX = Regex("^[a-fA-F0-9]{64}$")
-
-  fun sanitizeText(raw: String?, maxLen: Int = 600): String {
-    if (raw == null) return ""
-    val cleaned = raw
-      .replace("\u0000", "")
-      .trim()
-    return if (cleaned.length > maxLen) cleaned.take(maxLen) else cleaned
-  }
-
-  /**
-   * Strictly permits only valid HTTPS URLs with a non-blank host (blocks javascript:, file:, data:, http:, etc.).
-   */
-  fun isValidHttpsUrl(raw: String?): Boolean {
-    val cleaned = raw?.trim().orEmpty()
-    if (cleaned.isEmpty() || cleaned.length > 2048) return false
-    if (!cleaned.startsWith("https://", ignoreCase = true)) return false
-    val uri = runCatching { Uri.parse(cleaned) }.getOrNull() ?: return false
-    val scheme = uri.scheme?.lowercase() ?: return false
-    val host = uri.host?.trim().orEmpty()
-    if (scheme != "https" || host.isEmpty() || !host.contains(".")) return false
-    if (host.equals("localhost", ignoreCase = true) || host == "127.0.0.1") return false
-    return true
-  }
-
-  fun sanitizeHttpsUrl(raw: String?): String {
-    val trimmed = raw?.trim().orEmpty()
-    return if (isValidHttpsUrl(trimmed)) trimmed else ""
-  }
-
-  fun isValidEmail(raw: String?): Boolean {
-    val trimmed = raw?.trim().orEmpty()
-    return trimmed.isNotEmpty() && EMAIL_REGEX.matches(trimmed)
-  }
-
-  fun sanitizeEmail(raw: String?): String {
-    val trimmed = raw?.trim().orEmpty()
-    return if (isValidEmail(trimmed)) trimmed else ""
-  }
-
-  fun isValidUpiId(raw: String?): Boolean {
-    val trimmed = raw?.trim().orEmpty()
-    return trimmed.isNotEmpty() && UPI_ID_REGEX.matches(trimmed)
-  }
-
-  fun sanitizeUpiId(raw: String?): String {
-    val trimmed = raw?.trim().orEmpty()
-    return if (isValidUpiId(trimmed)) trimmed else ""
-  }
-
-  fun sanitizeSha256(raw: String?): String {
-    val trimmed = raw?.trim()?.lowercase().orEmpty()
-    return if (SHA256_HEX_REGEX.matches(trimmed)) trimmed else ""
-  }
-
-  fun buildUpiPaymentUri(upiId: String, payeeName: String): Uri? {
-    val safeUpi = sanitizeUpiId(upiId)
-    if (safeUpi.isEmpty()) return null
-    val safeName = sanitizeText(payeeName, 80).ifBlank { "Bfactuals" }
-    return Uri.Builder()
-      .scheme("upi")
-      .authority("pay")
-      .appendQueryParameter("pa", safeUpi)
-      .appendQueryParameter("pn", safeName)
-      .appendQueryParameter("tn", "Support Veil Notes")
-      .appendQueryParameter("cu", "INR")
-      .build()
-  }
-
-  fun sha256Short(input: String): String {
-    return runCatching {
-      val digest = MessageDigest.getInstance("SHA-256").digest(input.toByteArray(Charsets.UTF_8))
-      digest.take(12).joinToString("") { "%02x".format(it) }
-    }.getOrDefault(input.hashCode().toString())
-  }
-
-  /**
-   * Compares two dot-separated version strings (e.g. "1.0" vs "1.2.0").
-   * Returns > 0 if v1 > v2, < 0 if v1 < v2, 0 if equal.
-   */
-  fun compareVersions(v1: String, v2: String): Int {
-    val p1 = v1.trim().removePrefix("v").removePrefix("V")
-      .split(".")
-      .map { segment -> segment.takeWhile { it.isDigit() }.toIntOrNull() ?: 0 }
-    val p2 = v2.trim().removePrefix("v").removePrefix("V")
-      .split(".")
-      .map { segment -> segment.takeWhile { it.isDigit() }.toIntOrNull() ?: 0 }
-    val maxLen = maxOf(p1.size, p2.size)
-    for (i in 0 until maxLen) {
-      val a = p1.getOrElse(i) { 0 }
-      val b = p2.getOrElse(i) { 0 }
-      if (a != b) return a.compareTo(b)
-    }
-    return 0
-  }
 }
 
 object RemoteConfigParser {
@@ -317,7 +277,25 @@ object RemoteConfigParser {
         AnnouncementConfig()
       }
 
-      // 7. App settings
+      // 7. Promo card
+      val promoObj = root.optJSONObject("promoCard")
+      val promoCard = if (promoObj != null) {
+        PromoCardConfig(
+          enabled = promoObj.optBoolean("enabled", false),
+          showInDrawer = promoObj.optBoolean("showInDrawer", false),
+          showOnHome = promoObj.optBoolean("showOnHome", false),
+          id = RemoteConfigValidator.sanitizeText(promoObj.optString("id"), 64),
+          title = RemoteConfigValidator.sanitizeText(promoObj.optString("title"), 80),
+          subtitle = RemoteConfigValidator.sanitizeText(promoObj.optString("subtitle"), 160),
+          buttonText = RemoteConfigValidator.sanitizeText(promoObj.optString("buttonText"), 32)
+            .ifBlank { "Learn More" },
+          url = RemoteConfigValidator.sanitizeHttpsUrl(promoObj.optString("url"))
+        )
+      } else {
+        PromoCardConfig()
+      }
+
+      // 8. App settings
       val appSettingsObj = root.optJSONObject("appSettings")
       val appSettings = if (appSettingsObj != null) {
         AppSettingsConfig(
@@ -331,6 +309,22 @@ object RemoteConfigParser {
         AppSettingsConfig()
       }
 
+      // 9. Optional Gist URL, download URL, Telegram popup & soft update notice
+      val gistUrl = RemoteConfigValidator.sanitizeHttpsUrl(
+        root.optString("gist_url").takeIf { it.isNotBlank() } ?: root.optString("gistUrl")
+      )
+      val appDownloadUrl = RemoteConfigValidator.sanitizeHttpsUrl(
+        root.optString("app_download_url").takeIf { it.isNotBlank() }
+          ?: root.optString("appDownloadUrl").takeIf { it.isNotBlank() }
+          ?: appSettingsObj?.optString("app_download_url")
+      )
+      val telegramPopup = parseTelegramPopup(
+        root.optJSONObject("telegram_popup") ?: root.optJSONObject("telegramPopup")
+      )
+      val softUpdate = parseSoftUpdate(
+        root.optJSONObject("soft_update") ?: root.optJSONObject("softUpdate")
+      )
+
       RemoteConfig(
         about = about,
         socialLinks = socialLinks,
@@ -338,9 +332,68 @@ object RemoteConfigParser {
         legal = legal,
         support = support,
         announcements = announcements,
-        appSettings = appSettings
+        promoCard = promoCard,
+        appSettings = appSettings,
+        appDownloadUrl = appDownloadUrl,
+        gistUrl = gistUrl,
+        telegramPopup = telegramPopup,
+        softUpdate = softUpdate
       )
     }.getOrNull()
+  }
+
+  fun mergeGistOverlay(base: RemoteConfig, rawGistJson: String): RemoteConfig {
+    return runCatching {
+      val root = JSONObject(rawGistJson)
+      val gistDownload = RemoteConfigValidator.sanitizeHttpsUrl(
+        root.optString("app_download_url").takeIf { it.isNotBlank() } ?: root.optString("appDownloadUrl")
+      )
+      val tgObj = root.optJSONObject("telegram_popup") ?: root.optJSONObject("telegramPopup")
+      val suObj = root.optJSONObject("soft_update") ?: root.optJSONObject("softUpdate")
+      base.copy(
+        appDownloadUrl = gistDownload.ifEmpty { base.appDownloadUrl },
+        telegramPopup = if (tgObj != null) parseTelegramPopup(tgObj) else base.telegramPopup,
+        softUpdate = if (suObj != null) parseSoftUpdate(suObj) else base.softUpdate
+      )
+    }.getOrDefault(base)
+  }
+
+  private fun parseTelegramPopup(obj: JSONObject?): TelegramPopupConfig {
+    if (obj == null) return TelegramPopupConfig()
+    val url = RemoteConfigValidator.sanitizeHttpsUrl(
+      obj.optString("telegram_url").takeIf { it.isNotBlank() } ?: obj.optString("telegramUrl")
+    )
+    return TelegramPopupConfig(
+      enabled = obj.optBoolean("enabled", false),
+      popupId = RemoteConfigValidator.sanitizeText(
+        obj.optString("popup_id").takeIf { it.isNotBlank() } ?: obj.optString("popupId"),
+        64
+      ),
+      title = RemoteConfigValidator.sanitizeText(obj.optString("title"), 100)
+        .ifBlank { "Join Veil on Telegram" },
+      message = RemoteConfigValidator.sanitizeText(obj.optString("message"), 420),
+      telegramUrl = url,
+      remindHours = obj.optInt("remind_hours", obj.optInt("remindHours", 24)).coerceIn(1, 720)
+    )
+  }
+
+  private fun parseSoftUpdate(obj: JSONObject?): SoftUpdateConfig {
+    if (obj == null) return SoftUpdateConfig()
+    val url = RemoteConfigValidator.sanitizeHttpsUrl(
+      obj.optString("url").takeIf { it.isNotBlank() } ?: obj.optString("update_url")
+    )
+    return SoftUpdateConfig(
+      enabled = obj.optBoolean("enabled", false),
+      versionCode = obj.optInt("version_code", obj.optInt("versionCode", 0)),
+      versionName = RemoteConfigValidator.sanitizeText(
+        obj.optString("version_name").takeIf { it.isNotBlank() } ?: obj.optString("versionName"),
+        32
+      ),
+      label = RemoteConfigValidator.sanitizeText(obj.optString("label"), 48)
+        .ifBlank { "Update available" },
+      message = RemoteConfigValidator.sanitizeText(obj.optString("message"), 300),
+      url = url
+    )
   }
 
   fun parseVersionInfo(rawJson: String): RemoteVersionInfo? {

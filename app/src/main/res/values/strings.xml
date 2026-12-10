@@ -1,3 +1,4 @@
 <resources>
     <string name="app_name">Notes</string>
+    <string name="share_to_veil_label">Save to Veil</string>
 </resources>

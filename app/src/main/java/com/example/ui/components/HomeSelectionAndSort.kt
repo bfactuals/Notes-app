@@ -46,15 +46,11 @@ fun SortOrderMenuButton(
   val colors = VeilThemeTokens.colors
   var expanded by remember { mutableStateOf(false) }
 
-  val options = remember {
-    listOf(
-      "custom" to "Custom (Manual)",
-      "created_desc" to "Date created (Newest)",
-      "created_asc" to "Date created (Oldest)",
-      "modified_desc" to "Date modified (Newest)",
-      "modified_asc" to "Date modified (Oldest)"
-    )
-  }
+  val isManual = currentSort == "custom"
+  val isCreated = currentSort == "created_desc" || currentSort == "created_asc"
+  val isModified = currentSort == "modified_desc" || currentSort == "modified_asc"
+  val createdOldest = currentSort == "created_asc"
+  val modifiedOldest = currentSort == "modified_asc"
 
   Box {
     Box(
@@ -67,7 +63,7 @@ fun SortOrderMenuButton(
       contentAlignment = Alignment.Center
     ) {
       VeilIcons.SortOutline(
-        tint = if (currentSort != "custom") colors.accent else colors.text,
+        tint = if (!isManual) colors.accent else colors.text,
         size = 21.dp
       )
     }
@@ -80,42 +76,143 @@ fun SortOrderMenuButton(
     ) {
       Text(
         text = "SORT BY",
-        style = VeilTextStyles.sectionLabel,
+        style = VeilThemeTokens.sectionLabelStyle,
         color = colors.muted,
         modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)
       )
-      options.forEach { (key, label) ->
-        val selected = currentSort == key
-        DropdownMenuItem(
-          text = {
-            Text(
-              text = label,
-              style = VeilTextStyles.cardBody.copy(
-                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal
-              ),
-              color = if (selected) colors.accent else colors.text
-            )
-          },
-          trailingIcon = {
-            if (selected) {
-              VeilIcons.CheckOutline(tint = colors.accent, size = 18.dp)
-            }
-          },
-          onClick = {
+
+      // Row 1: Manual
+      Row(
+        modifier = Modifier
+          .fillMaxWidth()
+          .defaultMinSize(minWidth = 220.dp, minHeight = 48.dp)
+          .clickable {
             expanded = false
-            onSelectSort(key)
-          },
-          modifier = Modifier.testTag("sort_option_$key")
+            onSelectSort("custom")
+          }
+          .padding(horizontal = 16.dp, vertical = 10.dp)
+          .testTag("sort_option_custom"),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween
+      ) {
+        Text(
+          text = "Manual",
+          style = VeilThemeTokens.cardBodyStyle.copy(
+            fontWeight = if (isManual) FontWeight.SemiBold else FontWeight.Normal
+          ),
+          color = if (isManual) colors.accent else colors.text
         )
+        if (isManual) {
+          VeilIcons.CheckOutline(tint = colors.accent, size = 18.dp)
+        }
       }
+
+      // Row 2: Created + inline Newest ↓ / Oldest ↑ toggle
+      SortDirectionRow(
+        label = "Created",
+        active = isCreated,
+        isOldest = createdOldest,
+        rowTag = "sort_option_created",
+        toggleTag = "sort_toggle_created",
+        onSelectRow = {
+          val next = if (isCreated) {
+            if (createdOldest) "created_desc" else "created_asc"
+          } else {
+            "created_desc"
+          }
+          expanded = false
+          onSelectSort(next)
+        },
+        onToggleDirection = {
+          val next = if (isCreated && !createdOldest) "created_asc" else "created_desc"
+          onSelectSort(next)
+        }
+      )
+
+      // Row 3: Modified + inline Newest ↓ / Oldest ↑ toggle
+      SortDirectionRow(
+        label = "Modified",
+        active = isModified,
+        isOldest = modifiedOldest,
+        rowTag = "sort_option_modified",
+        toggleTag = "sort_toggle_modified",
+        onSelectRow = {
+          val next = if (isModified) {
+            if (modifiedOldest) "modified_desc" else "modified_asc"
+          } else {
+            "modified_desc"
+          }
+          expanded = false
+          onSelectSort(next)
+        },
+        onToggleDirection = {
+          val next = if (isModified && !modifiedOldest) "modified_asc" else "modified_desc"
+          onSelectSort(next)
+        }
+      )
+    }
+  }
+}
+
+@Composable
+private fun SortDirectionRow(
+  label: String,
+  active: Boolean,
+  isOldest: Boolean,
+  rowTag: String,
+  toggleTag: String,
+  onSelectRow: () -> Unit,
+  onToggleDirection: () -> Unit
+) {
+  val colors = VeilThemeTokens.colors
+  val pillShape = RoundedCornerShape(12.dp)
+  Row(
+    modifier = Modifier
+      .fillMaxWidth()
+      .defaultMinSize(minWidth = 220.dp, minHeight = 48.dp)
+      .clickable(onClick = onSelectRow)
+      .padding(start = 16.dp, end = 12.dp, top = 8.dp, bottom = 8.dp)
+      .testTag(rowTag),
+    verticalAlignment = Alignment.CenterVertically,
+    horizontalArrangement = Arrangement.spacedBy(12.dp)
+  ) {
+    Text(
+      text = label,
+      style = VeilThemeTokens.cardBodyStyle.copy(
+        fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal
+      ),
+      color = if (active) colors.accent else colors.text,
+      modifier = Modifier.weight(1f)
+    )
+    Box(
+      modifier = Modifier
+        .height(30.dp)
+        .clip(pillShape)
+        .background(if (active) colors.accentContainer else colors.bg)
+        .border(
+          width = 1.dp,
+          color = if (active) colors.accent.copy(alpha = 0.45f) else colors.hiddenBorder.copy(alpha = 0.35f),
+          shape = pillShape
+        )
+        .tactilePress(scaleDown = 0.92f, hapticOnClick = true, onClick = onToggleDirection)
+        .padding(horizontal = 10.dp)
+        .testTag(toggleTag),
+      contentAlignment = Alignment.Center
+    ) {
+      Text(
+        text = if (isOldest) "Oldest ↑" else "Newest ↓",
+        style = VeilThemeTokens.labelChipStyle.copy(
+          fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal
+        ),
+        color = if (active) colors.onAccentContainer else colors.muted
+      )
     }
   }
 }
 
 /**
- * Upgraded animated Home Screen Top Selection Bar:
- * Close + Count | Pin, Color, Archive, Delete, Select All, and Three-Dot Menu
- * (Reminder, Labels, Make a Copy, Copy All Text to Clipboard, Send / Share).
+ * Zero-layout-jump 52.dp Contextual Selection Top Bar matching the Search Bar height:
+ * [ X  1 ]   [ Pin ] [ Color ] [ Archive ] [ Delete ] [ More ]
  */
 @Composable
 fun HomeSelectionTopBar(
@@ -125,12 +222,12 @@ fun HomeSelectionTopBar(
   enableSharing: Boolean,
   onClearSelection: () -> Unit,
   onTogglePin: () -> Unit,
-  onOpenReminder: () -> Unit,
   onOpenColorPicker: () -> Unit,
-  onOpenLabelManager: () -> Unit,
-  onSelectAll: () -> Unit,
   onArchive: () -> Unit,
   onDelete: () -> Unit,
+  onOpenLabels: () -> Unit,
+  onOpenReminder: () -> Unit,
+  onSelectAll: () -> Unit,
   onMakeCopy: () -> Unit,
   onCopyAllText: () -> Unit,
   onShare: () -> Unit,
@@ -138,83 +235,79 @@ fun HomeSelectionTopBar(
 ) {
   val colors = VeilThemeTokens.colors
   var menuExpanded by remember { mutableStateOf(false) }
-  val barShape = RoundedCornerShape(24.dp)
+  val barShape = RoundedCornerShape(26.dp)
+
+  val actionIconTint = if (colors.isSolidAccent) colors.onAccentContainer else colors.text
+  val deleteIconTint = if (colors.isSolidAccent) colors.onAccentContainer else colors.doodlePink
 
   Row(
     modifier = modifier
       .fillMaxWidth()
-      .height(48.dp)
+      .height(52.dp)
       .shadow(
-        elevation = 4.dp,
+        elevation = if (colors.isDark) 4.dp else 2.5.dp,
         shape = barShape,
         ambientColor = colors.shadow,
         spotColor = colors.shadow
       )
       .clip(barShape)
-      .background(colors.accentSoft)
-      .border(1.dp, colors.accent.copy(alpha = 0.28f), barShape)
-      .padding(horizontal = 6.dp),
+      .background(colors.accentContainer)
+      .border(1.dp, colors.accent.copy(alpha = 0.32f), barShape)
+      .padding(horizontal = 6.dp)
+      .testTag("home_selection_top_bar"),
     verticalAlignment = Alignment.CenterVertically
   ) {
     Box(
       modifier = Modifier
-        .size(38.dp)
+        .size(40.dp)
         .clip(CircleShape)
         .tactilePress(scaleDown = 0.88f, hapticOnClick = true, onClick = onClearSelection)
         .semantics { contentDescription = "Clear selection" }
         .testTag("selection_clear_button"),
       contentAlignment = Alignment.Center
     ) {
-      VeilIcons.Close(tint = colors.accent, size = 18.dp)
+      VeilIcons.Close(tint = colors.onAccentContainer, size = 18.dp)
     }
 
     Text(
       text = "$selectedCount",
-      style = VeilTextStyles.cardTitle.copy(fontSize = 16.sp, fontWeight = FontWeight.Bold),
-      color = colors.accent,
+      style = VeilThemeTokens.cardTitleStyle.copy(fontSize = 16.sp, fontWeight = FontWeight.SemiBold),
+      color = colors.onAccentContainer,
       modifier = Modifier.padding(start = 2.dp, end = 4.dp)
     )
 
     Spacer(modifier = Modifier.weight(1f))
 
     SelectionBarIconButton(
-      description = if (allPinned) "Unpin selected" else "Pin selected",
+      description = if (allPinned) "Unpin selected notes" else "Pin selected notes",
       tag = "selection_pin_button",
       onClick = onTogglePin
     ) {
-      VeilIcons.Pin(tint = colors.accent, size = 19.dp)
+      VeilIcons.Pin(tint = if (allPinned) colors.onAccentContainer else actionIconTint, size = 19.dp)
     }
 
     SelectionBarIconButton(
-      description = "Change color for selected",
+      description = "Change color for selected notes",
       tag = "selection_color_button",
       onClick = onOpenColorPicker
     ) {
-      VeilIcons.PaletteOutline(tint = colors.accent, size = 19.dp)
+      VeilIcons.PaletteOutline(tint = actionIconTint, size = 19.dp)
     }
 
     SelectionBarIconButton(
-      description = "Archive selected",
+      description = "Archive selected notes",
       tag = "selection_archive_button",
       onClick = onArchive
     ) {
-      VeilIcons.Archive(tint = colors.accent, size = 19.dp)
+      VeilIcons.Archive(tint = actionIconTint, size = 19.dp)
     }
 
     SelectionBarIconButton(
-      description = "Delete selected",
+      description = "Move selected notes to trash",
       tag = "selection_delete_button",
       onClick = onDelete
     ) {
-      VeilIcons.Trash(tint = colors.doodlePink, size = 19.dp)
-    }
-
-    SelectionBarIconButton(
-      description = if (allSelected) "Deselect all" else "Select all notes",
-      tag = "selection_select_all_button",
-      onClick = onSelectAll
-    ) {
-      VeilIcons.SelectAllOutline(tint = colors.accent, size = 19.dp)
+      VeilIcons.Trash(tint = deleteIconTint, size = 19.dp)
     }
 
     Box {
@@ -223,7 +316,7 @@ fun HomeSelectionTopBar(
         tag = "selection_more_button",
         onClick = { menuExpanded = true }
       ) {
-        VeilIcons.MoreVert(tint = colors.accent, size = 19.dp)
+        VeilIcons.MoreVert(tint = colors.onAccentContainer, size = 19.dp)
       }
 
       DropdownMenu(
@@ -232,8 +325,9 @@ fun HomeSelectionTopBar(
         containerColor = colors.surface,
         shape = RoundedCornerShape(18.dp)
       ) {
+        val menuTextStyle = VeilThemeTokens.cardBodyStyle.copy(fontWeight = FontWeight.Normal)
         DropdownMenuItem(
-          text = { Text("Reminder", style = VeilTextStyles.cardBody, color = colors.text) },
+          text = { Text("Reminder", style = menuTextStyle, color = colors.text) },
           leadingIcon = { VeilIcons.Bell(tint = colors.text, size = 19.dp) },
           onClick = {
             menuExpanded = false
@@ -242,17 +336,16 @@ fun HomeSelectionTopBar(
           modifier = Modifier.testTag("selection_menu_reminder")
         )
         DropdownMenuItem(
-          text = { Text("Labels", style = VeilTextStyles.cardBody, color = colors.text) },
+          text = { Text("Labels", style = menuTextStyle, color = colors.text) },
           leadingIcon = { VeilIcons.Tag(tint = colors.text, size = 19.dp) },
           onClick = {
             menuExpanded = false
-            onOpenLabelManager()
+            onOpenLabels()
           },
           modifier = Modifier.testTag("selection_menu_labels")
         )
-        HorizontalDivider(color = colors.accentSoft, thickness = 1.dp)
         DropdownMenuItem(
-          text = { Text("Make a copy", style = VeilTextStyles.cardBody, color = colors.text) },
+          text = { Text("Copy", style = menuTextStyle, color = colors.text) },
           leadingIcon = { VeilIcons.CopyOutline(tint = colors.text, size = 19.dp) },
           onClick = {
             menuExpanded = false
@@ -261,7 +354,7 @@ fun HomeSelectionTopBar(
           modifier = Modifier.testTag("selection_menu_copy_note")
         )
         DropdownMenuItem(
-          text = { Text("Copy all text", style = VeilTextStyles.cardBody, color = colors.text) },
+          text = { Text("Copy all text", style = menuTextStyle, color = colors.text) },
           leadingIcon = { VeilIcons.NoteDoc(tint = colors.text, size = 19.dp) },
           onClick = {
             menuExpanded = false
@@ -271,7 +364,7 @@ fun HomeSelectionTopBar(
         )
         if (enableSharing) {
           DropdownMenuItem(
-            text = { Text("Send / Share", style = VeilTextStyles.cardBody, color = colors.text) },
+            text = { Text("Share", style = menuTextStyle, color = colors.text) },
             leadingIcon = { VeilIcons.ShareOutline(tint = colors.text, size = 19.dp) },
             onClick = {
               menuExpanded = false
@@ -280,6 +373,21 @@ fun HomeSelectionTopBar(
             modifier = Modifier.testTag("selection_menu_share")
           )
         }
+        DropdownMenuItem(
+          text = {
+            Text(
+              text = if (allSelected) "Deselect all" else "Select all",
+              style = menuTextStyle,
+              color = colors.text
+            )
+          },
+          leadingIcon = { VeilIcons.SelectAllOutline(tint = colors.text, size = 19.dp) },
+          onClick = {
+            menuExpanded = false
+            onSelectAll()
+          },
+          modifier = Modifier.testTag("selection_menu_select_all")
+        )
       }
     }
   }
@@ -376,10 +484,10 @@ fun ArchiveUndoToast(
         if (showUndo) {
           Text(
             text = "Undo",
-            style = VeilTextStyles.cardTitle.copy(color = colors.accent),
+            style = VeilTextStyles.cardTitle.copy(color = colors.onAccentContainer),
             modifier = Modifier
               .clip(RoundedCornerShape(12.dp))
-              .background(colors.accentSoft)
+              .background(colors.accentContainer)
               .tactilePress(scaleDown = 0.90f, hapticOnClick = true, onClick = onUndo)
               .padding(horizontal = 12.dp, vertical = 6.dp)
               .testTag("archive_undo_button")
