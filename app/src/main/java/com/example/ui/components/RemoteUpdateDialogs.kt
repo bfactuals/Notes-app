@@ -25,6 +25,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.example.BuildConfig
+import com.example.data.RemoteConfigValidator
 import com.example.data.RemoteVersionInfo
 import com.example.data.UpdateDownloadState
 import com.example.ui.theme.VeilTextStyles
@@ -38,6 +39,7 @@ fun AppUpdateDialog(
   installNotice: String?,
   onStartDownload: () -> Unit,
   onInstallNow: () -> Unit,
+  onOpenExternalUrl: (String) -> Unit = {},
   onDismiss: () -> Unit
 ) {
   val colors = VeilThemeTokens.colors
@@ -243,11 +245,35 @@ fun AppUpdateDialog(
           }
         }
         is UpdateDownloadState.Error -> {
-          Text(
-            text = downloadState.message,
-            style = VeilTextStyles.meta.copy(fontSize = 12.5.sp),
-            color = MaterialTheme.colorScheme.error
-          )
+          Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text(
+              text = downloadState.message,
+              style = VeilTextStyles.meta.copy(fontSize = 12.5.sp),
+              color = MaterialTheme.colorScheme.error
+            )
+            val fallbackUrl = versionInfo.resolvedFallbackUrl()
+            if (fallbackUrl.isNotEmpty()) {
+              Row(
+                modifier = Modifier
+                  .clip(RoundedCornerShape(12.dp))
+                  .background(colors.accentContainer)
+                  .tactilePress(scaleDown = 0.96f, hapticOnClick = true, role = Role.Button) {
+                    onOpenExternalUrl(fallbackUrl)
+                  }
+                  .padding(horizontal = 12.dp, vertical = 8.dp)
+                  .testTag("update_fallback_browser_button"),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+              ) {
+                VeilIcons.ExternalLinkOutline(tint = colors.onAccentContainer, size = 15.dp)
+                Text(
+                  text = "Download in Browser",
+                  style = VeilTextStyles.labelChip.copy(fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold),
+                  color = colors.onAccentContainer
+                )
+              }
+            }
+          }
         }
         UpdateDownloadState.Idle -> Unit
       }
@@ -292,10 +318,25 @@ fun AppUpdateDialog(
                   hapticOnClick = true,
                   role = Role.Button
                 ) {
-                  if (downloadState is UpdateDownloadState.ReadyToInstall) {
-                    onInstallNow()
-                  } else {
-                    onStartDownload()
+                  when {
+                    BuildConfig.IS_PLAY_STORE -> {
+                      val storeTarget = versionInfo.playStoreUrl
+                        .takeIf { RemoteConfigValidator.isValidHttpsUrl(it) }
+                        ?: versionInfo.resolvedFallbackUrl()
+                      if (storeTarget.isNotEmpty()) {
+                        onOpenExternalUrl(storeTarget)
+                      }
+                    }
+                    downloadState is UpdateDownloadState.ReadyToInstall -> {
+                      onInstallNow()
+                    }
+                    RemoteConfigValidator.isValidHttpsUrl(versionInfo.updateUrl) -> {
+                      onStartDownload()
+                    }
+                    else -> {
+                      val fallback = versionInfo.resolvedFallbackUrl()
+                      if (fallback.isNotEmpty()) onOpenExternalUrl(fallback)
+                    }
                   }
                 }
               } else {

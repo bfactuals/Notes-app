@@ -155,6 +155,7 @@ fun SelfDestructQuickPopup(
 fun CopyableCodeBlockCard(
   block: CodeBlockData,
   isReadOnlyMode: Boolean,
+  allowCopy: Boolean = true,
   onTextChange: (String) -> Unit,
   onDelete: () -> Unit,
   modifier: Modifier = Modifier
@@ -232,37 +233,39 @@ fun CopyableCodeBlockCard(
           }
         }
 
-        Row(
-          modifier = Modifier
-            .clip(RoundedCornerShape(10.dp))
-            .background(if (justCopied) colors.accent else colors.accentContainer)
-            .tactilePress(scaleDown = 0.92f, hapticOnClick = true) {
-              NoteImageHelper.copyTextToClipboard(context, "Snippet", block.text)
-              justCopied = true
-              scope.launch {
-                delay(1800L)
-                justCopied = false
+        if (allowCopy) {
+          Row(
+            modifier = Modifier
+              .clip(RoundedCornerShape(10.dp))
+              .background(if (justCopied) colors.accent else colors.accentContainer)
+              .tactilePress(scaleDown = 0.92f, hapticOnClick = true) {
+                NoteImageHelper.copyTextToClipboard(context, "Snippet", block.text)
+                justCopied = true
+                scope.launch {
+                  delay(1800L)
+                  justCopied = false
+                }
               }
+              .padding(horizontal = 9.dp, vertical = 4.dp)
+              .testTag("code_block_copy_${block.id}"),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp)
+          ) {
+            if (justCopied) {
+              VeilIcons.CheckOutline(tint = colors.onAccent, size = 12.dp)
+              Text(
+                text = "Copied!",
+                style = VeilTextStyles.labelChip.copy(fontWeight = FontWeight.SemiBold),
+                color = colors.onAccent
+              )
+            } else {
+              VeilIcons.CopyOutline(tint = colors.onAccentContainer, size = 12.dp)
+              Text(
+                text = "Copy",
+                style = VeilTextStyles.labelChip.copy(fontWeight = FontWeight.SemiBold),
+                color = colors.onAccentContainer
+              )
             }
-            .padding(horizontal = 9.dp, vertical = 4.dp)
-            .testTag("code_block_copy_${block.id}"),
-          verticalAlignment = Alignment.CenterVertically,
-          horizontalArrangement = Arrangement.spacedBy(4.dp)
-        ) {
-          if (justCopied) {
-            VeilIcons.CheckOutline(tint = colors.onAccent, size = 12.dp)
-            Text(
-              text = "Copied!",
-              style = VeilTextStyles.labelChip.copy(fontWeight = FontWeight.SemiBold),
-              color = colors.onAccent
-            )
-          } else {
-            VeilIcons.CopyOutline(tint = colors.onAccentContainer, size = 12.dp)
-            Text(
-              text = "Copy",
-              style = VeilTextStyles.labelChip.copy(fontWeight = FontWeight.SemiBold),
-              color = colors.onAccentContainer
-            )
           }
         }
 

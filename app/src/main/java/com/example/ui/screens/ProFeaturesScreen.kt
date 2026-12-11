@@ -219,6 +219,15 @@ fun ProFeaturesScreen(
               icon = { tint -> VeilIcons.LinkOutline(tint = tint, size = 20.dp) },
               tag = "pro_smart_link_saver_switch"
             )
+            ProToolDivider()
+            ProFeatureToggleRow(
+              title = "Music",
+              subtitle = "Play calm sounds or your own song",
+              checked = proFeatures.backgroundMusicEnabled,
+              onCheckedChange = { handleToolToggle(it) { v -> viewModel.setProBackgroundMusic(v) } },
+              icon = { tint -> com.example.ui.components.MusicNoteOutlineIcon(tint = tint, size = 20.dp) },
+              tag = "pro_background_music_switch"
+            )
           }
         }
       }

@@ -109,6 +109,14 @@ fun VeilViewModel.setProSmartLinkSaver(enabled: Boolean) {
   viewModelScope.launch { preferences.setProSmartLinkSaver(enabled) }
 }
 
+fun VeilViewModel.setProBackgroundMusic(enabled: Boolean) {
+  viewModelScope.launch { preferences.setProBackgroundMusic(enabled) }
+}
+
+fun VeilViewModel.setShareCardIgHandle(handle: String) {
+  viewModelScope.launch { preferences.setShareCardIgHandle(handle) }
+}
+
 fun VeilViewModel.setFontSize(size: String) {
   viewModelScope.launch { preferences.setFontSize(size) }
 }
@@ -145,6 +153,105 @@ fun VeilViewModel.setQuickIntentTags(tags: List<String>) {
   viewModelScope.launch { preferences.setQuickIntentTags(tags) }
 }
 
+fun VeilViewModel.deleteTagGlobally(tag: String) {
+  val clean = tag.trim()
+  if (clean.isEmpty()) return
+  viewModelScope.launch {
+    withContext(Dispatchers.IO) {
+      val currentQuick = preferences.quickIntentTags.first()
+      preferences.setQuickIntentTags(currentQuick.filterNot { it.equals(clean, ignoreCase = true) })
+      preferences.removeSavedLabel(clean)
+      val allNotes = repository.getAllNotesSnapshot()
+      allNotes.forEach { note ->
+        val labelsList = note.labels.split(",").map { it.trim() }.filter { it.isNotEmpty() }
+        val newLabelsList = labelsList.filterNot { it.equals(clean, ignoreCase = true) }
+        val labelsChanged = newLabelsList.size != labelsList.size
+        val intentChanged = note.intentTag.trim().equals(clean, ignoreCase = true)
+        val extras = com.example.data.NoteExtrasCodec.decode(note.checklistJson)
+        val linkIntentChanged = extras.savedLink?.intentTag?.trim()?.equals(clean, ignoreCase = true) == true
+        if (labelsChanged || intentChanged || linkIntentChanged) {
+          val nextExtrasJson = if (linkIntentChanged && extras.savedLink != null) {
+            com.example.data.NoteExtrasCodec.encode(
+              extras.copy(savedLink = extras.savedLink.copy(intentTag = ""))
+            )
+          } else {
+            note.checklistJson
+          }
+          repository.updateNote(
+            note.copy(
+              labels = newLabelsList.joinToString(", "),
+              intentTag = if (intentChanged) "" else note.intentTag,
+              checklistJson = nextExtrasJson
+            )
+          )
+        }
+      }
+    }
+    if (selectedLabelFilter.value?.equals(clean, ignoreCase = true) == true) {
+      clearLabelFilter()
+    }
+    scheduleDebouncedDriveBackupIfEnabled()
+  }
+}
+
+fun VeilViewModel.renameTagGlobally(oldTag: String, newTag: String) {
+  val oldClean = oldTag.trim()
+  val newClean = newTag.trim()
+  if (oldClean.isEmpty() || newClean.isEmpty() || oldClean == newClean) return
+  viewModelScope.launch {
+    withContext(Dispatchers.IO) {
+      val currentQuick = preferences.quickIntentTags.first()
+      val updatedQuick = currentQuick.map { if (it.equals(oldClean, ignoreCase = true)) newClean else it }
+        .distinctBy { it.lowercase() }
+      preferences.setQuickIntentTags(updatedQuick)
+      preferences.renameSavedLabel(oldClean, newClean)
+      val allNotes = repository.getAllNotesSnapshot()
+      allNotes.forEach { note ->
+        val labelsList = note.labels.split(",").map { it.trim() }.filter { it.isNotEmpty() }
+        val hasOldLabel = labelsList.any { it.equals(oldClean, ignoreCase = true) }
+        val intentMatches = note.intentTag.trim().equals(oldClean, ignoreCase = true)
+        val extras = com.example.data.NoteExtrasCodec.decode(note.checklistJson)
+        val linkIntentMatches = extras.savedLink?.intentTag?.trim()?.equals(oldClean, ignoreCase = true) == true
+        if (hasOldLabel || intentMatches || linkIntentMatches) {
+          val nextLabels = labelsList
+            .map { if (it.equals(oldClean, ignoreCase = true)) newClean else it }
+            .distinctBy { it.lowercase() }
+          val nextExtrasJson = if (linkIntentMatches && extras.savedLink != null) {
+            com.example.data.NoteExtrasCodec.encode(
+              extras.copy(savedLink = extras.savedLink.copy(intentTag = newClean))
+            )
+          } else {
+            note.checklistJson
+          }
+          repository.updateNote(
+            note.copy(
+              labels = nextLabels.joinToString(", "),
+              intentTag = if (intentMatches) newClean else note.intentTag,
+              checklistJson = nextExtrasJson
+            )
+          )
+        }
+      }
+    }
+    if (selectedLabelFilter.value?.equals(oldClean, ignoreCase = true) == true) {
+      setDrawerScreen("labels", newClean)
+    }
+    scheduleDebouncedDriveBackupIfEnabled()
+  }
+}
+
+fun VeilViewModel.renameGlobalLabel(oldLabel: String, newLabel: String) {
+  renameTagGlobally(oldLabel, newLabel)
+}
+
+fun VeilViewModel.deleteGlobalLabel(label: String) {
+  deleteTagGlobally(label)
+}
+
 fun VeilViewModel.setHdImageEnabled(enabled: Boolean) {
   viewModelScope.launch { preferences.setHdImageEnabled(enabled) }
+}
+
+fun VeilViewModel.setCustomAboutLogoPath(path: String) {
+  viewModelScope.launch { preferences.setCustomAboutLogoPath(path) }
 }

@@ -59,6 +59,10 @@ class ShareToVeilActivity : ComponentActivity() {
 
     val streamUri = extractStreamUri(intent)
     if (streamUri != null) {
+      intent?.data = null
+      intent?.action = ""
+      intent?.clipData = null
+      intent?.removeExtra(Intent.EXTRA_STREAM)
       handleIncomingSharedStream(streamUri)
       return
     }

@@ -2,6 +2,7 @@ package com.example.ui.components
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
@@ -9,6 +10,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectTransformGestures
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
@@ -57,6 +59,11 @@ fun FullScreenImageViewer(
   initialIndex: Int,
   enableSharing: Boolean,
   isRunningOcr: Boolean,
+  ocrEnabled: Boolean = true,
+  autoStartOcr: Boolean = false,
+  allowDelete: Boolean = true,
+  customOcrExtractor: (suspend () -> Result<NoteImageHelper.OcrImageResult>)? = null,
+  emptyOcrMessage: String = "No readable text found.",
   onDismiss: () -> Unit,
   onCopyOcrText: (String) -> Unit,
   onInsertOcrText: (String) -> Unit,
@@ -82,6 +89,14 @@ fun FullScreenImageViewer(
 
   var scale by remember(currentPath) { mutableFloatStateOf(1f) }
   var offset by remember(currentPath) { mutableStateOf(Offset.Zero) }
+  var dismissDragY by remember(currentPath) { mutableFloatStateOf(0f) }
+  var isDraggingDismiss by remember(currentPath) { mutableStateOf(false) }
+  val animatedDismissY by animateFloatAsState(
+    targetValue = dismissDragY,
+    label = "viewer_dismiss_y"
+  )
+  val dismissThresholdPx = with(density) { 120.dp.toPx() }
+  val latestOnDismiss by rememberUpdatedState(onDismiss)
   var containerSize by remember { mutableStateOf(IntSize.Zero) }
   var menuExpanded by remember { mutableStateOf(false) }
 
@@ -89,26 +104,37 @@ fun FullScreenImageViewer(
   var ocrResult by remember(currentPath) { mutableStateOf<NoteImageHelper.OcrImageResult?>(null) }
   var selectedLineIds by remember(currentPath) { mutableStateOf<Set<Int>>(emptySet()) }
   var ocrNotice by remember(currentPath) { mutableStateOf<String?>(null) }
+  var showTextViewSheet by remember(currentPath) { mutableStateOf(false) }
 
   fun runInPlaceOcr() {
-    if (isScanningOcr) return
+    if (!ocrEnabled || isScanningOcr) return
     isScanningOcr = true
     ocrNotice = null
     scope.launch {
-      val res = NoteImageHelper.extractOcrLinesFromImage(context, currentPath)
+      val res = if (customOcrExtractor != null) {
+        customOcrExtractor()
+      } else {
+        NoteImageHelper.extractOcrLinesFromImage(context, currentPath)
+      }
       isScanningOcr = false
       res.onSuccess { result ->
-        if (result.lines.isEmpty()) {
+        if (result.lines.isEmpty() && result.fullText.isBlank()) {
           ocrResult = null
           selectedLineIds = emptySet()
-          ocrNotice = "No readable text found in image."
+          ocrNotice = emptyOcrMessage
         } else {
           ocrResult = result
           selectedLineIds = emptySet()
         }
       }.onFailure {
-        ocrNotice = "Could not extract text from image."
+        ocrNotice = emptyOcrMessage
       }
+    }
+  }
+
+  LaunchedEffect(currentPath, autoStartOcr, ocrEnabled) {
+    if (autoStartOcr && ocrEnabled && ocrResult == null && !isScanningOcr) {
+      runInPlaceOcr()
     }
   }
 
@@ -120,6 +146,22 @@ fun FullScreenImageViewer(
       result.lines.filter { selectedLineIds.contains(it.id) }
     }
     return lines.joinToString("\n") { it.text }.trim()
+  }
+
+  if (showTextViewSheet && ocrResult != null) {
+    OcrTextViewSheet(
+      initialText = resolvedSelectedText().ifBlank { ocrResult?.fullText.orEmpty() },
+      onCopy = { text ->
+        showTextViewSheet = false
+        onCopyOcrText(text)
+        ocrNotice = "Copied to clipboard."
+      },
+      onInsertIntoNote = { text ->
+        showTextViewSheet = false
+        onInsertOcrText(text)
+      },
+      onDismiss = { showTextViewSheet = false }
+    )
   }
 
   BackHandler {
@@ -134,13 +176,16 @@ fun FullScreenImageViewer(
   val statusBarTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
   val effectiveTopPadding = if (statusBarTop > 40.dp) statusBarTop + 8.dp else 48.dp
 
+  val effectiveDismissY = if (isDraggingDismiss) dismissDragY else animatedDismissY
+  val backdropAlpha = (0.96f - (effectiveDismissY.coerceAtLeast(0f) / (dismissThresholdPx * 3.2f))).coerceIn(0.35f, 0.96f)
+
   Box(
     modifier = Modifier
       .fillMaxSize()
-      .background(Color(0xF50B0B14))
+      .background(Color(0xFF0B0B14).copy(alpha = backdropAlpha))
       .testTag("full_screen_image_viewer")
   ) {
-    // Zoomable image canvas + synchronized in-place OCR highlight overlay
+    // Zoomable image canvas + swipe-down-to-dismiss + synchronized in-place OCR highlight overlay
     Box(
       modifier = Modifier
         .fillMaxSize()
@@ -157,11 +202,44 @@ fun FullScreenImageViewer(
             }
           )
         }
+        .pointerInput(currentPath, ocrResult != null) {
+          detectVerticalDragGestures(
+            onDragStart = {
+              if (scale <= 1.02f && ocrResult == null) {
+                isDraggingDismiss = true
+              }
+            },
+            onVerticalDrag = { _, dragAmount ->
+              if (scale <= 1.02f && ocrResult == null) {
+                isDraggingDismiss = true
+                dismissDragY = (dismissDragY + dragAmount).coerceAtLeast(0f)
+              }
+            },
+            onDragEnd = {
+              if (dismissDragY > dismissThresholdPx && scale <= 1.02f && ocrResult == null) {
+                latestOnDismiss()
+              } else {
+                dismissDragY = 0f
+              }
+              isDraggingDismiss = false
+            },
+            onDragCancel = {
+              dismissDragY = 0f
+              isDraggingDismiss = false
+            }
+          )
+        }
         .pointerInput(currentPath) {
           detectTransformGestures { _, pan, zoom, _ ->
             val nextScale = (scale * zoom).coerceIn(1f, 4f)
             scale = nextScale
-            offset = if (nextScale > 1.02f) offset + pan else Offset.Zero
+            if (nextScale > 1.02f) {
+              dismissDragY = 0f
+              isDraggingDismiss = false
+              offset += pan
+            } else {
+              offset = Offset.Zero
+            }
           }
         },
       contentAlignment = Alignment.Center
@@ -173,7 +251,7 @@ fun FullScreenImageViewer(
             scaleX = scale
             scaleY = scale
             translationX = offset.x
-            translationY = offset.y
+            translationY = offset.y + effectiveDismissY
           }
       ) {
         AsyncImage(
@@ -326,17 +404,19 @@ fun FullScreenImageViewer(
           containerColor = colors.surface,
           shape = RoundedCornerShape(18.dp)
         ) {
+          if (ocrEnabled) {
+            DropdownMenuItem(
+              text = { Text("Copy Text", style = VeilTextStyles.cardBody, color = colors.text) },
+              leadingIcon = { VeilIcons.TextScanOutline(tint = colors.accent, size = 20.dp) },
+              onClick = {
+                menuExpanded = false
+                runInPlaceOcr()
+              },
+              modifier = Modifier.testTag("image_action_ocr")
+            )
+          }
           DropdownMenuItem(
-            text = { Text("Grab text (OCR)", style = VeilTextStyles.cardBody, color = colors.text) },
-            leadingIcon = { VeilIcons.TextScanOutline(tint = colors.accent, size = 20.dp) },
-            onClick = {
-              menuExpanded = false
-              runInPlaceOcr()
-            },
-            modifier = Modifier.testTag("image_action_ocr")
-          )
-          DropdownMenuItem(
-            text = { Text("Copy image", style = VeilTextStyles.cardBody, color = colors.text) },
+            text = { Text("Copy Image", style = VeilTextStyles.cardBody, color = colors.text) },
             leadingIcon = { VeilIcons.CopyOutline(tint = colors.text, size = 20.dp) },
             onClick = {
               menuExpanded = false
@@ -346,7 +426,7 @@ fun FullScreenImageViewer(
           )
           if (enableSharing) {
             DropdownMenuItem(
-              text = { Text("Share image", style = VeilTextStyles.cardBody, color = colors.text) },
+              text = { Text("Share", style = VeilTextStyles.cardBody, color = colors.text) },
               leadingIcon = { VeilIcons.ShareOutline(tint = colors.text, size = 20.dp) },
               onClick = {
                 menuExpanded = false
@@ -355,16 +435,18 @@ fun FullScreenImageViewer(
               modifier = Modifier.testTag("image_action_share")
             )
           }
-          HorizontalDivider(color = colors.accentSoft, thickness = 1.dp)
-          DropdownMenuItem(
-            text = { Text("Delete image", style = VeilTextStyles.cardBody, color = colors.doodlePink) },
-            leadingIcon = { VeilIcons.Trash(tint = colors.doodlePink, size = 20.dp) },
-            onClick = {
-              menuExpanded = false
-              onDeleteImage(currentPath)
-            },
-            modifier = Modifier.testTag("image_action_delete")
-          )
+          if (allowDelete) {
+            HorizontalDivider(color = colors.accentSoft, thickness = 1.dp)
+            DropdownMenuItem(
+              text = { Text("Delete", style = VeilTextStyles.cardBody, color = colors.doodlePink) },
+              leadingIcon = { VeilIcons.Trash(tint = colors.doodlePink, size = 20.dp) },
+              onClick = {
+                menuExpanded = false
+                onDeleteImage(currentPath)
+              },
+              modifier = Modifier.testTag("image_action_delete")
+            )
+          }
         }
       }
     }
@@ -453,6 +535,15 @@ fun FullScreenImageViewer(
             horizontalArrangement = Arrangement.spacedBy(8.dp)
           ) {
             ViewerBottomActionPill(
+              label = "Text View",
+              bgColor = Color(0xFF252A3C),
+              contentColor = Color.White,
+              testTag = "ocr_text_view_button",
+              modifier = Modifier.weight(1f),
+              onClick = { showTextViewSheet = true },
+              icon = { VeilIcons.NoteDoc(tint = Color.White, size = 15.dp) }
+            )
+            ViewerBottomActionPill(
               label = "Copy ($selectionLabel)",
               bgColor = Color(0xFF252A3C),
               contentColor = Color.White,
@@ -465,10 +556,10 @@ fun FullScreenImageViewer(
                   ocrNotice = "Copied to clipboard."
                 }
               },
-              icon = { VeilIcons.CopyOutline(tint = Color.White, size = 16.dp) }
+              icon = { VeilIcons.CopyOutline(tint = Color.White, size = 15.dp) }
             )
             ViewerBottomActionPill(
-              label = "Insert ($selectionLabel)",
+              label = "Insert",
               bgColor = colors.accent,
               contentColor = colors.onAccent,
               testTag = "ocr_insert_selected_button",
@@ -479,7 +570,7 @@ fun FullScreenImageViewer(
                   onInsertOcrText(text)
                 }
               },
-              icon = { VeilIcons.Plus(tint = colors.onAccent, size = 16.dp) }
+              icon = { VeilIcons.Plus(tint = colors.onAccent, size = 15.dp) }
             )
           }
         }
@@ -493,14 +584,16 @@ fun FullScreenImageViewer(
           verticalAlignment = Alignment.CenterVertically,
           horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
-          ViewerBottomActionPill(
-            label = "Grab Text",
-            bgColor = colors.accent.copy(alpha = 0.22f),
-            contentColor = Color.White,
-            testTag = "image_viewer_extract_text_pill",
-            onClick = { runInPlaceOcr() },
-            icon = { VeilIcons.TextScanOutline(tint = colors.accent, size = 16.dp) }
-          )
+          if (ocrEnabled) {
+            ViewerBottomActionPill(
+              label = "Copy Text",
+              bgColor = colors.accent.copy(alpha = 0.22f),
+              contentColor = Color.White,
+              testTag = "image_viewer_extract_text_pill",
+              onClick = { runInPlaceOcr() },
+              icon = { VeilIcons.TextScanOutline(tint = colors.accent, size = 16.dp) }
+            )
+          }
           if (enableSharing) {
             ViewerBottomActionPill(
               label = "Share",
@@ -511,14 +604,16 @@ fun FullScreenImageViewer(
               icon = { VeilIcons.ShareOutline(tint = Color.White, size = 16.dp) }
             )
           }
-          ViewerBottomActionPill(
-            label = "Delete",
-            bgColor = colors.doodlePink.copy(alpha = 0.18f),
-            contentColor = colors.doodlePink,
-            testTag = "image_viewer_delete_pill",
-            onClick = { onDeleteImage(currentPath) },
-            icon = { VeilIcons.Trash(tint = colors.doodlePink, size = 16.dp) }
-          )
+          if (allowDelete) {
+            ViewerBottomActionPill(
+              label = "Delete",
+              bgColor = colors.doodlePink.copy(alpha = 0.18f),
+              contentColor = colors.doodlePink,
+              testTag = "image_viewer_delete_pill",
+              onClick = { onDeleteImage(currentPath) },
+              icon = { VeilIcons.Trash(tint = colors.doodlePink, size = 16.dp) }
+            )
+          }
         }
 
         if (imagePaths.size > 1) {

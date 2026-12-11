@@ -9,23 +9,32 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
@@ -34,23 +43,39 @@ import com.example.ui.theme.VeilThemeTokens
 
 /**
  * Ultra-slim Drawing Toolbar:
- * - Default state: ONLY a single compact icon row (Pen, Fine, Mark, Erase, Undo, Redo, Close ×).
- * - Tapping an already-selected brush tool opens a compact floating popover right above the bar
- *   with the Stroke Size Slider (px preview) and Color Swatches (Erase shows only Size Slider).
- * - Auto-collapses when the user draws on canvas or taps outside.
+ * - Single compact icon row: Pen, Fine, Mark, Erase, Stamps, Undo, Redo, Close ×.
+ * - Brush popover: Stroke Size slider, Solid / Dashed / Glow stroke styles,
+ *   and DrawingColorPaletteRow (existing presets -> Rainbow Wheel -> 4 dynamic recent slots).
+ * - Stamp popover: Birthday & New Year pure Compose Canvas vector stamps.
  */
 @Composable
 fun FloatingDrawingToolbar(
   strokePalette: List<Color>,
   selectedColorIndex: Int,
+  customColorArgb: Int = 0,
+  recentWheelColors: List<Int> = emptyList(),
   selectedTool: EditorDrawTool,
+  selectedStrokeStyle: EditorStrokeStyle = EditorStrokeStyle.SOLID,
   strokeSizeDp: Float,
+  activeStamp: DrawingStampType? = null,
+  stampSizeNorm: Float = 0.16f,
   isPopoverExpanded: Boolean,
+  isStampPickerExpanded: Boolean = false,
+  showStampsButton: Boolean = true,
+  containerBg: Color = VeilThemeTokens.colors.surface,
+  contentInk: Color = VeilThemeTokens.colors.text,
+  mutedInk: Color = VeilThemeTokens.colors.muted,
   onTogglePopover: (Boolean) -> Unit,
+  onToggleStampPicker: (Boolean) -> Unit = {},
+  onSelectStrokeStyle: (EditorStrokeStyle) -> Unit = {},
+  onSelectStamp: (DrawingStampType?) -> Unit = {},
+  onStampSizeChange: (Float) -> Unit = {},
   onStrokeSizeChange: (Float) -> Unit,
   canUndo: Boolean,
   canRedo: Boolean,
   onSelectColor: (Int) -> Unit,
+  onSelectCustomColor: (Int) -> Unit = {},
+  onRecordWheelColor: (Int) -> Unit = {},
   onSelectTool: (EditorDrawTool) -> Unit,
   onUndo: () -> Unit,
   onRedo: () -> Unit,
@@ -60,13 +85,40 @@ fun FloatingDrawingToolbar(
   val reduceMotion = VeilThemeTokens.reduceMotion
   val toolbarShape = RoundedCornerShape(26.dp)
   val popoverShape = RoundedCornerShape(22.dp)
-  val activeInkColor = strokePalette.getOrElse(selectedColorIndex) { colors.accent }
-  val previewDotColor = if (selectedTool == EditorDrawTool.ERASER) colors.muted else activeInkColor
+  var showColorWheel by remember { mutableStateOf(false) }
+
+  val isDarkDock = containerBg.luminance() < 0.45f
+  val dockBorder = if (isDarkDock) Color.White.copy(alpha = 0.14f) else Color.Black.copy(alpha = 0.10f)
+  val inactivePillBg = if (isDarkDock) Color.White.copy(alpha = 0.08f) else Color.Black.copy(alpha = 0.06f)
+
+  val activeInkColor = if (customColorArgb != 0) {
+    Color(customColorArgb)
+  } else {
+    strokePalette.getOrElse(selectedColorIndex) { colors.accent }
+  }
+  val previewDotColor = if (selectedTool == EditorDrawTool.ERASER) mutedInk else activeInkColor
+
+  if (showColorWheel) {
+    RainbowColorWheelDialog(
+      initialColor = activeInkColor,
+      title = "Ink Color",
+      showAlpha = false,
+      onSelectColor = { picked ->
+        showColorWheel = false
+        val argb = picked.toArgb()
+        onRecordWheelColor(argb)
+        onSelectCustomColor(argb)
+      },
+      onDismiss = { showColorWheel = false }
+    )
+  }
 
   fun onBrushToolTap(tool: EditorDrawTool) {
-    if (selectedTool == tool) {
+    onToggleStampPicker(false)
+    if (selectedTool == tool && activeStamp == null) {
       onTogglePopover(!isPopoverExpanded)
     } else {
+      onSelectStamp(null)
       onSelectTool(tool)
       onTogglePopover(false)
     }
@@ -77,9 +129,26 @@ fun FloatingDrawingToolbar(
     horizontalAlignment = Alignment.CenterHorizontally,
     verticalArrangement = Arrangement.spacedBy(8.dp)
   ) {
-    // Floating On-Tap Popover (hidden by default!)
+    // Stamp Picker Popover
     AnimatedVisibility(
-      visible = isPopoverExpanded,
+      visible = showStampsButton && isStampPickerExpanded,
+      enter = fadeIn(tween(if (reduceMotion) 0 else 160)) + slideInVertically(
+        spring(dampingRatio = Spring.DampingRatioLowBouncy, stiffness = Spring.StiffnessMedium)
+      ) { 20 },
+      exit = fadeOut(tween(if (reduceMotion) 0 else 120)) + slideOutVertically { 16 }
+    ) {
+      DrawingStampPickerPopover(
+        activeStamp = activeStamp,
+        stampSizeNorm = stampSizeNorm,
+        inkColor = activeInkColor,
+        onSelectStamp = onSelectStamp,
+        onStampSizeChange = onStampSizeChange
+      )
+    }
+
+    // Floating On-Tap Brush Popover (hidden by default!)
+    AnimatedVisibility(
+      visible = isPopoverExpanded && !isStampPickerExpanded,
       enter = fadeIn(tween(if (reduceMotion) 0 else 160)) + slideInVertically(
         spring(dampingRatio = Spring.DampingRatioLowBouncy, stiffness = Spring.StiffnessMedium)
       ) { 22 } + scaleIn(initialScale = 0.96f),
@@ -90,8 +159,8 @@ fun FloatingDrawingToolbar(
           .fillMaxWidth()
           .shadow(12.dp, popoverShape, ambientColor = colors.toolbarShadow, spotColor = colors.toolbarShadow)
           .clip(popoverShape)
-          .background(colors.surface.copy(alpha = 0.97f))
-          .border(1.dp, colors.hiddenBorder.copy(alpha = 0.45f), popoverShape)
+          .background(containerBg.copy(alpha = 0.96f))
+          .border(1.dp, dockBorder, popoverShape)
           .padding(horizontal = 14.dp, vertical = 12.dp)
           .testTag("drawing_brush_popover"),
         verticalArrangement = Arrangement.spacedBy(10.dp)
@@ -115,10 +184,8 @@ fun FloatingDrawingToolbar(
                 .background(previewDotColor.copy(alpha = if (selectedTool == EditorDrawTool.HIGHLIGHTER) 0.55f else 1f))
                 .then(
                   if (selectedTool == EditorDrawTool.ERASER) {
-                    Modifier.border(1.5.dp, colors.text, CircleShape)
-                  } else {
-                    Modifier
-                  }
+                    Modifier.border(1.5.dp, contentInk, CircleShape)
+                  } else Modifier
                 )
             )
           }
@@ -141,42 +208,98 @@ fun FloatingDrawingToolbar(
           Text(
             text = "${strokeSizeDp.toInt().coerceAtLeast(1)}px",
             style = VeilTextStyles.labelChip,
-            color = colors.muted
+            color = mutedInk
           )
         }
 
-        // Color Swatches (hidden when Erase is selected — Erase shows only Size Slider)
+        // Stroke Style Selector: Solid, Dashed, Glow (hidden when Eraser selected)
         if (selectedTool != EditorDrawTool.ERASER) {
-          LazyRow(
+          Row(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically
           ) {
-            itemsIndexed(strokePalette) { idx, dotColor ->
-              val isSelected = selectedColorIndex == idx
-              Box(
+            EditorStrokeStyle.entries.forEach { style ->
+              val isStyleSelected = selectedStrokeStyle == style
+              val pillShape = RoundedCornerShape(12.dp)
+              Row(
                 modifier = Modifier
-                  .size(30.dp)
-                  .clip(CircleShape)
-                  .then(if (isSelected) Modifier.border(2.5.dp, colors.accent, CircleShape) else Modifier)
-                  .tactilePress(scaleDown = 0.86f, hapticOnClick = true) { onSelectColor(idx) },
-                contentAlignment = Alignment.Center
+                  .weight(1f)
+                  .clip(pillShape)
+                  .background(if (isStyleSelected) colors.accentContainer else inactivePillBg)
+                  .border(
+                    width = if (isStyleSelected) 1.4.dp else 1.dp,
+                    color = if (isStyleSelected) colors.accent else dockBorder,
+                    shape = pillShape
+                  )
+                  .tactilePress(scaleDown = 0.94f, hapticOnClick = true, role = Role.RadioButton) {
+                    onSelectStrokeStyle(style)
+                  }
+                  .padding(horizontal = 8.dp, vertical = 7.dp)
+                  .testTag("stroke_style_${style.label.lowercase()}"),
+                horizontalArrangement = Arrangement.Center,
+                verticalAlignment = Alignment.CenterVertically
               ) {
-                Box(
-                  modifier = Modifier
-                    .size(22.dp)
-                    .clip(CircleShape)
-                    .background(dotColor)
-                    .border(0.8.dp, colors.hiddenBorder.copy(alpha = 0.6f), CircleShape)
+                Canvas(modifier = Modifier.size(width = 18.dp, height = 10.dp)) {
+                  val y = size.height * 0.5f
+                  val lineTint = if (isStyleSelected) colors.onAccentContainer else contentInk
+                  when (style) {
+                    EditorStrokeStyle.SOLID -> drawLine(
+                      color = lineTint,
+                      start = Offset(1f, y),
+                      end = Offset(size.width - 1f, y),
+                      strokeWidth = 2.dp.toPx(),
+                      cap = StrokeCap.Round
+                    )
+                    EditorStrokeStyle.DASHED -> drawLine(
+                      color = lineTint,
+                      start = Offset(1f, y),
+                      end = Offset(size.width - 1f, y),
+                      strokeWidth = 2.dp.toPx(),
+                      cap = StrokeCap.Round,
+                      pathEffect = PathEffect.dashPathEffect(floatArrayOf(4.dp.toPx(), 3.dp.toPx()), 0f)
+                    )
+                    EditorStrokeStyle.GLOW -> {
+                      val glowPath = androidx.compose.ui.graphics.Path().apply {
+                        moveTo(2f, y)
+                        lineTo(size.width - 2f, y)
+                      }
+                      DrawingEffectsHelper.drawLuminousNeonPath(
+                        drawScope = this,
+                        path = glowPath,
+                        baseColor = activeInkColor,
+                        strokeAlpha = 1f,
+                        basePx = 2.2.dp.toPx(),
+                        isDarkCanvas = isDarkDock
+                      )
+                    }
+                  }
+                }
+                Spacer(modifier = Modifier.width(5.dp))
+                Text(
+                  text = style.label,
+                  style = VeilTextStyles.labelChip,
+                  color = if (isStyleSelected) colors.onAccentContainer else contentInk
                 )
               }
             }
           }
+
+          // Existing presets -> Rainbow Color Wheel -> 4 dynamic recent wheel slots
+          DrawingColorPaletteRow(
+            strokePalette = strokePalette,
+            selectedColorIndex = selectedColorIndex,
+            customColorArgb = customColorArgb,
+            recentWheelColors = recentWheelColors,
+            onSelectPresetIndex = onSelectColor,
+            onSelectRecentColor = onSelectCustomColor,
+            onOpenColorWheel = { showColorWheel = true }
+          )
         }
       }
     }
 
-    // Ultra-Compact Single Icon Row ONLY: Pen, Fine, Mark, Erase, Undo, Redo, Close ×
+    // Ultra-Compact Single Icon Row: Pen, Fine, Mark, Erase, Stamps, Undo, Redo, Close ×
     Row(
       modifier = Modifier
         .fillMaxWidth()
@@ -187,83 +310,125 @@ fun FloatingDrawingToolbar(
           spotColor = colors.toolbarShadow
         )
         .clip(toolbarShape)
-        .background(colors.surface.copy(alpha = 0.97f))
-        .border(1.dp, colors.hiddenBorder.copy(alpha = 0.38f), toolbarShape)
-        .padding(horizontal = 8.dp, vertical = 6.dp)
+        .background(containerBg.copy(alpha = 0.96f))
+        .border(1.dp, dockBorder, toolbarShape)
+        .padding(horizontal = 6.dp, vertical = 6.dp)
         .testTag("slim_drawing_toolbar"),
       horizontalArrangement = Arrangement.SpaceBetween,
       verticalAlignment = Alignment.CenterVertically
     ) {
       SlimDrawToolIcon(
         description = "Pen",
-        selected = selectedTool == EditorDrawTool.PEN,
-        indicatorDot = if (selectedTool == EditorDrawTool.PEN) activeInkColor else null,
+        selected = activeStamp == null && selectedTool == EditorDrawTool.PEN,
+        indicatorDot = if (activeStamp == null && selectedTool == EditorDrawTool.PEN) activeInkColor else null,
+        contentInk = contentInk,
+        mutedInk = mutedInk,
         onClick = { onBrushToolTap(EditorDrawTool.PEN) },
         tag = "draw_tool_pen"
-      ) { tint -> VeilIcons.Pen(tint = tint, size = 19.dp) }
+      ) { tint -> VeilIcons.Pen(tint = tint, size = 18.dp) }
 
       SlimDrawToolIcon(
         description = "Fine pen",
-        selected = selectedTool == EditorDrawTool.FOUNTAIN_PEN,
-        indicatorDot = if (selectedTool == EditorDrawTool.FOUNTAIN_PEN) activeInkColor else null,
+        selected = activeStamp == null && selectedTool == EditorDrawTool.FOUNTAIN_PEN,
+        indicatorDot = if (activeStamp == null && selectedTool == EditorDrawTool.FOUNTAIN_PEN) activeInkColor else null,
+        contentInk = contentInk,
+        mutedInk = mutedInk,
         onClick = { onBrushToolTap(EditorDrawTool.FOUNTAIN_PEN) },
         tag = "draw_tool_fine"
-      ) { tint -> VeilIcons.FountainPen(tint = tint, size = 19.dp) }
+      ) { tint -> VeilIcons.FountainPen(tint = tint, size = 18.dp) }
 
       SlimDrawToolIcon(
         description = "Highlighter",
-        selected = selectedTool == EditorDrawTool.HIGHLIGHTER,
-        indicatorDot = if (selectedTool == EditorDrawTool.HIGHLIGHTER) activeInkColor else null,
+        selected = activeStamp == null && selectedTool == EditorDrawTool.HIGHLIGHTER,
+        indicatorDot = if (activeStamp == null && selectedTool == EditorDrawTool.HIGHLIGHTER) activeInkColor else null,
+        contentInk = contentInk,
+        mutedInk = mutedInk,
         onClick = { onBrushToolTap(EditorDrawTool.HIGHLIGHTER) },
         tag = "draw_tool_mark"
-      ) { tint -> VeilIcons.Highlighter(tint = tint, size = 19.dp) }
+      ) { tint -> VeilIcons.Highlighter(tint = tint, size = 18.dp) }
 
       SlimDrawToolIcon(
         description = "Eraser",
-        selected = selectedTool == EditorDrawTool.ERASER,
+        selected = activeStamp == null && selectedTool == EditorDrawTool.ERASER,
         indicatorDot = null,
+        contentInk = contentInk,
+        mutedInk = mutedInk,
         onClick = { onBrushToolTap(EditorDrawTool.ERASER) },
         tag = "draw_tool_erase"
-      ) { tint -> VeilIcons.Eraser(tint = tint, size = 19.dp) }
+      ) { tint -> VeilIcons.Eraser(tint = tint, size = 18.dp) }
+
+      if (showStampsButton) {
+        SlimDrawToolIcon(
+          description = "Stamps",
+          selected = activeStamp != null || isStampPickerExpanded,
+          indicatorDot = if (activeStamp != null) activeInkColor else null,
+          contentInk = contentInk,
+          mutedInk = mutedInk,
+          onClick = {
+            onTogglePopover(false)
+            onToggleStampPicker(!isStampPickerExpanded)
+          },
+          tag = "draw_tool_stamps"
+        ) { tint ->
+          Canvas(modifier = Modifier.size(18.dp)) {
+            drawVectorStamp(
+              stampId = activeStamp?.id ?: DrawingStampType.GIFT.id,
+              center = Offset(size.width * 0.5f, size.height * 0.54f),
+              radiusPx = size.minDimension * 0.44f,
+              tint = tint,
+              strokeWidthPx = 1.4.dp.toPx(),
+              strokeStyle = 0
+            )
+          }
+        }
+      }
 
       SlimDrawToolIcon(
         description = "Undo stroke",
         selected = false,
         enabled = canUndo,
         indicatorDot = null,
+        contentInk = contentInk,
+        mutedInk = mutedInk,
         onClick = {
           onTogglePopover(false)
+          onToggleStampPicker(false)
           onUndo()
         },
         tag = "draw_tool_undo"
-      ) { tint -> VeilIcons.Undo(tint = tint, size = 19.dp) }
+      ) { tint -> VeilIcons.Undo(tint = tint, size = 18.dp) }
 
       SlimDrawToolIcon(
         description = "Redo stroke",
         selected = false,
         enabled = canRedo,
         indicatorDot = null,
+        contentInk = contentInk,
+        mutedInk = mutedInk,
         onClick = {
           onTogglePopover(false)
+          onToggleStampPicker(false)
           onRedo()
         },
         tag = "draw_tool_redo"
-      ) { tint -> VeilIcons.Redo(tint = tint, size = 19.dp) }
+      ) { tint -> VeilIcons.Redo(tint = tint, size = 18.dp) }
 
       Box(
         modifier = Modifier
-          .size(38.dp)
+          .size(36.dp)
           .clip(CircleShape)
           .background(colors.accentContainer)
           .tactilePress(scaleDown = 0.88f, hapticOnClick = true) {
             onTogglePopover(false)
+            onToggleStampPicker(false)
+            onSelectStamp(null)
             onClose()
           }
           .semantics { contentDescription = "Close drawing toolbar" }
           .testTag("close_draw_toolbar_button"),
         contentAlignment = Alignment.Center
       ) {
-        VeilIcons.Close(tint = colors.onAccentContainer, size = 16.dp)
+        VeilIcons.Close(tint = colors.onAccentContainer, size = 15.dp)
       }
     }
   }
@@ -275,20 +440,22 @@ private fun SlimDrawToolIcon(
   selected: Boolean,
   enabled: Boolean = true,
   indicatorDot: Color? = null,
+  contentInk: Color = VeilThemeTokens.colors.text,
+  mutedInk: Color = VeilThemeTokens.colors.muted,
   onClick: () -> Unit,
   tag: String,
   icon: @Composable (Color) -> Unit
 ) {
   val colors = VeilThemeTokens.colors
   val tint = when {
-    !enabled -> colors.muted.copy(alpha = 0.35f)
+    !enabled -> mutedInk.copy(alpha = 0.38f)
     selected -> colors.onAccentContainer
-    else -> colors.text
+    else -> contentInk
   }
 
   Box(
     modifier = Modifier
-      .size(40.dp)
+      .size(38.dp)
       .clip(CircleShape)
       .background(if (selected) colors.accentContainer else Color.Transparent)
       .tactilePress(scaleDown = 0.88f, enabled = enabled, hapticOnClick = true, onClick = onClick)

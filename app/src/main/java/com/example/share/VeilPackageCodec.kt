@@ -164,15 +164,19 @@ object VeilPackageCodec {
       append('\u0000')
       append(extras.doodle?.strokes?.size ?: 0).append(':').append(extras.overlayStrokes.size)
       append(':').append(extras.images.size)
+      if (extras.isViewOnce && extras.sharePacketId.isNotBlank()) {
+        append('\u0000').append("vo:").append(extras.sharePacketId)
+      }
     }
     val digest = MessageDigest.getInstance("SHA-256").digest(canonical.toByteArray(Charsets.UTF_8))
     return digest.joinToString("") { "%02x".format(it) }
   }
 
-  fun encodeNotePackage(note: NoteEntity): ByteArray {
+  fun encodeNotePackage(note: NoteEntity, viewOnce: Boolean = false): ByteArray {
     val extras = NoteExtrasCodec.decode(note.checklistJson)
     val savedLink = note.toSavedLinkData(extras)
     val isLocked = note.isHidden || extras.isBiometricLocked
+    val effectiveViewOnce = viewOnce
 
     val noteObj = JSONObject().apply {
       if (note.title.isNotEmpty()) put("t", note.title)
@@ -183,6 +187,10 @@ object VeilPackageCodec {
         put("bg", extras.backgroundPattern)
       }
       if (isLocked) put("locked", true)
+      if (effectiveViewOnce) {
+        put("view_once", true)
+        put("share_packet_id", VeilViewOnceManager.generateFreshPacketId())
+      }
 
       if (extras.checklist.isNotEmpty()) {
         put("cl", JSONArray().apply {
@@ -307,6 +315,13 @@ object VeilPackageCodec {
   }
 
   private fun parseNoteObject(context: Context, obj: JSONObject): NoteEntity {
+    val isViewOnce = obj.optBoolean("view_once", false)
+    val sharePacketId = obj.optString("share_packet_id", "").trim().take(128)
+    if (isViewOnce) {
+      if (sharePacketId.isBlank() || VeilViewOnceManager.isPacketConsumed(context, sharePacketId)) {
+        throw ViewOnceExpiredException()
+      }
+    }
     val title = obj.optString("t", "").take(2_000)
     val content = obj.optString("c", "").take(250_000)
     val color = obj.optString("col", "plain").ifBlank { "plain" }.take(24)
@@ -414,7 +429,9 @@ object VeilPackageCodec {
       savedLink = savedLink,
       overlayStrokes = overlayStrokes,
       imageFitModes = restoredFitModes,
-      imageCropBiases = restoredCropBiases
+      imageCropBiases = restoredCropBiases,
+      isViewOnce = isViewOnce,
+      sharePacketId = if (isViewOnce) sharePacketId else ""
     )
 
     val now = System.currentTimeMillis()
@@ -548,6 +565,10 @@ object VeilPackageCodec {
         put("a", s.alpha.toDouble())
         if (s.brushType != 0) put("bt", s.brushType)
         if (s.isAbsoluteDp) put("dp", true)
+        if (s.customColorArgb != 0) put("ca", s.customColorArgb)
+        if (s.strokeStyle != 0) put("ss", s.strokeStyle)
+        if (s.stampType.isNotEmpty()) put("st", s.stampType)
+        if (s.isFilled) put("fl", true)
         val pArr = JSONArray()
         val prec = if (s.isAbsoluteDp) 100.0 else 10000.0
         s.points.forEach { (x, y) ->
@@ -578,7 +599,11 @@ object VeilPackageCodec {
           widthDp = sObj.optDouble("wd", 3.0).toFloat(),
           alpha = sObj.optDouble("a", 1.0).toFloat(),
           brushType = sObj.optInt("bt", 0),
-          isAbsoluteDp = sObj.optBoolean("dp", false)
+          isAbsoluteDp = sObj.optBoolean("dp", false),
+          customColorArgb = sObj.optInt("ca", 0),
+          strokeStyle = sObj.optInt("ss", 0),
+          stampType = sObj.optString("st", ""),
+          isFilled = sObj.optBoolean("fl", false)
         )
       )
     }

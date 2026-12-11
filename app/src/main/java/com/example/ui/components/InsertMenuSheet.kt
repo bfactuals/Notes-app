@@ -1,0 +1,257 @@
+package com.example.ui.components
+
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.example.ui.theme.VeilTextStyles
+import com.example.ui.theme.VeilThemeTokens
+
+/**
+ * Ultra-clean 2-Row x 3-Column "+" Insert Menu that ALWAYS renders all 6 tiles
+ * with ONLY a crisp icon and single short label (zero sub-labels or gesture hints).
+ */
+@Composable
+fun InsertMenuSheet(
+  sheetBg: Color,
+  tonalColor: Color = VeilThemeTokens.colors.bg,
+  isMusicPlaying: Boolean = false,
+  onAddImage: () -> Unit,
+  onTakePhoto: () -> Unit,
+  onFullPageDrawing: () -> Unit,
+  onInlineDrawBox: () -> Unit,
+  onDrawOverNote: () -> Unit,
+  onChecklist: () -> Unit,
+  onInsertCodeBlock: () -> Unit,
+  onVoiceNote: () -> Unit,
+  onDirectVoiceCapture: () -> Unit,
+  onOpenMusic: () -> Unit,
+  modifier: Modifier = Modifier
+) {
+  val colors = VeilThemeTokens.colors
+  val shape = RoundedCornerShape(22.dp)
+  val borderColor = if (colors.isDark) Color.White.copy(alpha = 0.10f) else Color.Black.copy(alpha = 0.09f)
+
+  Column(
+    modifier = modifier
+      .fillMaxWidth()
+      .shadow(
+        elevation = 6.dp,
+        shape = shape,
+        ambientColor = colors.toolbarShadow,
+        spotColor = colors.toolbarShadow
+      )
+      .clip(shape)
+      .background(sheetBg)
+      .border(1.dp, borderColor, shape)
+      .pointerInput(Unit) { detectTapGestures { } }
+      .padding(12.dp)
+      .testTag("insert_tools_panel"),
+    verticalArrangement = Arrangement.spacedBy(8.dp)
+  ) {
+    // Row 1: Image | Draw | Checklist
+    Row(
+      modifier = Modifier.fillMaxWidth(),
+      horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+      InsertGridTile(
+        label = "Image",
+        tonalColor = tonalColor,
+        active = false,
+        tag = "insert_tile_image",
+        icon = { tint -> VeilIcons.ImageOutline(tint = tint, size = 22.dp) },
+        onTap = onAddImage,
+        onDoubleTap = onTakePhoto,
+        modifier = Modifier.weight(1f)
+      )
+      InsertGridTile(
+        label = "Draw",
+        tonalColor = tonalColor,
+        active = false,
+        tag = "insert_tile_draw",
+        icon = { tint -> VeilIcons.Pen(tint = tint, size = 22.dp) },
+        onTap = onFullPageDrawing,
+        onDoubleTap = onInlineDrawBox,
+        onLongPress = onDrawOverNote,
+        modifier = Modifier.weight(1f)
+      )
+      InsertGridTile(
+        label = "Checklist",
+        tonalColor = tonalColor,
+        active = false,
+        tag = "insert_tile_checklist",
+        icon = { tint -> VeilIcons.Checklist(tint = tint, size = 22.dp) },
+        onTap = onChecklist,
+        modifier = Modifier.weight(1f)
+      )
+    }
+
+    // Row 2: Code | Voice | Music
+    Row(
+      modifier = Modifier.fillMaxWidth(),
+      horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+      InsertGridTile(
+        label = "Code",
+        tonalColor = tonalColor,
+        active = false,
+        tag = "insert_tile_code",
+        icon = { tint -> VeilIcons.CodeOutline(tint = tint, size = 22.dp) },
+        onTap = onInsertCodeBlock,
+        modifier = Modifier.weight(1f)
+      )
+      InsertGridTile(
+        label = "Voice",
+        tonalColor = tonalColor,
+        active = false,
+        tag = "insert_tile_voice",
+        icon = { tint -> VeilIcons.Mic(tint = tint, size = 22.dp) },
+        onTap = onVoiceNote,
+        onDoubleTap = onDirectVoiceCapture,
+        modifier = Modifier.weight(1f)
+      )
+      InsertGridTile(
+        label = "Music",
+        tonalColor = tonalColor,
+        active = isMusicPlaying,
+        tag = "insert_tile_music",
+        icon = { tint -> MusicNoteOutlineIcon(tint = tint, size = 22.dp) },
+        onTap = onOpenMusic,
+        modifier = Modifier.weight(1f)
+      )
+    }
+  }
+}
+
+@Composable
+private fun InsertGridTile(
+  label: String,
+  tonalColor: Color,
+  active: Boolean,
+  tag: String,
+  icon: @Composable (Color) -> Unit,
+  onTap: () -> Unit,
+  onDoubleTap: (() -> Unit)? = null,
+  onLongPress: (() -> Unit)? = null,
+  modifier: Modifier = Modifier
+) {
+  val colors = VeilThemeTokens.colors
+  val haptic = LocalHapticFeedback.current
+  val tileBg = if (active) colors.accentContainer else tonalColor.copy(alpha = 0.80f)
+  val tileInk = if (active) colors.onAccentContainer else colors.text
+
+  Box(
+    modifier = modifier
+      .heightIn(min = 72.dp)
+      .clip(RoundedCornerShape(16.dp))
+      .background(tileBg)
+      .pointerInput(onTap, onDoubleTap, onLongPress) {
+        detectTapGestures(
+          onTap = {
+            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+            onTap()
+          },
+          onDoubleTap = if (onDoubleTap != null) {
+            {
+              haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+              onDoubleTap()
+            }
+          } else null,
+          onLongPress = if (onLongPress != null) {
+            {
+              haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+              onLongPress()
+            }
+          } else null
+        )
+      }
+      .padding(horizontal = 8.dp, vertical = 12.dp)
+      .semantics { contentDescription = label }
+      .testTag(tag),
+    contentAlignment = Alignment.Center
+  ) {
+    Column(
+      horizontalAlignment = Alignment.CenterHorizontally,
+      verticalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+      Box(contentAlignment = Alignment.TopEnd) {
+        icon(tileInk)
+        if (active) {
+          Box(
+            modifier = Modifier
+              .offset(x = 4.dp, y = (-2).dp)
+              .size(6.dp)
+              .clip(CircleShape)
+              .background(colors.accent)
+          )
+        }
+      }
+      Text(
+        text = label,
+        style = VeilTextStyles.labelChip.copy(
+          fontSize = 12.5.sp,
+          fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium
+        ),
+        color = tileInk,
+        maxLines = 1
+      )
+    }
+  }
+}
+
+@Composable
+fun MusicNoteOutlineIcon(
+  tint: Color,
+  size: Dp = 20.dp,
+  modifier: Modifier = Modifier
+) {
+  Canvas(modifier = modifier.size(size)) {
+    val s = this.size.minDimension
+    val strokeW = s * 0.085f
+    val stroke = Stroke(width = strokeW, cap = StrokeCap.Round, join = StrokeJoin.Round)
+    val path = Path().apply {
+      moveTo(s * 0.38f, s * 0.72f)
+      lineTo(s * 0.38f, s * 0.24f)
+      lineTo(s * 0.80f, s * 0.16f)
+      lineTo(s * 0.80f, s * 0.64f)
+    }
+    drawPath(path = path, color = tint, style = stroke)
+    drawCircle(
+      color = tint,
+      radius = s * 0.115f,
+      center = Offset(s * 0.28f, s * 0.74f),
+      style = stroke
+    )
+    drawCircle(
+      color = tint,
+      radius = s * 0.115f,
+      center = Offset(s * 0.70f, s * 0.66f),
+      style = stroke
+    )
+  }
+}

@@ -1,6 +1,9 @@
 package com.example.ui.screens
 
 import android.content.Intent
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
@@ -48,7 +51,9 @@ import com.example.ui.components.tactilePress
 import com.example.ui.theme.VeilTextStyles
 import com.example.ui.theme.VeilThemeTokens
 import com.example.viewmodel.*
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -69,10 +74,25 @@ fun AboutSupportScreen(
   val availableUpdate by viewModel.availableUpdate.collectAsState()
   val remoteVersionInfo by viewModel.remoteVersionInfo.collectAsState()
   val qrReachableMap by viewModel.qrReachableMap.collectAsState()
+  val customAboutLogoPath by viewModel.customAboutLogoPath.collectAsState()
 
   var showChangelogDialog by remember { mutableStateOf(false) }
-  var avatarLoadFailed by remember(remoteConfig.about.avatarUrl) { mutableStateOf(false) }
-  var qrImageLoadFailed by remember(remoteConfig.support.qrImageUrl) { mutableStateOf(false) }
+
+  val pickLogoLauncher = rememberLauncherForActivityResult(
+    contract = ActivityResultContracts.PickVisualMedia()
+  ) { uri ->
+    if (uri != null) {
+      scope.launch {
+        val savedPath = withContext(Dispatchers.IO) {
+          NoteImageHelper.copyUriToInternalStorage(context, uri, isHd = false)
+        }
+        if (!savedPath.isNullOrBlank()) {
+          viewModel.setCustomAboutLogoPath(savedPath)
+          snackbarHostState.showSnackbar("Logo updated")
+        }
+      }
+    }
+  }
 
   val qrUrl = remoteConfig.support.qrImageUrl
   LaunchedEffect(qrUrl, remoteConfig.support.enabled, remoteConfig.support.upiEnabled) {
@@ -101,8 +121,7 @@ fun AboutSupportScreen(
 
   if (showChangelogDialog) {
     val changelogItems = remember(remoteConfig.about.changelog, remoteVersionInfo?.whatsNew) {
-      val combined = (remoteVersionInfo?.whatsNew.orEmpty() + remoteConfig.about.changelog).distinct()
-      combined
+      (remoteVersionInfo?.whatsNew.orEmpty() + remoteConfig.about.changelog).distinct()
     }
     AlertDialog(
       onDismissRequest = { showChangelogDialog = false },
@@ -222,6 +241,12 @@ fun AboutSupportScreen(
             remoteConfig = remoteConfig,
             availableUpdate = availableUpdate,
             context = context,
+            customLogoPath = customAboutLogoPath,
+            onPickCustomLogo = {
+              pickLogoLauncher.launch(
+                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+              )
+            },
             onShowChangelog = { showChangelogDialog = true },
             onReopenUpdate = { viewModel.reopenUpdateDialog() },
             onOpenUrl = { openUrlOrNotify(it) }

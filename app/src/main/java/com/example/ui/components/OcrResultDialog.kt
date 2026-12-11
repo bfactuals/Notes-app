@@ -23,6 +23,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
@@ -111,4 +112,108 @@ fun OcrResultDialog(
       }
     }
   )
+}
+
+/**
+ * Clean ModalBottomSheet displaying all extracted OCR text for easy reading,
+ * editing, copying, or inserting into the note (Dual-Mode OCR "Text View").
+ */
+@OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
+@Composable
+fun OcrTextViewSheet(
+  initialText: String,
+  containerColor: Color = VeilThemeTokens.colors.surface,
+  contentColor: Color = VeilThemeTokens.colors.text,
+  fieldBgColor: Color = VeilThemeTokens.colors.bg,
+  onCopy: (String) -> Unit,
+  onInsertIntoNote: (String) -> Unit,
+  onDismiss: () -> Unit
+) {
+  val colors = VeilThemeTokens.colors
+  val mutedInk = contentColor.copy(alpha = 0.72f)
+  val sheetState = androidx.compose.material3.rememberModalBottomSheetState(skipPartiallyExpanded = true)
+  var editableText by remember(initialText) { mutableStateOf(initialText) }
+
+  androidx.compose.material3.ModalBottomSheet(
+    onDismissRequest = onDismiss,
+    sheetState = sheetState,
+    containerColor = containerColor,
+    contentColor = contentColor,
+    shape = RoundedCornerShape(topStart = 26.dp, topEnd = 26.dp)
+  ) {
+    Column(
+      modifier = Modifier
+        .fillMaxWidth()
+        .padding(start = 20.dp, end = 20.dp, bottom = 26.dp)
+        .testTag("ocr_text_view_sheet"),
+      verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+      Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween
+      ) {
+        Row(
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+          VeilIcons.TextScanOutline(tint = colors.accent, size = 20.dp)
+          Text(
+            text = "Text View",
+            style = VeilTextStyles.cardTitle.copy(fontSize = 17.sp, fontWeight = FontWeight.Bold),
+            color = contentColor
+          )
+        }
+        TextButton(onClick = onDismiss) {
+          Text("Done", style = VeilTextStyles.cardTitle, color = mutedInk)
+        }
+      }
+
+      BasicTextField(
+        value = editableText,
+        onValueChange = { editableText = it },
+        textStyle = VeilTextStyles.cardBody.copy(
+          color = contentColor,
+          fontSize = 14.5.sp,
+          lineHeight = 22.sp
+        ),
+        cursorBrush = SolidColor(colors.accent),
+        modifier = Modifier
+          .fillMaxWidth()
+          .heightIn(min = 120.dp, max = 320.dp)
+          .clip(RoundedCornerShape(16.dp))
+          .background(fieldBgColor)
+          .border(1.dp, contentColor.copy(alpha = 0.14f), RoundedCornerShape(16.dp))
+          .verticalScroll(rememberScrollState())
+          .padding(14.dp)
+          .testTag("ocr_text_view_input")
+      )
+
+      Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(10.dp)
+      ) {
+        androidx.compose.material3.OutlinedButton(
+          enabled = editableText.isNotBlank(),
+          onClick = { onCopy(editableText.trim()) },
+          shape = RoundedCornerShape(14.dp),
+          modifier = Modifier.weight(1f).testTag("ocr_text_view_copy_button")
+        ) {
+          Text("Copy Text", color = contentColor, fontWeight = FontWeight.SemiBold)
+        }
+        androidx.compose.material3.Button(
+          enabled = editableText.isNotBlank(),
+          onClick = { onInsertIntoNote(editableText.trim()) },
+          shape = RoundedCornerShape(14.dp),
+          colors = androidx.compose.material3.ButtonDefaults.buttonColors(
+            containerColor = colors.accent,
+            contentColor = colors.onAccent
+          ),
+          modifier = Modifier.weight(1f).testTag("ocr_text_view_insert_button")
+        ) {
+          Text("Insert", fontWeight = FontWeight.SemiBold)
+        }
+      }
+    }
+  }
 }

@@ -1,22 +1,40 @@
 package com.example.ui.screens
 
 import android.content.Context
+import android.widget.Toast
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.runtime.Composable
-import androidx.compose.ui.text.TextRange
-import androidx.compose.ui.text.input.TextFieldValue
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.unit.dp
+import com.example.data.ImageOcrHelper
+import com.example.data.NoteBodyBlock
 import com.example.data.NoteEntity
 import com.example.data.NoteImageHelper
 import com.example.data.NoteVersionSnapshot
 import com.example.ui.NoteShareSheet
+import com.example.ui.components.FullScreenDrawingViewer
 import com.example.ui.components.FullScreenImageViewer
+import com.example.ui.components.ImageHdPreviewDialog
 import com.example.ui.components.LabelManagerDialog
-import com.example.ui.components.OcrResultDialog
+import com.example.ui.components.MediaMenuActionItem
+import com.example.ui.components.NoteMediaMenuSheet
+import com.example.ui.components.OcrTextViewSheet
 import com.example.ui.components.ReminderPickerDialog
+import com.example.ui.components.VeilIcons
 import com.example.ui.components.VersionHistoryDialog
+import com.example.ui.theme.VeilThemeTokens
 import com.example.viewmodel.*
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
 
 fun triggerOfflineOcrExtraction(
   state: NoteEditorState,
@@ -28,11 +46,13 @@ fun triggerOfflineOcrExtraction(
   if (state.isRunningOcr) return
   state.isRunningOcr = true
   scope.launch {
-    val res = NoteImageHelper.extractTextFromImage(context, imgPath)
+    val res = ImageOcrHelper.extractTextFromFile(imgPath)
     state.isRunningOcr = false
     res.onSuccess { extracted ->
       if (extracted.isNotBlank()) {
+        NoteImageHelper.copyTextToClipboard(context, "Extracted Text", extracted)
         state.extractedOcrText = extracted
+        snackbarHostState.showSnackbar("Text copied")
       } else {
         snackbarHostState.showSnackbar("No readable text found in image.")
       }
@@ -50,10 +70,20 @@ fun NoteEditorDialogsHandler(
   viewModel: VeilViewModel,
   allLabels: List<String>,
   enableSharing: Boolean,
+  ocrEnabled: Boolean = true,
+  imageCardShareEnabled: Boolean = true,
+  qrScannerEnabled: Boolean = true,
+  appDownloadUrl: String = "",
+  surfaceBgColor: Color = VeilThemeTokens.colors.surface,
+  sheetBgColor: Color = VeilThemeTokens.colors.surface,
+  contentInkColor: Color = VeilThemeTokens.colors.text,
   context: Context,
   scope: CoroutineScope,
   snackbarHostState: SnackbarHostState
 ) {
+  val colors = VeilThemeTokens.colors
+  var isInsertingPreviewImages by remember { mutableStateOf(false) }
+
   NoteEditorDialogsHandler(
     showReminderDialog = state.showReminderDialog,
     currentReminderTime = state.reminderTime,
@@ -83,9 +113,15 @@ fun NoteEditorDialogsHandler(
     onDismissVersionHistory = { state.showVersionHistoryDialog = false },
     viewingImageIndex = state.viewingImageIndex,
     imagePaths = state.imagePaths,
-    enableSharing = enableSharing,
+    enableSharing = enableSharing && !state.isViewOnce,
+    ocrEnabled = ocrEnabled && !state.isViewOnce,
+    autoStartOcr = state.viewingImageAutoOcr,
+    allowDelete = !state.isViewOnce,
     isRunningOcr = state.isRunningOcr,
-    onDismissImageViewer = { state.viewingImageIndex = null },
+    onDismissImageViewer = {
+      state.viewingImageIndex = null
+      state.viewingImageAutoOcr = false
+    },
     onCopyOcrText = { text ->
       NoteImageHelper.copyTextToClipboard(context, "Extracted Text", text)
       scope.launch { snackbarHostState.showSnackbar("Extracted text copied.") }
@@ -95,6 +131,7 @@ fun NoteEditorDialogsHandler(
       state.appendTextToActiveBlock(text, doubleNewline = true)
       state.textRedoStack = emptyList()
       state.viewingImageIndex = null
+      state.viewingImageAutoOcr = false
       scope.launch { snackbarHostState.showSnackbar("Inserted into note.") }
     },
     onCopyImage = { imgPath ->
@@ -107,14 +144,366 @@ fun NoteEditorDialogsHandler(
       state.deleteImageByPath(imgPath)
       NoteImageHelper.deleteImageFile(imgPath)
       state.viewingImageIndex = if (state.imagePaths.isEmpty()) null else currentIdx.coerceAtMost(state.imagePaths.lastIndex)
+      state.viewingImageAutoOcr = false
       scope.launch { snackbarHostState.showSnackbar("Image deleted.") }
-    }
+    },
+    sheetBgColor = sheetBgColor,
+    tonalBgColor = surfaceBgColor,
+    contentInkColor = contentInkColor
   )
+
+  // WhatsApp-style pre-insert HD preview dialog
+  if (state.pendingPreviewImageUris.isNotEmpty()) {
+    val pendingUris = state.pendingPreviewImageUris
+    ImageHdPreviewDialog(
+      uris = pendingUris,
+      initialHd = viewModel.hdImageEnabled.value,
+      isInserting = isInsertingPreviewImages,
+      onConfirmInsert = { isHd ->
+        if (isInsertingPreviewImages) return@ImageHdPreviewDialog
+        isInsertingPreviewImages = true
+        viewModel.setHdImageEnabled(isHd)
+        scope.launch {
+          val copied = withContext(Dispatchers.IO) {
+            pendingUris.mapNotNull { uri ->
+              NoteImageHelper.copyUriToInternalStorage(context, uri, isHd = isHd)
+            }
+          }
+          isInsertingPreviewImages = false
+          state.pendingPreviewImageUris = emptyList()
+          if (copied.isNotEmpty()) {
+            state.insertImagesAtCursor(copied)
+          } else {
+            snackbarHostState.showSnackbar("Could not import image.")
+          }
+        }
+      },
+      onDismiss = {
+        if (!isInsertingPreviewImages) {
+          state.pendingPreviewImageUris = emptyList()
+        }
+      }
+    )
+  }
+
+  // Clean Image '⋮' Menu Sheet
+  val menuImgPath = state.menuImagePath
+  if (menuImgPath != null && !state.isViewOnce) {
+    val imgIndex = state.imagePaths.indexOf(menuImgPath).coerceAtLeast(0)
+    val imageMenuItems = buildList {
+      add(
+        MediaMenuActionItem(
+          label = "Full Screen",
+          testTag = "image_menu_fullscreen",
+          icon = { tint -> VeilIcons.ImageOutline(tint = tint, size = 19.dp) },
+          onClick = {
+            state.selectedImagePath = null
+            state.isCropPanActive = false
+            state.viewingImageAutoOcr = false
+            state.viewingImageIndex = imgIndex
+          }
+        )
+      )
+      if (ocrEnabled) {
+        add(
+          MediaMenuActionItem(
+            label = "Copy Text",
+            testTag = "image_menu_copy_text",
+            icon = { tint -> VeilIcons.TextScanOutline(tint = tint, size = 19.dp) },
+            onClick = {
+              state.selectedImagePath = null
+              state.isCropPanActive = false
+              triggerOfflineOcrExtraction(
+                state = state,
+                context = context,
+                scope = scope,
+                snackbarHostState = snackbarHostState,
+                imgPath = menuImgPath
+              )
+            }
+          )
+        )
+      }
+      add(
+        MediaMenuActionItem(
+          label = "Crop",
+          testTag = "image_menu_crop",
+          icon = { tint -> VeilIcons.GridOutline(tint = tint, size = 19.dp) },
+          onClick = {
+            state.selectedImagePath = menuImgPath
+            state.isCropPanActive = true
+          }
+        )
+      )
+      if (enableSharing) {
+        add(
+          MediaMenuActionItem(
+            label = "Share",
+            testTag = "image_menu_share",
+            icon = { tint -> VeilIcons.ShareOutline(tint = tint, size = 19.dp) },
+            onClick = { NoteImageHelper.shareImage(context, menuImgPath) }
+          )
+        )
+      }
+      add(
+        MediaMenuActionItem(
+          label = "Delete",
+          isDestructive = true,
+          testTag = "image_menu_delete",
+          icon = { tint -> VeilIcons.Trash(tint = tint, size = 19.dp) },
+          onClick = {
+            state.deleteImageByPath(menuImgPath)
+            NoteImageHelper.deleteImageFile(menuImgPath)
+            scope.launch { snackbarHostState.showSnackbar("Image deleted.") }
+          }
+        )
+      )
+    }
+    NoteMediaMenuSheet(
+      title = "Photo",
+      actions = imageMenuItems,
+      containerColor = sheetBgColor,
+      contentColor = contentInkColor,
+      itemBgColor = surfaceBgColor,
+      onDismiss = { state.menuImagePath = null }
+    )
+  }
+
+  // Clean Draw Box '⋮' Menu Sheet
+  val menuDrawId = state.menuDrawBlockId
+  if (menuDrawId != null && !state.isViewOnce) {
+    val drawBlock = state.bodyBlocks.filterIsInstance<NoteBodyBlock.DrawBlock>().firstOrNull { it.id == menuDrawId }
+    if (drawBlock == null) {
+      state.menuDrawBlockId = null
+    } else {
+      val drawAspect = if (drawBlock.aspectRatio > 0.1f) {
+        drawBlock.aspectRatio
+      } else {
+        (340f / drawBlock.heightDp.coerceIn(120f, 520f)).coerceIn(0.45f, 2.5f)
+      }
+      val runDirectDrawOcr: () -> Unit = {
+        if (!state.isRunningOcr) {
+          state.isRunningOcr = true
+          scope.launch {
+            val res = NoteImageHelper.extractTextFromDrawingStrokes(
+              context = context,
+              strokes = drawBlock.strokes,
+              aspectRatio = drawAspect
+            )
+            state.isRunningOcr = false
+            res.onSuccess { ocr ->
+              if (ocr.fullText.isNotBlank()) {
+                state.extractedOcrText = ocr.fullText
+              } else {
+                Toast.makeText(context, "No handwriting detected", Toast.LENGTH_SHORT).show()
+              }
+            }.onFailure {
+              Toast.makeText(context, "No handwriting detected", Toast.LENGTH_SHORT).show()
+            }
+          }
+        }
+      }
+      val drawMenuItems = buildList {
+        add(
+          MediaMenuActionItem(
+            label = "Full Screen",
+            testTag = "draw_menu_fullscreen",
+            icon = { tint -> VeilIcons.ImageOutline(tint = tint, size = 19.dp) },
+            onClick = {
+              state.selectedDrawBlockId = null
+              state.viewingFullScreenDrawBlockId = drawBlock.id
+            }
+          )
+        )
+        if (ocrEnabled) {
+          add(
+            MediaMenuActionItem(
+              label = "Copy Text",
+              testTag = "draw_menu_copy_text",
+              icon = { tint -> VeilIcons.TextScanOutline(tint = tint, size = 19.dp) },
+              onClick = { runDirectDrawOcr() }
+            )
+          )
+        }
+        add(
+          MediaMenuActionItem(
+            label = if (drawBlock.isFrameless) "Framed" else "Frameless",
+            testTag = "draw_menu_frameless",
+            icon = { tint -> VeilIcons.GridOutline(tint = tint, size = 19.dp) },
+            onClick = {
+              state.toggleDrawBlockFrameless(menuDrawId)
+            }
+          )
+        )
+        add(
+          MediaMenuActionItem(
+            label = "Edit",
+            testTag = "draw_menu_edit",
+            icon = { tint -> VeilIcons.FountainPen(tint = tint, size = 19.dp) },
+            onClick = {
+              state.selectedImagePath = null
+              state.selectedDrawBlockId = null
+              state.isCropPanActive = false
+              state.activePanel = ActiveEditorPanel.NONE
+              state.showFormatBar = false
+              state.isAnnotatingOverNote = false
+              state.isResizeMode = false
+              state.activeResizeDrawBlockId = null
+              state.activeDrawBlockId = menuDrawId
+              state.isInlineDrawActive = true
+              state.showInlineBrushPopover = false
+              state.showInlineStampPicker = false
+            }
+          )
+        )
+        add(
+          MediaMenuActionItem(
+            label = "Delete",
+            isDestructive = true,
+            testTag = "draw_menu_delete",
+            icon = { tint -> VeilIcons.Trash(tint = tint, size = 19.dp) },
+            onClick = {
+              state.deleteDrawBlock(menuDrawId)
+              scope.launch { snackbarHostState.showSnackbar("Drawing deleted.") }
+            }
+          )
+        )
+      }
+      NoteMediaMenuSheet(
+        title = "Drawing",
+        actions = drawMenuItems,
+        containerColor = sheetBgColor,
+        contentColor = contentInkColor,
+        itemBgColor = surfaceBgColor,
+        onDismiss = { state.menuDrawBlockId = null }
+      )
+    }
+  }
+
+  // Crisp vector Full-Screen Drawing Viewer (Pinch-to-Zoom, Pan, Copy Text & Edit)
+  val fullScreenDrawId = state.viewingFullScreenDrawBlockId
+  if (fullScreenDrawId != null) {
+    val viewingBlock = state.bodyBlocks
+      .filterIsInstance<NoteBodyBlock.DrawBlock>()
+      .firstOrNull { it.id == fullScreenDrawId }
+    if (viewingBlock == null) {
+      state.viewingFullScreenDrawBlockId = null
+    } else {
+      val drawAspect = if (viewingBlock.aspectRatio > 0.1f) {
+        viewingBlock.aspectRatio
+      } else {
+        (340f / viewingBlock.heightDp.coerceIn(120f, 520f)).coerceIn(0.45f, 2.5f)
+      }
+      FullScreenDrawingViewer(
+        strokes = viewingBlock.strokes,
+        sourceAspectRatio = drawAspect,
+        canvasBgColor = surfaceBgColor,
+        ocrEnabled = ocrEnabled && !state.isViewOnce,
+        isRunningOcr = state.isRunningOcr,
+        onCopyText = {
+          if (state.isViewOnce) return@FullScreenDrawingViewer
+          if (!state.isRunningOcr) {
+            state.isRunningOcr = true
+            scope.launch {
+              val res = NoteImageHelper.extractTextFromDrawingStrokes(
+                context = context,
+                strokes = viewingBlock.strokes,
+                aspectRatio = drawAspect
+              )
+              state.isRunningOcr = false
+              res.onSuccess { ocr ->
+                if (ocr.fullText.isNotBlank()) {
+                  state.extractedOcrText = ocr.fullText
+                } else {
+                  Toast.makeText(context, "No handwriting detected", Toast.LENGTH_SHORT).show()
+                }
+              }.onFailure {
+                Toast.makeText(context, "No handwriting detected", Toast.LENGTH_SHORT).show()
+              }
+            }
+          }
+        },
+        onEdit = {
+          if (state.isViewOnce) {
+            state.viewingFullScreenDrawBlockId = null
+            return@FullScreenDrawingViewer
+          }
+          state.viewingFullScreenDrawBlockId = null
+          state.selectedImagePath = null
+          state.selectedDrawBlockId = null
+          state.isCropPanActive = false
+          state.activePanel = ActiveEditorPanel.NONE
+          state.showFormatBar = false
+          state.isAnnotatingOverNote = false
+          state.isResizeMode = false
+          state.activeResizeDrawBlockId = null
+          state.activeDrawBlockId = viewingBlock.id
+          state.isInlineDrawActive = true
+          state.showInlineBrushPopover = false
+          state.showInlineStampPicker = false
+        },
+        onDismiss = { state.viewingFullScreenDrawBlockId = null }
+      )
+    }
+  }
+
+  // Full-screen viewer for rendered drawing previews (supports Full Screen + High-Contrast Draw OCR)
+  val tempDrawPath = state.viewingTempDrawImagePath
+  if (tempDrawPath != null) {
+    val viewingDrawBlock = state.viewingTempDrawBlockId?.let { id ->
+      state.bodyBlocks.filterIsInstance<NoteBodyBlock.DrawBlock>().firstOrNull { it.id == id }
+    }
+    FullScreenImageViewer(
+      imagePaths = listOf(tempDrawPath),
+      initialIndex = 0,
+      enableSharing = enableSharing,
+      ocrEnabled = ocrEnabled,
+      autoStartOcr = state.viewingImageAutoOcr,
+      allowDelete = false,
+      isRunningOcr = state.isRunningOcr,
+      customOcrExtractor = viewingDrawBlock?.let { db ->
+        {
+          val ar = if (db.aspectRatio > 0.1f) db.aspectRatio else (340f / db.heightDp.coerceIn(120f, 520f))
+          NoteImageHelper.extractTextFromDrawingStrokes(context, db.strokes, ar)
+        }
+      },
+      emptyOcrMessage = "No handwriting detected",
+      onDismiss = {
+        state.viewingTempDrawImagePath = null
+        state.viewingTempDrawBlockId = null
+        state.viewingImageAutoOcr = false
+        runCatching { File(tempDrawPath).delete() }
+      },
+      onCopyOcrText = { text ->
+        NoteImageHelper.copyTextToClipboard(context, "Extracted Text", text)
+        scope.launch { snackbarHostState.showSnackbar("Extracted text copied.") }
+      },
+      onInsertOcrText = { text ->
+        formatting.pushTextUndoSnapshot(force = true)
+        state.appendTextToActiveBlock(text, doubleNewline = true)
+        state.textRedoStack = emptyList()
+        state.viewingTempDrawImagePath = null
+        state.viewingTempDrawBlockId = null
+        state.viewingImageAutoOcr = false
+        runCatching { File(tempDrawPath).delete() }
+        scope.launch { snackbarHostState.showSnackbar("Inserted into note.") }
+      },
+      onCopyImage = { imgPath ->
+        val ok = NoteImageHelper.copyImageToClipboard(context, imgPath)
+        scope.launch { snackbarHostState.showSnackbar(if (ok) "Drawing copied." else "Could not copy drawing.") }
+      },
+      onShareImage = { imgPath -> NoteImageHelper.shareImage(context, imgPath) },
+      onDeleteImage = {}
+    )
+  }
 
   val ocrText = state.extractedOcrText
   if (ocrText != null) {
-    OcrResultDialog(
+    OcrTextViewSheet(
       initialText = ocrText,
+      containerColor = sheetBgColor,
+      contentColor = contentInkColor,
+      fieldBgColor = surfaceBgColor,
       onCopy = { text ->
         NoteImageHelper.copyTextToClipboard(context, "Extracted Text", text)
         state.extractedOcrText = null
@@ -126,14 +515,15 @@ fun NoteEditorDialogsHandler(
         state.textRedoStack = emptyList()
         state.extractedOcrText = null
         state.viewingImageIndex = null
+        state.viewingImageAutoOcr = false
         scope.launch { snackbarHostState.showSnackbar("Inserted into note.") }
       },
       onDismiss = { state.extractedOcrText = null }
     )
   }
 
-  if (state.showShareSheet) {
-    val snapshotNote = NoteEntity(
+  val snapshotForShare = if (state.showShareSheet || state.showShareCardScreen) {
+    NoteEntity(
       id = state.effectiveNoteId,
       title = state.title,
       content = state.combinedBodyText(),
@@ -149,10 +539,102 @@ fun NoteEditorDialogsHandler(
       intentTag = state.savedLink?.intentTag ?: state.note?.intentTag.orEmpty(),
       reasonNote = state.savedLink?.reason ?: state.note?.reasonNote.orEmpty()
     )
+  } else null
+
+  if (state.showShareSheet && snapshotForShare != null) {
     NoteShareSheet(
-      note = snapshotNote,
+      note = snapshotForShare,
+      appDownloadUrl = appDownloadUrl,
+      imageCardShareEnabled = imageCardShareEnabled,
+      qrScannerEnabled = qrScannerEnabled,
+      onOpenShareCard = {
+        state.shareCardSelectedText = null
+        state.showShareCardScreen = true
+      },
       onDismiss = { state.showShareSheet = false },
       onMessage = { msg -> scope.launch { snackbarHostState.showSnackbar(msg) } }
+    )
+  }
+
+  if (state.showShareCardScreen && snapshotForShare != null) {
+    val savedIgHandle by viewModel.shareCardIgHandle.collectAsState()
+    val remoteCfg by viewModel.remoteConfig.collectAsState()
+    ShareCardScreen(
+      note = snapshotForShare,
+      selectedPassage = state.shareCardSelectedText,
+      savedIgHandle = savedIgHandle,
+      remoteInstagramUrl = remoteCfg.socialLinks.instagram,
+      onSaveIgHandle = { handle -> viewModel.setShareCardIgHandle(handle) },
+      onDismiss = {
+        state.showShareCardScreen = false
+        state.shareCardSelectedText = null
+      },
+      onMessage = { msg -> scope.launch { snackbarHostState.showSnackbar(msg) } }
+    )
+  }
+
+  if (state.showAmbientMusicSheet) {
+    com.example.ui.components.NoteMusicSheet(
+      onDismiss = { state.showAmbientMusicSheet = false },
+      onMessage = { msg -> scope.launch { snackbarHostState.showSnackbar(msg) } }
+    )
+  }
+
+  if (state.showVoiceRecorderSheet) {
+    com.example.ui.components.VoiceRecorderSheet(
+      onSaved = { voiceNote ->
+        state.voiceNotes = state.voiceNotes + voiceNote
+        state.persistNote()
+        scope.launch { snackbarHostState.showSnackbar("Voice note saved.") }
+      },
+      onDismiss = { state.showVoiceRecorderSheet = false },
+      onError = { err -> scope.launch { snackbarHostState.showSnackbar(err) } }
+    )
+  }
+
+  state.pendingProEnableFeature?.let { featureKey ->
+    val isMusic = featureKey == "music"
+    androidx.compose.material3.AlertDialog(
+      onDismissRequest = { state.pendingProEnableFeature = null },
+      containerColor = com.example.ui.theme.VeilThemeTokens.colors.surface,
+      titleContentColor = com.example.ui.theme.VeilThemeTokens.colors.text,
+      textContentColor = com.example.ui.theme.VeilThemeTokens.colors.muted,
+      title = {
+        androidx.compose.material3.Text(
+          text = if (isMusic) "Enable Music?" else "Enable Code Blocks?"
+        )
+      },
+      text = {
+        androidx.compose.material3.Text(
+          text = if (isMusic) {
+            "Turn on Music in Pro Features to play Calm Sounds or your own song while writing."
+          } else {
+            "Turn on Code Blocks in Pro Features to insert copyable raw snippet cards."
+          }
+        )
+      },
+      confirmButton = {
+        androidx.compose.material3.TextButton(
+          onClick = {
+            state.pendingProEnableFeature = null
+            if (isMusic) {
+              viewModel.setProBackgroundMusic(true)
+              state.showAmbientMusicSheet = true
+            } else {
+              viewModel.setProCodeBlocks(true)
+              val nextId = (state.codeBlocks.maxOfOrNull { it.id } ?: 0L) + 1L
+              state.codeBlocks = state.codeBlocks + com.example.data.CodeBlockData(nextId, "")
+            }
+          }
+        ) {
+          androidx.compose.material3.Text("Enable")
+        }
+      },
+      dismissButton = {
+        androidx.compose.material3.TextButton(onClick = { state.pendingProEnableFeature = null }) {
+          androidx.compose.material3.Text("Cancel")
+        }
+      }
     )
   }
 }
@@ -179,17 +661,26 @@ fun NoteEditorDialogsHandler(
   viewingImageIndex: Int?,
   imagePaths: List<String>,
   enableSharing: Boolean,
+  ocrEnabled: Boolean = true,
+  autoStartOcr: Boolean = false,
+  allowDelete: Boolean = true,
   isRunningOcr: Boolean,
   onDismissImageViewer: () -> Unit,
   onCopyOcrText: (String) -> Unit,
   onInsertOcrText: (String) -> Unit,
   onCopyImage: (String) -> Unit,
   onShareImage: (String) -> Unit,
-  onDeleteImage: (String) -> Unit
+  onDeleteImage: (String) -> Unit,
+  sheetBgColor: Color = VeilThemeTokens.colors.surface,
+  tonalBgColor: Color = VeilThemeTokens.colors.bg,
+  contentInkColor: Color = VeilThemeTokens.colors.text
 ) {
   if (showReminderDialog) {
     ReminderPickerDialog(
       currentReminderTime = currentReminderTime,
+      containerColor = sheetBgColor,
+      contentColor = contentInkColor,
+      tonalColor = tonalBgColor,
       onDismiss = onDismissReminder,
       onSetReminder = onSetReminder,
       onClearReminder = onClearReminder
@@ -200,6 +691,9 @@ fun NoteEditorDialogsHandler(
     LabelManagerDialog(
       allLabels = allLabels,
       assignedLabels = assignedLabels,
+      containerColor = sheetBgColor,
+      contentColor = contentInkColor,
+      tonalColor = tonalBgColor,
       onToggleLabel = onToggleLabel,
       onCreateAndAssignLabel = onCreateLabel,
       onDismiss = onDismissLabel
@@ -221,6 +715,9 @@ fun NoteEditorDialogsHandler(
       imagePaths = imagePaths,
       initialIndex = idx,
       enableSharing = enableSharing,
+      ocrEnabled = ocrEnabled,
+      autoStartOcr = autoStartOcr,
+      allowDelete = allowDelete,
       isRunningOcr = isRunningOcr,
       onDismiss = onDismissImageViewer,
       onCopyOcrText = onCopyOcrText,

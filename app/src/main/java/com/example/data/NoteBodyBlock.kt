@@ -16,14 +16,17 @@ sealed class NoteBodyBlock {
 
   data class ImageBlock(
     override val id: Long,
-    val imagePath: String
+    val imagePath: String,
+    val heightDp: Float = 190f
   ) : NoteBodyBlock()
 
   data class DrawBlock(
     override val id: Long,
     val strokes: List<DoodleStrokeData> = emptyList(),
     val heightDp: Float = 180f,
-    val widthFraction: Float = 1f
+    val widthFraction: Float = 1f,
+    val aspectRatio: Float = 0f,
+    val isFrameless: Boolean = false
   ) : NoteBodyBlock()
 }
 

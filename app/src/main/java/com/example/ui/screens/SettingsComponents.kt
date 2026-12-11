@@ -19,6 +19,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.ui.components.tactilePress
+import com.example.ui.theme.LocalVeilFontFamily
 import com.example.ui.theme.VeilThemeTokens
 
 @Composable
@@ -157,11 +158,13 @@ fun SegmentedOptionPill(
       .testTag(tag),
     contentAlignment = Alignment.Center
   ) {
+    val resolvedFont = fontFamily ?: LocalVeilFontFamily.current
     Text(
       text = label,
+      fontFamily = resolvedFont,
       style = VeilThemeTokens.cardBodyStyle.copy(
         fontSize = 12.5.sp,
-        fontFamily = fontFamily ?: VeilThemeTokens.typographyPrefs.family,
+        fontFamily = resolvedFont,
         fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium
       ),
       color = if (active) colors.onAccentContainer else colors.text,

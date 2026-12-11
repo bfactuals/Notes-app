@@ -18,7 +18,9 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
@@ -29,15 +31,16 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
-import com.example.ui.theme.NoteColorOrder
 import com.example.ui.theme.NotePatternOrder
 import com.example.ui.theme.VeilTextStyles
 import com.example.ui.theme.VeilThemeTokens
+import com.example.ui.theme.parseCustomNoteHex
 import kotlin.math.PI
 import kotlin.math.sin
 
@@ -83,7 +86,8 @@ fun Modifier.tactilePress(
 }
 
 /**
- * Subtle aesthetic note background patterns drawn crisply via Canvas with zero image overhead.
+ * Subtle aesthetic Keep-style vector note backgrounds drawn crisply via Modifier.drawWithCache
+ * with zero drawable bloat and zero typing lag.
  */
 @Composable
 fun NoteBackgroundPatternOverlay(
@@ -93,193 +97,89 @@ fun NoteBackgroundPatternOverlay(
   alphaScale: Float = 1f
 ) {
   if (pattern.isBlank() || pattern == "none") return
-
-  Canvas(modifier = modifier) {
-    val w = size.width
-    val h = size.height
-    if (w <= 0f || h <= 0f) return@Canvas
-
-    val baseAlpha = (0.11f * alphaScale).coerceIn(0.03f, 0.25f)
-    val lineColor = tint.copy(alpha = baseAlpha)
-
-    when (pattern.lowercase()) {
-      "dots" -> {
-        val spacing = 20.dp.toPx()
-        val r = 1.25.dp.toPx()
-        var y = spacing * 0.6f
-        while (y < h) {
-          var x = spacing * 0.6f
-          while (x < w) {
-            drawCircle(color = lineColor, radius = r, center = Offset(x, y))
-            x += spacing
-          }
-          y += spacing
-        }
-      }
-
-      "grid" -> {
-        val spacing = 22.dp.toPx()
-        val strokeW = 0.85.dp.toPx()
-        var x = spacing
-        while (x < w) {
-          drawLine(lineColor, Offset(x, 0f), Offset(x, h), strokeWidth = strokeW)
-          x += spacing
-        }
-        var y = spacing
-        while (y < h) {
-          drawLine(lineColor, Offset(0f, y), Offset(w, y), strokeWidth = strokeW)
-          y += spacing
-        }
-      }
-
-      "lines" -> {
-        val spacing = 26.dp.toPx()
-        val strokeW = 0.9.dp.toPx()
-        var y = spacing
-        while (y < h) {
-          drawLine(lineColor, Offset(0f, y), Offset(w, y), strokeWidth = strokeW)
-          y += spacing
-        }
-      }
-
-      "waves" -> {
-        val waveSpacing = 34.dp.toPx()
-        val amplitude = 6.dp.toPx()
-        val stroke = Stroke(width = 1.1.dp.toPx(), cap = StrokeCap.Round)
-        var baseY = waveSpacing * 0.8f
-        while (baseY < h + waveSpacing) {
-          val path = Path()
-          var x = 0f
-          val step = 12.dp.toPx()
-          while (x <= w + step) {
-            val y = baseY + (sin((x / 90f) * PI).toFloat() * amplitude)
-            if (x == 0f) path.moveTo(x, y) else path.lineTo(x, y)
-            x += step
-          }
-          drawPath(path, lineColor, style = stroke)
-          baseY += waveSpacing
-        }
-      }
-
-      "stars" -> {
-        val cell = 44.dp.toPx()
-        val strokeW = 1.dp.toPx()
-        var row = 0
-        var y = cell * 0.55f
-        while (y < h) {
-          var col = 0
-          var x = if (row % 2 == 0) cell * 0.45f else cell * 0.95f
-          while (x < w) {
-            val arm = if ((row + col) % 3 == 0) 4.5.dp.toPx() else 2.5.dp.toPx()
-            drawLine(lineColor, Offset(x - arm, y), Offset(x + arm, y), strokeWidth = strokeW, cap = StrokeCap.Round)
-            drawLine(lineColor, Offset(x, y - arm), Offset(x, y + arm), strokeWidth = strokeW, cap = StrokeCap.Round)
-            x += cell
-            col++
-          }
-          y += cell
-          row++
-        }
-      }
-
-      "botanical" -> {
-        val cell = 54.dp.toPx()
-        val stroke = Stroke(width = 1.05.dp.toPx(), cap = StrokeCap.Round)
-        var row = 0
-        var y = cell * 0.6f
-        while (y < h + cell) {
-          var x = if (row % 2 == 0) cell * 0.5f else cell
-          while (x < w + cell) {
-            val leaf = Path().apply {
-              moveTo(x - 10.dp.toPx(), y + 8.dp.toPx())
-              quadraticTo(x - 12.dp.toPx(), y - 8.dp.toPx(), x + 10.dp.toPx(), y - 10.dp.toPx())
-              quadraticTo(x + 12.dp.toPx(), y + 8.dp.toPx(), x - 10.dp.toPx(), y + 8.dp.toPx())
-            }
-            drawPath(leaf, lineColor, style = stroke)
-            drawLine(
-              lineColor,
-              Offset(x - 10.dp.toPx(), y + 8.dp.toPx()),
-              Offset(x + 6.dp.toPx(), y - 6.dp.toPx()),
-              strokeWidth = 0.85.dp.toPx(),
-              cap = StrokeCap.Round
-            )
-            x += cell
-          }
-          y += cell
-          row++
-        }
-      }
-    }
-  }
+  Spacer(
+    modifier = modifier.noteVectorBackground(
+      pattern = pattern,
+      tint = tint,
+      alphaScale = alphaScale
+    )
+  )
 }
 
 fun patternDisplayName(key: String): String = when (key.lowercase()) {
+  "curled_cat" -> "Curled Cat"
   "dots" -> "Dots"
   "grid" -> "Grid"
   "lines" -> "Ruled"
-  "waves" -> "Waves"
+  "waves" -> "Ocean Waves"
   "stars" -> "Cosmos"
+  "iso_dots" -> "Iso Dots"
+  "cornell" -> "Cornell"
+  "honeycomb" -> "Honeycomb"
+  "lotus" -> "Lotus"
+  "rose" -> "Blooming Rose"
+  "tulip" -> "Tulip Bouquet"
+  "cherry_blossom" -> "Cherry Blossom"
+  "sunflower" -> "Sunflower"
+  "lavender" -> "Lavender"
+  "monstera" -> "Monstera"
+  "fern" -> "Fern Leaf"
   "botanical" -> "Botanical"
+  "hearts" -> "Hearts"
+  "butterflies" -> "Butterflies"
+  "feathers" -> "Feathers"
+  "sparkles" -> "Sparkles"
+  "moon_stars" -> "Starry Moon"
+  "mountains" -> "Mountains"
+  "cloudscape" -> "Cloudscape"
+  "raindrops" -> "Raindrops"
+  "origami" -> "Origami"
+  "fireworks" -> "Fireworks"
+  "confetti" -> "Confetti"
   else -> "Plain"
 }
 
 /**
- * Compact two-row Color & Background Pattern Picker shared by Note Editor and Home Selection Bar.
+ * Clean Tinted Color & Background Pattern Picker shared by Note Editor and Home Selection Bar.
  */
 @Composable
 fun NoteColorAndPatternPickerContent(
   selectedColor: String,
   selectedPattern: String,
+  recentNoteTintColors: List<Int> = emptyList(),
+  onRecordRecentNoteTintColor: (Int) -> Unit = {},
   onSelectColor: (String) -> Unit,
   onSelectPattern: (String) -> Unit
 ) {
   val colors = VeilThemeTokens.colors
+  val pickerInk = colors.noteOnSurfaceColor(selectedColor)
+  val pickerMuted = colors.noteMutedOnSurfaceColor(selectedColor)
+  var showTintColorWheel by remember { mutableStateOf(false) }
+
   Column(
     modifier = Modifier
       .fillMaxWidth()
-      .padding(vertical = 12.dp),
-    verticalArrangement = Arrangement.spacedBy(14.dp)
+      .padding(vertical = 10.dp),
+    verticalArrangement = Arrangement.spacedBy(10.dp)
   ) {
     Text(
-      text = "COLOR",
+      text = "Tinted",
       style = VeilTextStyles.sectionLabel,
-      color = colors.muted,
+      color = pickerMuted,
       modifier = Modifier.padding(horizontal = 20.dp)
     )
-    LazyRow(
-      contentPadding = PaddingValues(horizontal = 20.dp),
-      horizontalArrangement = Arrangement.spacedBy(12.dp),
-      verticalAlignment = Alignment.CenterVertically
-    ) {
-      items(NoteColorOrder, key = { it }) { colKey ->
-        val swatch = colors.noteCardColor(colKey)
-        val isSelected = selectedColor == colKey || (colKey == "plain" && selectedColor == "white")
-        Box(
-          modifier = Modifier
-            .size(38.dp)
-            .clip(CircleShape)
-            .background(swatch)
-            .border(
-              width = if (isSelected) 2.5.dp else 1.dp,
-              color = if (isSelected) colors.accent else colors.hiddenBorder,
-              shape = CircleShape
-            )
-            .tactilePress(scaleDown = 0.88f, hapticOnClick = true) {
-              onSelectColor(colKey)
-            }
-            .testTag("color_swatch_$colKey"),
-          contentAlignment = Alignment.Center
-        ) {
-          if (isSelected) {
-            VeilIcons.CheckOutline(tint = colors.accent, size = 16.dp)
-          }
-        }
-      }
-    }
+    NoteTintColorPaletteRow(
+      selectedColor = selectedColor,
+      recentNoteTintColors = recentNoteTintColors,
+      pickerInk = pickerInk,
+      onSelectColor = onSelectColor,
+      onOpenColorWheel = { showTintColorWheel = true }
+    )
 
     Text(
-      text = "BACKGROUND",
+      text = "Background",
       style = VeilTextStyles.sectionLabel,
-      color = colors.muted,
+      color = pickerMuted,
       modifier = Modifier.padding(horizontal = 20.dp)
     )
     LazyRow(
@@ -290,18 +190,19 @@ fun NoteColorAndPatternPickerContent(
       items(NotePatternOrder, key = { it }) { patKey ->
         val isSelected = selectedPattern == patKey
         val previewBg = colors.noteCardColor(selectedColor)
+        val previewInk = colors.noteOnSurfaceColor(selectedColor)
         Column(
           horizontalAlignment = Alignment.CenterHorizontally,
           verticalArrangement = Arrangement.spacedBy(4.dp)
         ) {
           Box(
             modifier = Modifier
-              .size(width = 56.dp, height = 46.dp)
+              .size(width = 60.dp, height = 46.dp)
               .clip(RoundedCornerShape(14.dp))
               .background(previewBg)
               .border(
                 width = if (isSelected) 2.dp else 1.dp,
-                color = if (isSelected) colors.accent else colors.hiddenBorder,
+                color = if (isSelected) previewInk else pickerInk.copy(alpha = 0.22f),
                 shape = RoundedCornerShape(14.dp)
               )
               .tactilePress(scaleDown = 0.92f, hapticOnClick = true) {
@@ -312,21 +213,51 @@ fun NoteColorAndPatternPickerContent(
           ) {
             NoteBackgroundPatternOverlay(
               pattern = patKey,
-              tint = colors.text,
-              alphaScale = 1.9f,
+              tint = previewInk,
+              alphaScale = 1.6f,
               modifier = Modifier.fillMaxSize()
             )
             if (isSelected) {
-              VeilIcons.CheckOutline(tint = colors.accent, size = 16.dp)
+              VeilIcons.CheckOutline(tint = previewInk, size = 16.dp)
             }
           }
           Text(
             text = patternDisplayName(patKey),
             style = VeilTextStyles.labelChip,
-            color = if (isSelected) colors.accent else colors.muted
+            color = if (isSelected) pickerInk else pickerMuted
           )
         }
       }
     }
+  }
+
+  if (showTintColorWheel) {
+    val beforeWheelColor = remember(showTintColorWheel) { selectedColor }
+    val existingHex = if (beforeWheelColor.startsWith("tint:", ignoreCase = true)) {
+      parseCustomNoteHex(beforeWheelColor.substringAfter(":"))
+    } else null
+    RainbowColorWheelDialog(
+      title = "Tinted Color",
+      initialColor = existingHex ?: colors.accent,
+      showAlpha = false,
+      containerColor = colors.noteSheetColor(selectedColor),
+      contentColor = pickerInk,
+      onLiveColorChange = { live ->
+        val rgb = live.toArgb() and 0x00FFFFFF
+        onSelectColor(String.format("tint:#%06X", rgb))
+      },
+      onSelectColor = { chosen ->
+        val argb = chosen.toArgb()
+        val rgb = argb and 0x00FFFFFF
+        val hex = String.format("#%06X", rgb)
+        onRecordRecentNoteTintColor(argb)
+        onSelectColor("tint:$hex")
+        showTintColorWheel = false
+      },
+      onDismiss = {
+        onSelectColor(beforeWheelColor)
+        showTintColorWheel = false
+      }
+    )
   }
 }

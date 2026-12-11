@@ -46,8 +46,10 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.data.PinnedLinkConfig
 import com.example.data.PromoCardConfig
 import com.example.ui.components.DrawerPromoCard
+import com.example.ui.components.RemotePinnedLinkCard
 import com.example.ui.components.VeilIcons
 import com.example.ui.theme.VeilTextStyles
 import com.example.ui.theme.VeilThemeTokens
@@ -117,6 +119,8 @@ fun HomeDrawerContent(
   linksCount: Int = 0,
   isLinksSelected: Boolean = false,
   promoCard: PromoCardConfig = PromoCardConfig(),
+  drawerPinnedLinks: List<PinnedLinkConfig> = emptyList(),
+  pcWorkspaceEnabled: Boolean = true,
   onSelectNotes: () -> Unit,
   onSelectReminders: () -> Unit,
   onSelectLinks: () -> Unit = {},
@@ -126,11 +130,13 @@ fun HomeDrawerContent(
   onOpenSettings: () -> Unit,
   onOpenAboutSupport: () -> Unit,
   onOpenPromoUrl: (String) -> Unit = {},
+  onDismissPinnedLink: (String) -> Unit = {},
   isPcWorkspaceActive: Boolean = false,
   onOpenPcWorkspace: () -> Unit = {}
 ) {
   val colors = VeilThemeTokens.colors
   val showPinnedPromo = promoCard.isValidDisplayable && promoCard.showInDrawer
+  val hasBottomRemoteCards = showPinnedPromo || drawerPinnedLinks.isNotEmpty()
   var labelsExpanded by rememberSaveable { mutableStateOf(false) }
   val chevronRotation by animateFloatAsState(
     targetValue = if (labelsExpanded) 180f else 0f,
@@ -146,7 +152,7 @@ fun HomeDrawerContent(
       modifier = Modifier
         .weight(1f)
         .verticalScroll(rememberScrollState())
-        .padding(bottom = if (showPinnedPromo) 12.dp else 24.dp)
+        .padding(bottom = if (hasBottomRemoteCards) 12.dp else 24.dp)
     ) {
     Spacer(modifier = Modifier.windowInsetsTopHeight(WindowInsets.statusBars))
     Spacer(modifier = Modifier.height(24.dp))
@@ -191,24 +197,26 @@ fun HomeDrawerContent(
       onClick = onSelectLinks
     )
 
-    DrawerRowItem(
-      label = if (isPcWorkspaceActive) "PC Workspace  ·  ON" else "PC Workspace",
-      selected = isPcWorkspaceActive,
-      icon = { tint ->
-        Box(contentAlignment = Alignment.TopEnd) {
-          VeilIcons.LaptopOutline(tint = tint, size = 22.dp)
-          if (isPcWorkspaceActive) {
-            Box(
-              modifier = Modifier
-                .size(7.dp)
-                .clip(CircleShape)
-                .background(tint)
-            )
+    if (pcWorkspaceEnabled) {
+      DrawerRowItem(
+        label = if (isPcWorkspaceActive) "PC Workspace  ·  ON" else "PC Workspace",
+        selected = isPcWorkspaceActive,
+        icon = { tint ->
+          Box(contentAlignment = Alignment.TopEnd) {
+            VeilIcons.LaptopOutline(tint = tint, size = 22.dp)
+            if (isPcWorkspaceActive) {
+              Box(
+                modifier = Modifier
+                  .size(7.dp)
+                  .clip(CircleShape)
+                  .background(tint)
+              )
+            }
           }
-        }
-      },
-      onClick = onOpenPcWorkspace
-    )
+        },
+        onClick = onOpenPcWorkspace
+      )
+    }
 
     HorizontalDivider(
       modifier = Modifier.padding(vertical = 8.dp, horizontal = 16.dp),
@@ -318,7 +326,23 @@ fun HomeDrawerContent(
     )
     }
 
-    if (showPinnedPromo) {
+    if (drawerPinnedLinks.isNotEmpty()) {
+      HorizontalDivider(color = colors.accentSoft, thickness = 1.dp)
+      Column(
+        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+      ) {
+        drawerPinnedLinks.forEach { link ->
+          RemotePinnedLinkCard(
+            link = link,
+            onOpenUrl = onOpenPromoUrl,
+            onCardClick = { onOpenPromoUrl(it.url) },
+            onDismiss = if (link.allowDelete) onDismissPinnedLink else null,
+            compact = true
+          )
+        }
+      }
+    } else if (showPinnedPromo) {
       HorizontalDivider(color = colors.accentSoft, thickness = 1.dp)
       DrawerPromoCard(
         promoCard = promoCard,
@@ -337,6 +361,8 @@ fun HomeNavigationDrawer(
   linksCount: Int = 0,
   isLinksSelected: Boolean = false,
   promoCard: PromoCardConfig = PromoCardConfig(),
+  drawerPinnedLinks: List<PinnedLinkConfig> = emptyList(),
+  pcWorkspaceEnabled: Boolean = true,
   onSelectNotes: () -> Unit,
   onSelectReminders: () -> Unit,
   onSelectLinks: () -> Unit = {},
@@ -346,6 +372,7 @@ fun HomeNavigationDrawer(
   onOpenSettings: () -> Unit,
   onOpenAboutSupport: () -> Unit,
   onOpenPromoUrl: (String) -> Unit = {},
+  onDismissPinnedLink: (String) -> Unit = {},
   isPcWorkspaceActive: Boolean = false,
   onOpenPcWorkspace: () -> Unit = {},
   content: @Composable () -> Unit
@@ -366,6 +393,8 @@ fun HomeNavigationDrawer(
           linksCount = linksCount,
           isLinksSelected = isLinksSelected,
           promoCard = promoCard,
+          drawerPinnedLinks = drawerPinnedLinks,
+          pcWorkspaceEnabled = pcWorkspaceEnabled,
           onSelectNotes = onSelectNotes,
           onSelectReminders = onSelectReminders,
           onSelectLinks = onSelectLinks,
@@ -375,6 +404,7 @@ fun HomeNavigationDrawer(
           onOpenSettings = onOpenSettings,
           onOpenAboutSupport = onOpenAboutSupport,
           onOpenPromoUrl = onOpenPromoUrl,
+          onDismissPinnedLink = onDismissPinnedLink,
           isPcWorkspaceActive = isPcWorkspaceActive,
           onOpenPcWorkspace = onOpenPcWorkspace
         )

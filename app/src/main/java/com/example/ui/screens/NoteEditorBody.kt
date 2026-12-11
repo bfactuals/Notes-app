@@ -1,5 +1,6 @@
 package com.example.ui.screens
 
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.awaitEachGesture
@@ -10,12 +11,17 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.defaultMinSize
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
@@ -24,19 +30,28 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextDecoration
@@ -45,9 +60,13 @@ import com.example.data.ChecklistItemData
 import com.example.data.CodeBlockData
 import com.example.data.DoodleStrokeData
 import com.example.data.NoteBodyBlock
+import com.example.data.VoiceNoteData
 import com.example.ui.components.DetectedUrl
+import com.example.ui.components.DrawingStampType
 import com.example.ui.components.EditorDrawTool
+import com.example.ui.components.EditorStrokeStyle
 import com.example.ui.components.InlineNoteImageCard
+import com.example.ui.components.InlineVoiceNotesSection
 import com.example.ui.components.NoteAnnotationOverlay
 import com.example.ui.components.ResizableInlineDrawBox
 import com.example.ui.components.VeilIcons
@@ -55,10 +74,12 @@ import com.example.ui.components.VeilProIcons
 import com.example.ui.components.WysiwygVisualTransformation
 import com.example.ui.components.buildWysiwygAnnotatedString
 import com.example.ui.components.tactilePress
+import com.example.ui.theme.LocalVeilFontFamily
 import com.example.ui.theme.VeilTextStyles
 import com.example.ui.theme.VeilThemeTokens
 import kotlin.math.abs
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun NoteEditorBody(
   title: String,
@@ -73,6 +94,7 @@ fun NoteEditorBody(
   findQuery: String,
   activeFindIndex: Int,
   isReadOnlyMode: Boolean,
+  isViewOnce: Boolean = false,
   orderedImagePaths: List<String>,
   imageCropBiases: Map<String, Float> = emptyMap(),
   selectedImagePath: String? = null,
@@ -80,7 +102,8 @@ fun NoteEditorBody(
   onSelectImage: (String?) -> Unit = {},
   onToggleCropPan: () -> Unit = {},
   onImageCropBiasChange: (String, Float) -> Unit = { _, _ -> },
-  onDeleteImage: (String) -> Unit = {},
+  onImageResizeHeight: (String, Float) -> Unit = { _, _ -> },
+  onOpenImageMenu: (String) -> Unit = {},
   onImageClick: (Int) -> Unit,
   countdownBadge: String,
   reminderLabel: String,
@@ -95,20 +118,29 @@ fun NoteEditorBody(
   onLabelClick: () -> Unit,
   activeDrawBlockId: Long?,
   activeResizeDrawBlockId: Long?,
+  selectedDrawBlockId: Long? = null,
   isAnnotatingOverNote: Boolean = false,
   selectedTool: EditorDrawTool,
+  selectedStrokeStyle: EditorStrokeStyle = EditorStrokeStyle.SOLID,
   selectedColorIndex: Int,
+  customColorArgb: Int = 0,
   toolStrokeSizes: Map<EditorDrawTool, Float>,
+  activeStamp: DrawingStampType? = null,
+  stampSizeNorm: Float = 0.16f,
   overlayStrokes: List<DoodleStrokeData> = emptyList(),
   onInlineGestureLockChanged: (Boolean) -> Unit,
   onInlineDrawStart: () -> Unit,
+  onSelectDrawBlock: (Long?) -> Unit = {},
+  onOpenDrawMenu: (Long) -> Unit = {},
   onEnterInlineDrawMode: (Long) -> Unit,
   onEnterInlineResizeMode: (Long) -> Unit,
   onDismissEditorOverlays: () -> Unit = {},
   onInlineResize: (Long, Float, Float) -> Unit,
+  onInlineResizeEnd: () -> Unit = {},
   onAddInlineStroke: (Long, DoodleStrokeData) -> Unit,
+  onReplaceLastInlineStroke: (Long, DoodleStrokeData) -> Unit = { _, _ -> },
+  onUpdateInlineStrokeAt: (Long, Int, DoodleStrokeData) -> Unit = { _, _, _ -> },
   onAddOverlayStroke: (DoodleStrokeData) -> Unit = {},
-  onDeleteInlineDrawBox: (Long) -> Unit,
   isChecklistMode: Boolean,
   checklistItems: List<ChecklistItemData>,
   moveTickedToBottom: Boolean,
@@ -119,71 +151,120 @@ fun NoteEditorBody(
   codeBlocks: List<CodeBlockData>,
   onUpdateCodeBlock: (Long, String) -> Unit,
   onDeleteCodeBlock: (Long) -> Unit,
+  voiceNotes: List<VoiceNoteData> = emptyList(),
+  onDeleteVoiceNote: (VoiceNoteData) -> Unit = {},
   detectedUrls: List<DetectedUrl>,
   onOpenUrl: (String) -> Unit,
   onCopyUrl: (String) -> Unit,
   onBodyFocusChanged: (Boolean) -> Unit,
   tonalSurfaceColor: Color,
+  noteContentInk: Color = VeilThemeTokens.colors.text,
+  noteMutedInk: Color = VeilThemeTokens.colors.muted,
   isColoredNote: Boolean = false,
   scrollState: ScrollState,
   isInlineGestureLocked: Boolean,
   modifier: Modifier = Modifier
 ) {
   val colors = VeilThemeTokens.colors
+  val density = LocalDensity.current
+  val imeBottomPx = WindowInsets.ime.getBottom(density)
+  val activeFontFamily = LocalVeilFontFamily.current
   val fontScale = VeilThemeTokens.typographyPrefs.scale
-  val chipAccentTint = if (isColoredNote) colors.text else colors.accent
+  val chipAccentTint = if (isColoredNote) noteContentInk else colors.accent
   val latestDismissOverlays by rememberUpdatedState(onDismissEditorOverlays)
   val hasNonTextBlocks = remember(bodyBlocks) { bodyBlocks.any { it !is NoteBodyBlock.TextBlock } }
+  val showChecklist = isChecklistMode && checklistItems.isNotEmpty()
+
+  var viewportCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
+  var focusedBlockCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
+  var lastImeBottomPx by remember { mutableIntStateOf(0) }
+  val extraImeClearancePx = with(density) { 48.dp.toPx() }
+
+  // Safe, crash-proof scroll adjustment when IME opens/grows (zero BringIntoViewRequester)
+  LaunchedEffect(imeBottomPx) {
+    val grew = imeBottomPx > lastImeBottomPx
+    lastImeBottomPx = imeBottomPx
+    if (!grew || imeBottomPx <= 0) return@LaunchedEffect
+    try {
+      val vp = viewportCoords ?: return@LaunchedEffect
+      val focused = focusedBlockCoords ?: return@LaunchedEffect
+      if (!vp.isAttached || !focused.isAttached) return@LaunchedEffect
+      val vpBounds = vp.boundsInWindow()
+      val blockBounds = focused.boundsInWindow()
+      if (vpBounds.height <= 0f) return@LaunchedEffect
+      val blockNearOrBelowBottom = blockBounds.top > vpBounds.bottom - extraImeClearancePx * 2f ||
+        (blockBounds.bottom > vpBounds.bottom && blockBounds.height < vpBounds.height * 0.7f)
+      if (blockNearOrBelowBottom && scrollState.maxValue > 0) {
+        val overflowPx = (blockBounds.bottom + extraImeClearancePx - vpBounds.bottom).toInt()
+        if (overflowPx > 0) {
+          val target = (scrollState.value + overflowPx).coerceIn(0, scrollState.maxValue)
+          scrollState.animateScrollTo(target)
+        }
+      }
+    } catch (_: Throwable) {
+      // Guard against detached coordinates or concurrent IME layout passes
+    }
+  }
 
   Box(
     modifier = modifier
       .fillMaxWidth()
-      .verticalScroll(state = scrollState, enabled = !isInlineGestureLocked)
-      .pointerInput(Unit) {
-        detectTapGestures { latestDismissOverlays() }
-      }
+      .onGloballyPositioned { viewportCoords = it }
   ) {
-    Column(
+    Box(
       modifier = Modifier
-        .fillMaxWidth()
-        .padding(horizontal = 20.dp, vertical = 10.dp)
+        .fillMaxSize()
+        .verticalScroll(state = scrollState, enabled = !isInlineGestureLocked && !isAnnotatingOverNote)
+        .pointerInput(Unit) {
+          detectTapGestures { latestDismissOverlays() }
+        }
     ) {
-      if (isReadOnlyMode) {
-        if (title.isNotBlank()) {
-          Text(
-            text = title,
-            style = VeilThemeTokens.editorTitleStyle,
-            color = colors.text,
+      Column(
+        modifier = Modifier
+          .fillMaxWidth()
+          .padding(horizontal = 20.dp, vertical = 10.dp)
+      ) {
+        if (isReadOnlyMode) {
+          if (title.isNotBlank()) {
+            Text(
+              text = title,
+              fontFamily = activeFontFamily,
+              style = VeilThemeTokens.editorTitleStyle.copy(fontFamily = activeFontFamily),
+              color = noteContentInk,
+              modifier = Modifier
+                .fillMaxWidth()
+                .testTag("note_title_readonly")
+            )
+          }
+        } else {
+          BasicTextField(
+            value = title,
+            onValueChange = onTitleChange,
+            textStyle = VeilThemeTokens.editorTitleStyle.copy(
+              color = noteContentInk,
+              fontFamily = activeFontFamily
+            ),
+            cursorBrush = SolidColor(if (isColoredNote) noteContentInk else colors.accent),
+            decorationBox = { innerTextField ->
+              Box(modifier = Modifier.fillMaxWidth()) {
+                if (title.isEmpty()) {
+                  Text(
+                    text = "Title",
+                    fontFamily = activeFontFamily,
+                    style = VeilThemeTokens.editorTitleStyle.copy(fontFamily = activeFontFamily),
+                    color = noteMutedInk.copy(alpha = 0.62f)
+                  )
+                }
+                innerTextField()
+              }
+            },
             modifier = Modifier
               .fillMaxWidth()
-              .testTag("note_title_readonly")
+              .observeTapWithoutConsuming { latestDismissOverlays() }
+              .onFocusChanged { if (it.isFocused) latestDismissOverlays() }
+              .testTag("note_title_input")
           )
         }
-      } else {
-        BasicTextField(
-          value = title,
-          onValueChange = onTitleChange,
-          textStyle = VeilThemeTokens.editorTitleStyle.copy(color = colors.text),
-          cursorBrush = SolidColor(colors.accent),
-          decorationBox = { innerTextField ->
-            Box(modifier = Modifier.fillMaxWidth()) {
-              if (title.isEmpty()) {
-                Text(
-                  text = "Title",
-                  style = VeilThemeTokens.editorTitleStyle,
-                  color = colors.muted.copy(alpha = 0.55f)
-                )
-              }
-              innerTextField()
-            }
-          },
-          modifier = Modifier
-            .fillMaxWidth()
-            .observeTapWithoutConsuming { latestDismissOverlays() }
-            .onFocusChanged { if (it.isFocused) latestDismissOverlays() }
-            .testTag("note_title_input")
-        )
-      }
 
       Spacer(modifier = Modifier.height(14.dp))
 
@@ -203,7 +284,7 @@ fun NoteEditorBody(
                 tag = "editor_biometric_chip"
               ) {
                 VeilIcons.LockOutline(tint = chipAccentTint, size = 13.dp)
-                Text("Locked", style = VeilTextStyles.labelChip, color = colors.text)
+                Text("Locked", style = VeilTextStyles.labelChip, color = noteContentInk)
               }
             }
           }
@@ -215,7 +296,7 @@ fun NoteEditorBody(
                 tag = "editor_pinned_notif_chip"
               ) {
                 VeilProIcons.PinNotifOutline(tint = chipAccentTint, size = 13.dp)
-                Text("Pinned to bar", style = VeilTextStyles.labelChip, color = colors.text)
+                Text("Pinned to bar", style = VeilTextStyles.labelChip, color = noteContentInk)
               }
             }
           }
@@ -226,13 +307,13 @@ fun NoteEditorBody(
                 onClick = onCountdownClick,
                 tag = "editor_countdown_badge"
               ) {
-                Text("⏱ $countdownBadge", style = VeilTextStyles.labelChip, color = colors.text)
+                Text("⏱ $countdownBadge", style = VeilTextStyles.labelChip, color = noteContentInk)
               }
             }
           }
           if (reminderLabel.isNotEmpty()) {
             item {
-              val remTint = if (reminderIsPast) colors.muted else colors.text
+              val remTint = if (reminderIsPast) noteMutedInk else noteContentInk
               MetaChipPill(
                 bg = if (reminderIsPast) tonalSurfaceColor.copy(alpha = 0.55f) else tonalSurfaceColor,
                 onClick = onReminderClick,
@@ -251,13 +332,13 @@ fun NoteEditorBody(
           }
           items(assignedLabels.take(4).toList()) { lbl ->
             MetaChipPill(bg = tonalSurfaceColor, onClick = onLabelClick, tag = "editor_label_chip_$lbl") {
-              Text(lbl, style = VeilTextStyles.labelChip, color = colors.text)
+              Text(lbl, style = VeilTextStyles.labelChip, color = noteContentInk)
             }
           }
         }
       }
 
-      if (isChecklistMode) {
+      if (showChecklist) {
         NoteEditorChecklistSection(
           checklistItems = checklistItems,
           moveTickedToBottom = moveTickedToBottom,
@@ -277,7 +358,7 @@ fun NoteEditorBody(
           when (block) {
             is NoteBodyBlock.TextBlock -> {
               val isOnlyBlock = bodyBlocks.size == 1
-              val hideEmptyForChecklist = isChecklistMode && isOnlyBlock && block.text.isBlank()
+              val hideEmptyForChecklist = showChecklist && isOnlyBlock && block.text.isBlank()
               if (!hideEmptyForChecklist) {
                 val fieldVal = textFieldValues[block.id]
                   ?: TextFieldValue(block.text, TextRange(block.text.length))
@@ -297,25 +378,29 @@ fun NoteEditorBody(
                   if (block.text.isNotEmpty()) {
                     val annotated = remember(
                       block.text, block.richSpans, block.lineHeadings, colors.highlight,
-                      colors.muted, colors.accent, fontScale, findQuery, activeFindIndex, showFindBar
+                      noteMutedInk, colors.accent, fontScale, findQuery, activeFindIndex, showFindBar, isViewOnce
                     ) {
                       buildWysiwygAnnotatedString(
                         text = block.text,
                         spans = block.richSpans,
                         lineHeadings = block.lineHeadings,
                         highlightBg = colors.highlight,
-                        mutedColor = colors.muted,
-                        accentColor = colors.accent,
+                        mutedColor = noteMutedInk,
+                        accentColor = if (isColoredNote) noteContentInk else colors.accent,
                         fontScale = fontScale,
                         findQuery = if (showFindBar) findQuery else "",
                         activeMatchIndex = if (showFindBar) activeFindIndex else -1,
-                        clickableLinks = true,
-                        onLinkClick = onOpenUrl
+                        clickableLinks = !isViewOnce,
+                        onLinkClick = if (isViewOnce) null else onOpenUrl
                       )
                     }
                     Text(
                       text = annotated,
-                      style = VeilThemeTokens.editorBodyStyle.copy(color = colors.text),
+                      fontFamily = activeFontFamily,
+                      style = VeilThemeTokens.editorBodyStyle.copy(
+                        color = noteContentInk,
+                        fontFamily = activeFontFamily
+                      ),
                       modifier = Modifier
                         .fillMaxWidth()
                         .padding(vertical = 4.dp)
@@ -324,28 +409,54 @@ fun NoteEditorBody(
                   } else if (isOnlyBlock && codeBlocks.isEmpty()) {
                     Text(
                       text = "Empty note",
-                      style = VeilThemeTokens.editorBodyStyle,
-                      color = colors.muted.copy(alpha = 0.55f)
+                      fontFamily = activeFontFamily,
+                      style = VeilThemeTokens.editorBodyStyle.copy(fontFamily = activeFontFamily),
+                      color = noteMutedInk.copy(alpha = 0.6f)
                     )
                   }
                 } else {
                   val focusRequester = remember(block.id) { FocusRequester() }
+                  val bringIntoViewRequester = remember(block.id) { BringIntoViewRequester() }
+                  var isThisBlockFocused by remember(block.id) { mutableStateOf(false) }
+                  var lastTextLayout by remember(block.id) { mutableStateOf<TextLayoutResult?>(null) }
+                  val cursorExtraBottomPx = with(density) { 88.dp.toPx() }
+                  val cursorExtraTopPx = with(density) { 24.dp.toPx() }
+
                   LaunchedEffect(pendingFocusTextBlockId) {
                     if (pendingFocusTextBlockId == block.id) {
                       runCatching { focusRequester.requestFocus() }
                       onConsumePendingFocus()
                     }
                   }
+
+                  // Safe cursor auto-scroll above keyboard & bottom toolbar (never called inside onTextLayout)
+                  LaunchedEffect(isThisBlockFocused, fieldVal.selection, fieldVal.text.length, imeBottomPx) {
+                    if (!isThisBlockFocused || imeBottomPx <= 0) return@LaunchedEffect
+                    val layout = lastTextLayout ?: return@LaunchedEffect
+                    runCatching {
+                      val maxOffset = layout.layoutInput.text.length
+                      val cursorIdx = fieldVal.selection.end.coerceIn(0, maxOffset)
+                      val rawRect = layout.getCursorRect(cursorIdx)
+                      val paddedRect = Rect(
+                        left = rawRect.left,
+                        top = (rawRect.top - cursorExtraTopPx).coerceAtLeast(0f),
+                        right = rawRect.right,
+                        bottom = rawRect.bottom + cursorExtraBottomPx
+                      )
+                      bringIntoViewRequester.bringIntoView(paddedRect)
+                    }
+                  }
+
                   val blockTransform = remember(
-                    block.richSpans, block.lineHeadings, colors.highlight, colors.muted,
-                    colors.accent, fontScale, findQuery, activeFindIndex, showFindBar
+                    block.richSpans, block.lineHeadings, colors.highlight, noteMutedInk,
+                    noteContentInk, colors.accent, isColoredNote, fontScale, findQuery, activeFindIndex, showFindBar
                   ) {
                     WysiwygVisualTransformation(
                       spans = block.richSpans,
                       lineHeadings = block.lineHeadings,
                       highlightBg = colors.highlight,
-                      mutedColor = colors.muted,
-                      accentColor = colors.accent,
+                      mutedColor = noteMutedInk,
+                      accentColor = if (isColoredNote) noteContentInk else colors.accent,
                       fontScale = fontScale,
                       findQuery = if (showFindBar) findQuery else "",
                       activeMatchIndex = if (showFindBar) activeFindIndex else -1
@@ -355,8 +466,12 @@ fun NoteEditorBody(
                   BasicTextField(
                     value = fieldVal,
                     onValueChange = { nextVal -> onTextBlockChange(block.id, nextVal) },
-                    textStyle = VeilThemeTokens.editorBodyStyle.copy(color = colors.text),
-                    cursorBrush = SolidColor(colors.accent),
+                    onTextLayout = { layoutResult -> lastTextLayout = layoutResult },
+                    textStyle = VeilThemeTokens.editorBodyStyle.copy(
+                      color = noteContentInk,
+                      fontFamily = activeFontFamily
+                    ),
+                    cursorBrush = SolidColor(if (isColoredNote) noteContentInk else colors.accent),
                     visualTransformation = blockTransform,
                     decorationBox = { innerTextField ->
                       Box(
@@ -367,8 +482,9 @@ fun NoteEditorBody(
                         if (fieldVal.text.isEmpty() && placeholderText.isNotEmpty()) {
                           Text(
                             text = placeholderText,
-                            style = VeilThemeTokens.editorBodyStyle,
-                            color = colors.muted.copy(alpha = 0.52f)
+                            fontFamily = activeFontFamily,
+                            style = VeilThemeTokens.editorBodyStyle.copy(fontFamily = activeFontFamily),
+                            color = noteMutedInk.copy(alpha = 0.58f)
                           )
                         }
                         innerTextField()
@@ -376,12 +492,19 @@ fun NoteEditorBody(
                     },
                     modifier = Modifier
                       .fillMaxWidth()
+                      .bringIntoViewRequester(bringIntoViewRequester)
+                      .onGloballyPositioned { coords ->
+                        if (isThisBlockFocused && coords.isAttached) {
+                          focusedBlockCoords = coords
+                        }
+                      }
                       .focusRequester(focusRequester)
                       .observeTapWithoutConsuming {
                         latestDismissOverlays()
                         onFocusTextBlock(block.id)
                       }
                       .onFocusChanged { f ->
+                        isThisBlockFocused = f.isFocused
                         if (f.isFocused) {
                           latestDismissOverlays()
                           onFocusTextBlock(block.id)
@@ -401,6 +524,7 @@ fun NoteEditorBody(
               InlineNoteImageCard(
                 imagePath = block.imagePath,
                 imageIndex = imgIndex,
+                heightDp = block.heightDp,
                 cropBias = imageCropBiases[block.imagePath] ?: 0f,
                 isSelected = isSelected,
                 isCropPanActive = isSelected && isCropPanActive,
@@ -408,9 +532,10 @@ fun NoteEditorBody(
                 onSelectImage = onSelectImage,
                 onToggleCropPan = onToggleCropPan,
                 onCropBiasChange = { bias -> onImageCropBiasChange(block.imagePath, bias) },
+                onResizeHeight = { h -> onImageResizeHeight(block.imagePath, h) },
                 onGestureLockChanged = onInlineGestureLockChanged,
                 onOpenFullScreen = { onImageClick(imgIndex) },
-                onDeleteImage = { onDeleteImage(block.imagePath) }
+                onOpenMenu = { onOpenImageMenu(block.imagePath) }
               )
               Spacer(modifier = Modifier.height(12.dp))
             }
@@ -421,19 +546,33 @@ fun NoteEditorBody(
                 strokes = block.strokes,
                 heightDp = block.heightDp,
                 widthFraction = block.widthFraction,
+                sourceAspectRatio = block.aspectRatio,
+                isFrameless = block.isFrameless,
+                isSelected = selectedDrawBlockId == block.id && !isReadOnlyMode,
                 isDrawActive = activeDrawBlockId == block.id && !isReadOnlyMode,
                 isResizeMode = activeResizeDrawBlockId == block.id && !isReadOnlyMode,
                 isEditable = !isReadOnlyMode,
+                surfaceBgColor = tonalSurfaceColor,
                 selectedTool = selectedTool,
+                selectedStrokeStyle = selectedStrokeStyle,
                 selectedColorIndex = selectedColorIndex,
+                customColorArgb = customColorArgb,
                 strokeSizeDp = toolStrokeSizes[selectedTool] ?: selectedTool.defaultSize,
+                activeStamp = activeStamp,
+                stampSizeNorm = stampSizeNorm,
                 onGestureLockChanged = onInlineGestureLockChanged,
                 onDrawStart = onInlineDrawStart,
+                onSelectBlock = {
+                  onSelectDrawBlock(if (selectedDrawBlockId == block.id) null else block.id)
+                },
+                onOpenMenu = { onOpenDrawMenu(block.id) },
                 onEnterDrawMode = { onEnterInlineDrawMode(block.id) },
                 onEnterResizeMode = { onEnterInlineResizeMode(block.id) },
                 onResize = { h, w -> onInlineResize(block.id, h, w) },
+                onResizeEnd = onInlineResizeEnd,
                 onAddStroke = { s -> onAddInlineStroke(block.id, s) },
-                onDeleteDrawBox = { onDeleteInlineDrawBox(block.id) }
+                onReplaceLastStroke = { s -> onReplaceLastInlineStroke(block.id, s) },
+                onUpdateStrokeAt = { idx, s -> onUpdateInlineStrokeAt(block.id, idx, s) }
               )
               Spacer(modifier = Modifier.height(12.dp))
             }
@@ -441,11 +580,24 @@ fun NoteEditorBody(
         }
       }
 
+      if (voiceNotes.isNotEmpty()) {
+        Spacer(modifier = Modifier.height(12.dp))
+        InlineVoiceNotesSection(
+          voiceNotes = voiceNotes,
+          isReadOnlyMode = isReadOnlyMode,
+          tonalSurfaceColor = tonalSurfaceColor,
+          contentInk = noteContentInk,
+          mutedInk = noteMutedInk,
+          onDeleteVoiceNote = onDeleteVoiceNote
+        )
+      }
+
       if (codeBlocks.isNotEmpty()) {
         Spacer(modifier = Modifier.height(14.dp))
         NoteEditorCodeBlocksSection(
           codeBlocks = codeBlocks,
           isReadOnlyMode = isReadOnlyMode,
+          allowCopy = !isViewOnce,
           onUpdateCodeBlock = onUpdateCodeBlock,
           onDeleteCodeBlock = onDeleteCodeBlock,
           modifier = Modifier.observeTapWithoutConsuming { latestDismissOverlays() }
@@ -462,14 +614,18 @@ fun NoteEditorBody(
         )
       }
 
-      Spacer(modifier = Modifier.height(32.dp))
+      Spacer(modifier = Modifier.height(if (imeBottomPx > 0) 96.dp else 56.dp))
+      }
     }
 
     NoteAnnotationOverlay(
       strokes = overlayStrokes,
       isAnnotating = isAnnotatingOverNote && !isReadOnlyMode,
+      scrollOffsetPx = scrollState.value,
       selectedTool = selectedTool,
+      selectedStrokeStyle = selectedStrokeStyle,
       selectedColorIndex = selectedColorIndex,
+      customColorArgb = customColorArgb,
       strokeSizeDp = toolStrokeSizes[selectedTool] ?: selectedTool.defaultSize,
       onGestureLockChanged = onInlineGestureLockChanged,
       onDrawStart = onInlineDrawStart,

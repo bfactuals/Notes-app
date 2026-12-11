@@ -42,6 +42,7 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.withLock
 
 class VeilViewModel(application: Application) : AndroidViewModel(application) {
   companion object {
@@ -54,6 +55,7 @@ class VeilViewModel(application: Application) : AndroidViewModel(application) {
   internal val backupPreferences: BackupPreferences
   internal val remoteConfigRepository: RemoteConfigRepository
   internal var updateDownloadJob: Job? = null
+  private val importMutex = kotlinx.coroutines.sync.Mutex()
   private val pcWorkspaceServer: PcWorkspaceServer by lazy {
     PcWorkspaceServer(
       appContext = getApplication(),
@@ -88,9 +90,11 @@ class VeilViewModel(application: Application) : AndroidViewModel(application) {
     StickyNoteNotificationHelper.ensureChannel(application)
     viewModelScope.launch {
       preferences.ensureFirstInstallTimeRecorded()
-      _remoteConfig.value = remoteConfigRepository.loadCachedConfig()
+      val cached = remoteConfigRepository.loadCachedConfig()
+      _remoteConfig.value = cached
+      evaluateVersionUpdate(cached.appUpdate.toRemoteVersionInfo(), reopenIfOptional = false)
       if (integrity.isTrusted) {
-        refreshRemoteData(force = false)
+        refreshRemoteData(force = true)
       }
     }
     viewModelScope.launch {
@@ -153,29 +157,57 @@ class VeilViewModel(application: Application) : AndroidViewModel(application) {
   val hapticFeedbackEnabled: StateFlow<Boolean> = preferences.hapticFeedbackEnabled
     .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), true)
 
-  val proFeatures: StateFlow<ProFeaturesConfig> = preferences.proFeatures
-    .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), ProFeaturesConfig())
+  val customAboutLogoPath: StateFlow<String> = preferences.customAboutLogoPath
+    .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), "")
+
+  internal val _remoteConfig = MutableStateFlow(RemoteConfig())
+  val remoteConfig: StateFlow<RemoteConfig> = _remoteConfig
+
+  val proFeatures: StateFlow<ProFeaturesConfig> = combine(
+    preferences.proFeatures,
+    _remoteConfig
+  ) { localPro, cfg ->
+    if (cfg.remoteControls.proFreeForAll) {
+      ProFeaturesConfig(
+        selfDestructEnabled = true,
+        inlineCalcEnabled = true,
+        codeBlocksEnabled = true,
+        versionHistoryEnabled = true,
+        pinNotificationEnabled = true,
+        biometricLockEnabled = true,
+        smartLinkSaverEnabled = true,
+        backgroundMusicEnabled = true
+      )
+    } else {
+      localPro
+    }
+  }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), ProFeaturesConfig())
 
   val firstInstallTimeMs: StateFlow<Long> = preferences.firstInstallTimeMs
     .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), 0L)
 
-  val proGiftResolved: StateFlow<Boolean> = preferences.proGiftResolved
-    .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), true)
+  val proGiftResolved: StateFlow<Boolean> = combine(
+    preferences.proGiftResolved,
+    _remoteConfig
+  ) { resolved, cfg ->
+    resolved || cfg.remoteControls.proFreeForAll
+  }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), true)
 
-  val proGiftClaimed: StateFlow<Boolean> = preferences.proGiftClaimed
-    .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
+  val proGiftClaimed: StateFlow<Boolean> = combine(
+    preferences.proGiftClaimed,
+    _remoteConfig
+  ) { claimed, cfg ->
+    claimed || cfg.remoteControls.proFreeForAll
+  }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
 
   internal val _proCelebrationEvent = MutableStateFlow(0)
   val proCelebrationEvent: StateFlow<Int> = _proCelebrationEvent
 
   val fontSize: StateFlow<String> = preferences.fontSize
-    .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), "medium")
+    .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), VeilPreferences.FONT_SIZE_MEDIUM)
 
   val fontStyle: StateFlow<String> = preferences.fontStyle
-    .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), "sans")
-
-  internal val _remoteConfig = MutableStateFlow(RemoteConfig())
-  val remoteConfig: StateFlow<RemoteConfig> = _remoteConfig
+    .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), VeilPreferences.FONT_STYLE_SANS)
 
   internal val _isRefreshingConfig = MutableStateFlow(false)
   val isRefreshingConfig: StateFlow<Boolean> = _isRefreshingConfig
@@ -219,6 +251,18 @@ class VeilViewModel(application: Application) : AndroidViewModel(application) {
   val telegramPopupRemindAfterMs: StateFlow<Long> = preferences.telegramPopupRemindAfterMs
     .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), 0L)
 
+  val joinedTelegramPopupId: StateFlow<String> = preferences.joinedTelegramPopupId
+    .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), "")
+
+  val telegramMilestoneShownId: StateFlow<String> = preferences.telegramMilestoneShownId
+    .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), "")
+
+  val dismissedPinnedLinkIds: StateFlow<Set<String>> = preferences.dismissedPinnedLinkIds
+    .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptySet())
+
+  val shareCardIgHandle: StateFlow<String> = preferences.shareCardIgHandle
+    .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), "")
+
   val showNotePills: StateFlow<Boolean> = preferences.showNotePills
     .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), true)
 
@@ -242,6 +286,12 @@ class VeilViewModel(application: Application) : AndroidViewModel(application) {
 
   val hdImageEnabled: StateFlow<Boolean> = preferences.hdImageEnabled
     .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
+
+  val recentWheelColors: StateFlow<List<Int>> = preferences.recentWheelColors
+    .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+  val recentNoteTintColors: StateFlow<List<Int>> = preferences.recentNoteTintColors
+    .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
   val allLabels: StateFlow<List<String>> = combine(
     repository.activeNotes,
@@ -449,6 +499,7 @@ class VeilViewModel(application: Application) : AndroidViewModel(application) {
   }
 
   fun startPcWorkspace() {
+    if (!_remoteConfig.value.remoteControls.pcWorkspaceEnabled) return
     viewModelScope.launch(Dispatchers.IO) {
       pcWorkspaceServer.start()
     }
@@ -537,47 +588,96 @@ class VeilViewModel(application: Application) : AndroidViewModel(application) {
 
   fun importSharedNote(imported: NoteEntity, onDone: (Long) -> Unit = {}) {
     viewModelScope.launch {
-      val resolvedId = withContext(Dispatchers.IO) {
-        val targetFingerprint = VeilPackageCodec.computeNoteFingerprint(imported)
-        val existingMatch = repository.getAllNotesSnapshot()
-          .firstOrNull { candidate ->
-            !candidate.isTrashed && VeilPackageCodec.computeNoteFingerprint(candidate) == targetFingerprint
+      val resolvedId = importMutex.withLock {
+        withContext(Dispatchers.IO) {
+          val targetFingerprint = VeilPackageCodec.computeNoteFingerprint(imported)
+          val existingMatch = repository.getAllNotesSnapshot()
+            .firstOrNull { candidate ->
+              !candidate.isTrashed && VeilPackageCodec.computeNoteFingerprint(candidate) == targetFingerprint
+            }
+          if (existingMatch != null) {
+            return@withContext existingMatch.id
           }
-        if (existingMatch != null) {
-          return@withContext existingMatch.id
-        }
 
-        val now = System.currentTimeMillis()
-        val nextSort = repository.getMinSortOrder() - 1
-        val extras = NoteExtrasCodec.decode(imported.checklistJson)
-        val shouldHideInVault = imported.isHidden || extras.isBiometricLocked
-        val cleanNote = imported.copy(
-          id = 0L,
-          isArchived = false,
-          isTrashed = false,
-          isHidden = shouldHideInVault,
-          sortOrder = nextSort,
-          createdAt = now,
-          updatedAt = now
-        )
-        val id = repository.insertNote(cleanNote)
-        preferences.incrementTotalNotesCreated()
-        cleanNote.labels.split(",").map { it.trim() }.filter { it.isNotEmpty() }.forEach {
-          preferences.addSavedLabel(it)
+          val now = System.currentTimeMillis()
+          val nextSort = repository.getMinSortOrder() - 1
+          val extras = NoteExtrasCodec.decode(imported.checklistJson)
+          val shouldHideInVault = imported.isHidden || extras.isBiometricLocked || extras.isViewOnce
+          val cleanNote = imported.copy(
+            id = 0L,
+            isArchived = false,
+            isTrashed = false,
+            isHidden = shouldHideInVault,
+            sortOrder = nextSort,
+            createdAt = now,
+            updatedAt = now
+          )
+          val id = repository.insertNote(cleanNote)
+          if (!extras.isViewOnce) {
+            preferences.incrementTotalNotesCreated()
+            cleanNote.labels.split(",").map { it.trim() }.filter { it.isNotEmpty() }.forEach {
+              preferences.addSavedLabel(it)
+            }
+            val existingOrder = preferences.customNoteOrder.first()
+            if (existingOrder.isNotEmpty()) {
+              preferences.setCustomNoteOrder(listOf(id) + existingOrder)
+            }
+          }
+          id
         }
-        val existingOrder = preferences.customNoteOrder.first()
-        if (existingOrder.isNotEmpty()) {
-          preferences.setCustomNoteOrder(listOf(id) + existingOrder)
-        }
-        id
       }
-      scheduleDebouncedDriveBackupIfEnabled()
+      val isViewOnce = NoteExtrasCodec.decode(imported.checklistJson).isViewOnce
+      if (!isViewOnce) {
+        scheduleDebouncedDriveBackupIfEnabled()
+      }
       onDone(resolvedId)
+    }
+  }
+
+  fun consumeAndPermanentlyDeleteViewOnceNote(
+    context: android.content.Context,
+    note: NoteEntity?,
+    noteId: Long,
+    sharePacketId: String,
+    imagePaths: List<String>
+  ) {
+    viewModelScope.launch(kotlinx.coroutines.NonCancellable + Dispatchers.IO) {
+      if (sharePacketId.isNotBlank()) {
+        com.example.share.VeilViewOnceManager.markPacketConsumed(context.applicationContext, sharePacketId)
+      }
+      val target = note ?: if (noteId > 0L) repository.getNoteById(noteId) else null
+      val decodedExtras = target?.let { NoteExtrasCodec.decode(it.checklistJson) }
+      val allImgPaths = buildSet {
+        addAll(imagePaths)
+        decodedExtras?.images?.let { addAll(it) }
+      }
+      allImgPaths.forEach { path -> NoteImageHelper.deleteImageFile(path) }
+      decodedExtras?.voiceNotes?.forEach { vn -> runCatching { java.io.File(vn.filePath).delete() } }
+      val targetId = target?.id ?: noteId
+      if (targetId > 0L) {
+        repository.deleteNoteById(targetId)
+      }
+    }
+  }
+
+  fun recordRecentWheelColor(argb: Int) {
+    if (argb == 0) return
+    viewModelScope.launch {
+      preferences.recordRecentWheelColor(argb)
+    }
+  }
+
+  fun recordRecentNoteTintColor(argb: Int) {
+    if (argb == 0) return
+    viewModelScope.launch {
+      preferences.recordRecentNoteTintColor(argb)
     }
   }
 
   override fun onCleared() {
     pcWorkspaceServer.stopAndWipe()
+    com.example.ui.components.NoteVoicePlayer.stop()
+    com.example.ui.components.AmbientMusicEngine.stop()
     super.onCleared()
   }
 }

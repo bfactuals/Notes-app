@@ -86,6 +86,12 @@ private val VEIL_FAQ_ITEMS = listOf(
     answer = "Inside any note's Share menu, you can generate an offline QR code for quick phone-to-phone transfer or export a .veil file to send via WhatsApp, Telegram, Nearby Share, or email. On another phone with Veil installed, open Transfer (⇄) → Scan QR Note or Import .veil File—no internet, cloud account, or login required."
   ),
   FaqItem(
+    id = "insert_quick_gestures",
+    category = "EDITOR",
+    question = "What quick gestures work in the + Insert sheet?",
+    answer = "• Double-tap Image for Camera\n• Double-tap Draw for Draw box, or Hold Draw for Draw on note\n• Double-tap Voice for direct recording"
+  ),
+  FaqItem(
     id = "stealth_vault_search",
     category = "PRIVACY",
     question = "How do Stealth Vault & Search Unlock work?",

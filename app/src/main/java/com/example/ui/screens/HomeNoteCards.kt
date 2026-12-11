@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -49,8 +50,8 @@ import androidx.compose.ui.semantics.onLongClick as semanticsOnLongClick
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import com.example.data.NoteEntity
-import com.example.data.NoteExtrasCodec
 import com.example.ui.components.NoteBackgroundPatternOverlay
+import com.example.ui.components.NotePreviewCache
 import com.example.ui.components.VeilIcons
 import com.example.ui.theme.VeilThemeTokens
 import kotlinx.coroutines.delay
@@ -85,7 +86,9 @@ fun HiddenNoteCard(
     label = "hidden_card_press_scale"
   )
   val cardShape = RoundedCornerShape(16.dp)
-  val extras = remember(note.id, note.updatedAt) { NoteExtrasCodec.decode(note.checklistJson) }
+  val extras = remember(note.id, note.updatedAt) {
+    NotePreviewCache.getOrDecodeExtras(note.id, note.updatedAt, note.checklistJson)
+  }
 
   Box(
     modifier = Modifier
@@ -193,7 +196,9 @@ fun InteractiveHomeNoteCard(
 
   val cardBg = colors.noteCardColor(note.color)
   val lightCardBorder = colors.noteCardBorderColor(note.color)
-  val extras = remember(note.id, note.updatedAt) { NoteExtrasCodec.decode(note.checklistJson) }
+  val extras = remember(note.id, note.updatedAt) {
+    NotePreviewCache.getOrDecodeExtras(note.id, note.updatedAt, note.checklistJson)
+  }
 
   val currentSwipePx = if (swipeEnabled) swipeOffsetX.value else 0f
   val isSwiping = swipeEnabled && abs(currentSwipePx) > 1f
@@ -251,6 +256,8 @@ fun InteractiveHomeNoteCard(
               .border(1.5.dp, colors.accent.copy(alpha = 0.4f), cardShape)
           } else {
             val highlightBorder = isSelected || isContextHighlighted
+            val darkDefaultCardBorder = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.28f)
+            val isDefaultPlainCard = note.color.isBlank() || note.color.equals("plain", ignoreCase = true) || note.color.equals("white", ignoreCase = true)
             Modifier
               .shadow(
                 elevation = if (colors.isDark) 2.dp else 1.5.dp,
@@ -264,6 +271,7 @@ fun InteractiveHomeNoteCard(
                 when {
                   highlightBorder -> Modifier.border(2.dp, colors.accent, cardShape)
                   !colors.isDark -> Modifier.border(1.dp, lightCardBorder, cardShape)
+                  isDefaultPlainCard || colors.isOled -> Modifier.border(1.dp, darkDefaultCardBorder, cardShape)
                   else -> Modifier
                 }
               )
@@ -441,7 +449,7 @@ fun InteractiveHomeNoteCard(
       ) {
         NoteBackgroundPatternOverlay(
           pattern = extras.backgroundPattern,
-          tint = colors.text,
+          tint = colors.noteOnSurfaceColor(note.color),
           alphaScale = 0.9f,
           modifier = Modifier.matchParentSize()
         )

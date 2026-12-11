@@ -51,6 +51,7 @@ import com.example.data.LinkPlatformFilter
 import com.example.data.NoteEntity
 import com.example.data.SavedLinkData
 import com.example.data.SmartLinkUtils
+import com.example.ui.theme.LocalVeilFontFamily
 import com.example.ui.theme.VeilThemeTokens
 
 @Composable
@@ -60,6 +61,9 @@ fun LinkPlatformFilterRow(
   modifier: Modifier = Modifier
 ) {
   val colors = VeilThemeTokens.colors
+  val uniqueFilters = remember {
+    LinkPlatformFilter.entries.distinctBy { it.label.trim().lowercase() }
+  }
   LazyRow(
     modifier = modifier
       .fillMaxWidth()
@@ -68,7 +72,7 @@ fun LinkPlatformFilterRow(
     horizontalArrangement = Arrangement.spacedBy(8.dp),
     verticalAlignment = Alignment.CenterVertically
   ) {
-    items(LinkPlatformFilter.entries) { filter ->
+    items(uniqueFilters, key = { it.id }) { filter ->
       val active = selectedPlatform == filter
       val chipShape = RoundedCornerShape(14.dp)
       Box(
@@ -154,6 +158,7 @@ fun HomeLinkCardContent(
   onCopyLink: ((String) -> Unit)?
 ) {
   val colors = VeilThemeTokens.colors
+  val activeFontFamily = LocalVeilFontFamily.current
   val scale = VeilThemeTokens.typographyPrefs.scale
   val haptic = LocalHapticFeedback.current
   val platform = remember(savedLink.platformId) { LinkPlatform.fromId(savedLink.platformId) }
@@ -214,7 +219,9 @@ fun HomeLinkCardContent(
         ) {
           Text(
             text = cardTitle,
+            fontFamily = activeFontFamily,
             style = VeilThemeTokens.cardTitleStyle.copy(
+              fontFamily = activeFontFamily,
               lineHeight = (19.5f * scale).sp
             ),
             color = colors.text,
@@ -231,7 +238,9 @@ fun HomeLinkCardContent(
         }
         Text(
           text = subtitleLine,
+          fontFamily = activeFontFamily,
           style = VeilThemeTokens.metaStyle.copy(
+            fontFamily = activeFontFamily,
             fontSize = 12.sp,
             lineHeight = (16f * scale).sp,
             fontWeight = FontWeight.Normal
@@ -314,7 +323,9 @@ fun HomeLinkCardContent(
     // Clean bold title (never clipped on 2-column cards)
     Text(
       text = cardTitle,
+      fontFamily = activeFontFamily,
       style = VeilThemeTokens.cardTitleStyle.copy(
+        fontFamily = activeFontFamily,
         lineHeight = (21.5f * scale).sp
       ),
       color = colors.text,
@@ -327,7 +338,9 @@ fun HomeLinkCardContent(
     // Clean truncated domain + path preview
     Text(
       text = domainPreview,
+      fontFamily = activeFontFamily,
       style = VeilThemeTokens.metaStyle.copy(
+        fontFamily = activeFontFamily,
         fontSize = 12.sp,
         lineHeight = (16.5f * scale).sp,
         fontWeight = FontWeight.Normal
@@ -342,7 +355,9 @@ fun HomeLinkCardContent(
       Spacer(modifier = Modifier.height(5.dp))
       Text(
         text = reasonClean,
+        fontFamily = activeFontFamily,
         style = VeilThemeTokens.cardBodyStyle.copy(
+          fontFamily = activeFontFamily,
           fontSize = 13.sp,
           lineHeight = (18.5f * scale).sp,
           fontWeight = FontWeight.Normal
@@ -476,26 +491,26 @@ private fun LinkOpenAccentPill(
     borderColor = colors.accent.copy(alpha = 0.35f),
     contentDescription = "Open link",
     testTag = testTag,
-    modifier = modifier.height(32.dp),
+    modifier = modifier.height(34.dp),
     onClick = onClick
   ) {
     Row(
-      modifier = Modifier.padding(horizontal = 11.dp),
+      modifier = Modifier.padding(horizontal = 15.dp),
       verticalAlignment = Alignment.CenterVertically,
       horizontalArrangement = Arrangement.spacedBy(5.dp)
     ) {
-      VeilIcons.ExternalLinkOutline(tint = tint, size = 13.dp)
       Text(
         text = "Open",
         style = VeilThemeTokens.labelChipStyle.copy(
-          fontSize = 11.5.sp,
+          fontSize = 12.sp,
           lineHeight = 14.sp,
-          fontWeight = FontWeight.SemiBold
+          fontWeight = FontWeight.Bold
         ),
         color = tint,
         maxLines = 1,
         softWrap = false
       )
+      VeilIcons.ExternalLinkOutline(tint = tint, size = 13.dp)
     }
   }
 }

@@ -29,30 +29,40 @@ fun rememberNoteEditorDockedBarActions(
   return remember(state, formatting, mediaController, viewModel) {
     NoteEditorDockedBarActions(
       onToggleInsert = {
+        if (state.isAnnotatingOverNote) return@NoteEditorDockedBarActions
         state.selectedImagePath = null
+        state.selectedDrawBlockId = null
         val opening = state.activePanel != ActiveEditorPanel.INSERT
         if (opening) formatting.dismissKeyboardAndSelection()
         state.activePanel = if (opening) ActiveEditorPanel.INSERT else ActiveEditorPanel.NONE
       },
       onToggleTimer = {
+        if (state.isAnnotatingOverNote) return@NoteEditorDockedBarActions
         state.selectedImagePath = null
+        state.selectedDrawBlockId = null
         val opening = state.activePanel != ActiveEditorPanel.TIMER
         if (opening) formatting.dismissKeyboardAndSelection()
         state.activePanel = if (opening) ActiveEditorPanel.TIMER else ActiveEditorPanel.NONE
       },
       onTogglePalette = {
+        if (state.isAnnotatingOverNote) return@NoteEditorDockedBarActions
         state.selectedImagePath = null
+        state.selectedDrawBlockId = null
         val opening = state.activePanel != ActiveEditorPanel.PALETTE
         if (opening) formatting.dismissKeyboardAndSelection()
         state.activePanel = if (opening) ActiveEditorPanel.PALETTE else ActiveEditorPanel.NONE
       },
       onToggleFormatBar = {
+        if (state.isAnnotatingOverNote) return@NoteEditorDockedBarActions
         state.selectedImagePath = null
+        state.selectedDrawBlockId = null
         state.activePanel = ActiveEditorPanel.NONE
         state.showFormatBar = !state.showFormatBar
       },
       onToggleOverflow = {
+        if (state.isAnnotatingOverNote) return@NoteEditorDockedBarActions
         state.selectedImagePath = null
+        state.selectedDrawBlockId = null
         val opening = state.activePanel != ActiveEditorPanel.OVERFLOW
         if (opening) formatting.dismissKeyboardAndSelection()
         state.activePanel = if (opening) ActiveEditorPanel.OVERFLOW else ActiveEditorPanel.NONE
@@ -70,11 +80,19 @@ fun rememberNoteEditorDockedBarActions(
       },
       onFullPageDrawing = {
         state.activePanel = ActiveEditorPanel.NONE
+        if (!viewModel.remoteConfig.value.remoteControls.drawingEnabled) {
+          scope.launch { snackbarHostState.showSnackbar("Drawing is disabled.") }
+          return@NoteEditorDockedBarActions
+        }
         state.isAnnotatingOverNote = false
         state.isFullPageDraw = true
       },
       onDrawOverNote = {
         state.activePanel = ActiveEditorPanel.NONE
+        if (!viewModel.remoteConfig.value.remoteControls.drawingEnabled) {
+          scope.launch { snackbarHostState.showSnackbar("Drawing is disabled.") }
+          return@NoteEditorDockedBarActions
+        }
         formatting.dismissKeyboardAndSelection()
         state.showFormatBar = false
         state.isInlineDrawActive = false
@@ -84,6 +102,10 @@ fun rememberNoteEditorDockedBarActions(
       },
       onInlineDrawBox = {
         state.activePanel = ActiveEditorPanel.NONE
+        if (!viewModel.remoteConfig.value.remoteControls.drawingEnabled) {
+          scope.launch { snackbarHostState.showSnackbar("Drawing is disabled.") }
+          return@NoteEditorDockedBarActions
+        }
         state.selectedImagePath = null
         state.isCropPanActive = false
         state.isAnnotatingOverNote = false
@@ -91,19 +113,50 @@ fun rememberNoteEditorDockedBarActions(
       },
       onChecklist = {
         state.activePanel = ActiveEditorPanel.NONE
-        state.isChecklistMode = !state.isChecklistMode
-        if (state.isChecklistMode && state.checklistItems.isEmpty()) {
+        val nextChecklistMode = !state.isChecklistMode
+        state.isChecklistMode = nextChecklistMode
+        if (nextChecklistMode && state.checklistItems.isEmpty()) {
           state.checklistItems = listOf(ChecklistItemData(1L, "", false))
+        } else if (!nextChecklistMode && state.checklistItems.all { it.text.isBlank() && !it.checked }) {
+          state.checklistItems = emptyList()
         }
       },
       onVoiceNote = {
         state.activePanel = ActiveEditorPanel.NONE
+        mediaController.requestVoiceNoteRecording()
+      },
+      onDirectVoiceCapture = {
+        state.activePanel = ActiveEditorPanel.NONE
         mediaController.requestVoiceInput()
+      },
+      onOpenMusic = {
+        state.activePanel = ActiveEditorPanel.NONE
+        if (viewModel.proFeatures.value.backgroundMusicEnabled) {
+          state.showAmbientMusicSheet = true
+        } else {
+          state.pendingProEnableFeature = "music"
+        }
       },
       onInsertCodeBlock = {
         state.activePanel = ActiveEditorPanel.NONE
-        val nextId = (state.codeBlocks.maxOfOrNull { it.id } ?: 0L) + 1L
-        state.codeBlocks = state.codeBlocks + CodeBlockData(nextId, "")
+        if (viewModel.proFeatures.value.codeBlocksEnabled) {
+          val nextId = (state.codeBlocks.maxOfOrNull { it.id } ?: 0L) + 1L
+          state.codeBlocks = state.codeBlocks + CodeBlockData(nextId, "")
+        } else {
+          state.pendingProEnableFeature = "code"
+        }
+      },
+      onShareSelectedTextCard = {
+        val sel = state.contentField.selection
+        val txt = state.contentField.text
+        val start = sel.min.coerceIn(0, txt.length)
+        val end = sel.max.coerceIn(start, txt.length)
+        val passage = if (end > start) txt.substring(start, end).trim() else ""
+        if (passage.isNotEmpty()) {
+          formatting.dismissKeyboardAndSelection()
+          state.shareCardSelectedText = passage
+          state.showShareCardScreen = true
+        }
       },
       onSelectDurationMs = { durationMs ->
         state.expiresAt = if (durationMs <= 0L) 0L else System.currentTimeMillis() + durationMs
@@ -111,6 +164,7 @@ fun rememberNoteEditorDockedBarActions(
         state.activePanel = ActiveEditorPanel.NONE
       },
       onSelectColor = { state.color = it },
+      onRecordRecentNoteTintColor = { argb -> viewModel.recordRecentNoteTintColor(argb) },
       onSelectPattern = { state.backgroundPattern = it },
       onToggleReadMode = {
         state.activePanel = ActiveEditorPanel.NONE
@@ -245,20 +299,43 @@ fun rememberNoteEditorDockedBarActions(
       onHeading2 = { formatting.applyHeadingLevel(2) },
       onNormalText = { formatting.applyHeadingLevel(0) },
       onToggleInlineStyle = { formatting.toggleInlineRichStyle(it) },
-      onToggleInlinePopover = { state.showInlineBrushPopover = it },
+      onToggleInlinePopover = { expanded ->
+        state.showInlineBrushPopover = expanded
+        if (expanded) state.showInlineStampPicker = false
+      },
+      onToggleInlineStampPicker = { expanded ->
+        state.showInlineStampPicker = expanded
+        if (expanded) state.showInlineBrushPopover = false
+      },
+      onInlineSelectStrokeStyle = { state.selectedStrokeStyle = it },
+      onInlineSelectStamp = { stamp ->
+        state.activeStamp = stamp
+        if (stamp != null) state.showInlineStampPicker = false
+      },
+      onInlineStampSizeChange = { state.stampSizeNorm = it },
       onInlineStrokeSizeChange = { newSize ->
         state.toolStrokeSizes = state.toolStrokeSizes + (state.selectedTool to newSize)
       },
       onInlineSelectColor = { idx ->
         state.selectedColorIndex = idx
+        state.customDrawColorArgb = 0
         if (state.selectedTool == EditorDrawTool.ERASER) state.selectedTool = EditorDrawTool.PEN
       },
-      onInlineSelectTool = { state.selectedTool = it },
+      onInlineSelectCustomColor = { argb ->
+        state.customDrawColorArgb = argb
+        if (state.selectedTool == EditorDrawTool.ERASER) state.selectedTool = EditorDrawTool.PEN
+      },
+      onInlineRecordWheelColor = { argb -> viewModel.recordRecentWheelColor(argb) },
+      onInlineSelectTool = {
+        state.selectedTool = it
+        state.activeStamp = null
+      },
       onInlineUndo = {
         if (state.isAnnotatingOverNote) {
           if (state.overlayStrokes.isNotEmpty()) {
             state.undoneOverlayStrokes = state.undoneOverlayStrokes + state.overlayStrokes.last()
             state.overlayStrokes = state.overlayStrokes.dropLast(1)
+            state.persistNote()
           }
         } else {
           state.undoActiveDrawStroke()
@@ -269,14 +346,19 @@ fun rememberNoteEditorDockedBarActions(
           if (state.undoneOverlayStrokes.isNotEmpty()) {
             state.overlayStrokes = state.overlayStrokes + state.undoneOverlayStrokes.last()
             state.undoneOverlayStrokes = state.undoneOverlayStrokes.dropLast(1)
+            state.persistNote()
           }
         } else {
           state.redoActiveDrawStroke()
         }
       },
       onInlineClose = {
+        val wasAnnotating = state.isAnnotatingOverNote
         state.dismissInlineDrawFocus()
         state.isAnnotatingOverNote = false
+        if (wasAnnotating) {
+          state.persistNote()
+        }
       }
     )
   }

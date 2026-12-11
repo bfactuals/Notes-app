@@ -32,27 +32,24 @@ import androidx.compose.ui.unit.sp
 val VeilEasing = CubicBezierEasing(0.2f, 0.8f, 0.2f, 1f)
 
 data class VeilTypographyPrefs(
-  val fontSize: String = "medium", // "small", "medium", "large"
-  val fontStyle: String = "sans"   // "sans", "serif", "mono"
+  val fontSize: String = com.example.data.VeilPreferences.FONT_SIZE_MEDIUM, // "small", "medium", "large"
+  val fontStyle: String = com.example.data.VeilPreferences.FONT_STYLE_SANS  // "sans", "serif", "mono"
 ) {
   val scale: Float
-    get() = when (fontSize) {
-      "small" -> 0.88f
-      "large" -> 1.16f
+    get() = when (com.example.data.VeilPreferences.normalizeFontSize(fontSize)) {
+      com.example.data.VeilPreferences.FONT_SIZE_SMALL -> 0.88f
+      com.example.data.VeilPreferences.FONT_SIZE_LARGE -> 1.16f
       else -> 1f
     }
 
   val family: FontFamily
-    get() = when (fontStyle) {
-      "serif" -> FontFamily.Serif
-      "mono" -> FontFamily.Monospace
-      else -> InterFontFamily
-    }
+    get() = resolveVeilFontFamily(fontStyle)
 }
 
 val LocalVeilColors = staticCompositionLocalOf { LightVeilColors }
 val LocalReduceMotion = staticCompositionLocalOf { false }
 val LocalVeilTypographyPrefs = staticCompositionLocalOf { VeilTypographyPrefs() }
+val LocalVeilFontFamily = staticCompositionLocalOf<FontFamily> { VeilSansFontFamily }
 
 object VeilThemeTokens {
   val colors: VeilColors
@@ -70,13 +67,19 @@ object VeilThemeTokens {
     @ReadOnlyComposable
     get() = LocalVeilTypographyPrefs.current
 
+  val fontFamily: FontFamily
+    @Composable
+    @ReadOnlyComposable
+    get() = LocalVeilFontFamily.current
+
   val editorTitleStyle: TextStyle
     @Composable
     @ReadOnlyComposable
     get() {
       val prefs = LocalVeilTypographyPrefs.current
+      val family = LocalVeilFontFamily.current
       return VeilTextStyles.editorTitle.copy(
-        fontFamily = prefs.family,
+        fontFamily = family,
         fontSize = (26f * prefs.scale).sp,
         lineHeight = (32f * prefs.scale).sp
       )
@@ -87,8 +90,9 @@ object VeilThemeTokens {
     @ReadOnlyComposable
     get() {
       val prefs = LocalVeilTypographyPrefs.current
+      val family = LocalVeilFontFamily.current
       return VeilTextStyles.editorBody.copy(
-        fontFamily = prefs.family,
+        fontFamily = family,
         fontSize = (16f * prefs.scale).sp,
         lineHeight = (25.6f * prefs.scale).sp
       )
@@ -99,8 +103,9 @@ object VeilThemeTokens {
     @ReadOnlyComposable
     get() {
       val prefs = LocalVeilTypographyPrefs.current
+      val family = LocalVeilFontFamily.current
       return VeilTextStyles.cardTitle.copy(
-        fontFamily = prefs.family,
+        fontFamily = family,
         fontSize = (15f * prefs.scale).sp,
         lineHeight = (20f * prefs.scale).sp
       )
@@ -111,8 +116,9 @@ object VeilThemeTokens {
     @ReadOnlyComposable
     get() {
       val prefs = LocalVeilTypographyPrefs.current
+      val family = LocalVeilFontFamily.current
       return VeilTextStyles.cardBody.copy(
-        fontFamily = prefs.family,
+        fontFamily = family,
         fontSize = (14f * prefs.scale).sp,
         lineHeight = (20.3f * prefs.scale).sp
       )
@@ -123,8 +129,9 @@ object VeilThemeTokens {
     @ReadOnlyComposable
     get() {
       val prefs = LocalVeilTypographyPrefs.current
+      val family = LocalVeilFontFamily.current
       return VeilTextStyles.sectionLabel.copy(
-        fontFamily = prefs.family,
+        fontFamily = family,
         fontSize = (12f * prefs.scale).sp,
         lineHeight = (16f * prefs.scale).sp
       )
@@ -135,8 +142,9 @@ object VeilThemeTokens {
     @ReadOnlyComposable
     get() {
       val prefs = LocalVeilTypographyPrefs.current
+      val family = LocalVeilFontFamily.current
       return VeilTextStyles.meta.copy(
-        fontFamily = prefs.family,
+        fontFamily = family,
         fontSize = (12f * prefs.scale).sp,
         lineHeight = (16f * prefs.scale).sp
       )
@@ -147,8 +155,9 @@ object VeilThemeTokens {
     @ReadOnlyComposable
     get() {
       val prefs = LocalVeilTypographyPrefs.current
+      val family = LocalVeilFontFamily.current
       return VeilTextStyles.labelChip.copy(
-        fontFamily = prefs.family,
+        fontFamily = family,
         fontSize = (11f * prefs.scale).sp,
         lineHeight = (14f * prefs.scale).sp
       )
@@ -196,7 +205,13 @@ fun VeilTheme(
   val reduceMotion = rememberReduceMotion()
   val view = LocalView.current
   val typographyPrefs = remember(fontSize, fontStyle) {
-    VeilTypographyPrefs(fontSize = fontSize, fontStyle = fontStyle)
+    VeilTypographyPrefs(
+      fontSize = com.example.data.VeilPreferences.normalizeFontSize(fontSize),
+      fontStyle = com.example.data.VeilPreferences.normalizeFontStyle(fontStyle)
+    )
+  }
+  val activeFontFamily = remember(typographyPrefs.fontStyle) {
+    resolveVeilFontFamily(typographyPrefs.fontStyle)
   }
   val dynamicTypography = remember(typographyPrefs) {
     buildVeilTypography(typographyPrefs)
@@ -310,6 +325,7 @@ fun VeilTheme(
     LocalVeilColors provides animatedColors,
     LocalReduceMotion provides reduceMotion,
     LocalVeilTypographyPrefs provides typographyPrefs,
+    LocalVeilFontFamily provides activeFontFamily,
     LocalHapticFeedback provides controlledHaptic,
     LocalTextSelectionColors provides textSelectionColors
   ) {
@@ -317,7 +333,7 @@ fun VeilTheme(
       colorScheme = colorScheme,
       typography = dynamicTypography
     ) {
-      ProvideTextStyle(value = TextStyle(fontFamily = typographyPrefs.family)) {
+      ProvideTextStyle(value = TextStyle(fontFamily = activeFontFamily)) {
         content()
       }
     }

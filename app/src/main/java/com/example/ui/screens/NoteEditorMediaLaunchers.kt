@@ -28,6 +28,7 @@ class NoteEditorMediaController(
   val pickImages: () -> Unit,
   val requestCameraCapture: () -> Unit,
   val requestVoiceInput: () -> Unit,
+  val requestVoiceNoteRecording: () -> Unit,
   val applyReminderWithPermission: (Long) -> Unit,
   val requestNotificationPermission: ((Boolean) -> Unit) -> Unit
 )
@@ -41,6 +42,8 @@ fun rememberNoteEditorMediaController(
   isHdImage: Boolean = false,
   onAppendContentText: (String) -> Unit,
   onAddChecklistItem: (String) -> Unit,
+  onOpenVoiceRecorder: () -> Unit = {},
+  onImagesPickedForPreview: (List<android.net.Uri>) -> Unit = {},
   onImagesAdded: (List<String>) -> Unit,
   onSetReminderTime: (Long) -> Unit
 ): NoteEditorMediaController {
@@ -51,21 +54,15 @@ fun rememberNoteEditorMediaController(
   val latestIsChecklistMode by rememberUpdatedState(isChecklistMode)
   val latestOnAppendContentText by rememberUpdatedState(onAppendContentText)
   val latestOnAddChecklistItem by rememberUpdatedState(onAddChecklistItem)
+  val latestOnOpenVoiceRecorder by rememberUpdatedState(onOpenVoiceRecorder)
+  val latestOnImagesPickedForPreview by rememberUpdatedState(onImagesPickedForPreview)
   val latestOnImagesAdded by rememberUpdatedState(onImagesAdded)
 
   val pickImagesLauncher = rememberLauncherForActivityResult(
     contract = ActivityResultContracts.PickMultipleVisualMedia(maxItems = 10)
   ) { uris ->
     if (uris.isNotEmpty()) {
-      val hdSnapshot = latestIsHdImage
-      scope.launch {
-        val copied = uris.mapNotNull { uri ->
-          NoteImageHelper.copyUriToInternalStorage(context, uri, isHd = hdSnapshot)
-        }
-        if (copied.isNotEmpty()) {
-          latestOnImagesAdded(copied)
-        }
-      }
+      latestOnImagesPickedForPreview(uris)
     }
   }
 
@@ -151,22 +148,36 @@ fun rememberNoteEditorMediaController(
     }
   }
 
+  var pendingAudioActionIsRecord by remember { mutableStateOf(false) }
+
   val audioPermissionLauncher = rememberLauncherForActivityResult(
     contract = ActivityResultContracts.RequestPermission()
   ) { granted ->
-    if (granted) launchVoiceDictation() else {
+    if (granted) {
+      if (pendingAudioActionIsRecord) latestOnOpenVoiceRecorder() else launchVoiceDictation()
+    } else {
       scope.launch {
-        snackbarHostState.showSnackbar("Microphone permission is needed for voice dictation.")
+        snackbarHostState.showSnackbar("Microphone permission is needed for Voice.")
       }
     }
   }
 
   fun requestVoiceInput() {
+    pendingAudioActionIsRecord = false
     val hasPerm = ContextCompat.checkSelfPermission(
       context,
       Manifest.permission.RECORD_AUDIO
     ) == PackageManager.PERMISSION_GRANTED
     if (hasPerm) launchVoiceDictation() else audioPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+  }
+
+  fun requestVoiceNoteRecording() {
+    pendingAudioActionIsRecord = true
+    val hasPerm = ContextCompat.checkSelfPermission(
+      context,
+      Manifest.permission.RECORD_AUDIO
+    ) == PackageManager.PERMISSION_GRANTED
+    if (hasPerm) latestOnOpenVoiceRecorder() else audioPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
   }
 
   val notificationPermissionLauncher = rememberLauncherForActivityResult(
@@ -230,6 +241,7 @@ fun rememberNoteEditorMediaController(
       },
       requestCameraCapture = ::requestCameraCapture,
       requestVoiceInput = ::requestVoiceInput,
+      requestVoiceNoteRecording = ::requestVoiceNoteRecording,
       applyReminderWithPermission = ::applyReminderWithPermission,
       requestNotificationPermission = ::requestNotificationPermission
     )

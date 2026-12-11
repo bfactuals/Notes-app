@@ -45,9 +45,14 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.ui.components.LabelManagerSheet
 import com.example.ui.components.VeilIcons
 import com.example.ui.theme.VeilThemeTokens
 import com.example.viewmodel.VeilViewModel
+import com.example.viewmodel.deleteGlobalLabel
+import com.example.viewmodel.deleteTagGlobally
+import com.example.viewmodel.renameGlobalLabel
+import com.example.viewmodel.renameTagGlobally
 import com.example.viewmodel.setHapticFeedbackEnabled
 import com.example.viewmodel.setMoveTickedToBottom
 import com.example.viewmodel.setQuickIntentChipsOnLinkShare
@@ -126,21 +131,35 @@ fun SettingsGeneralCard(viewModel: VeilViewModel) {
   val showLockIconOnLockedCards by viewModel.showLockIconOnLockedCards.collectAsState()
   val moveTickedToBottom by viewModel.moveTickedToBottom.collectAsState()
   val hapticFeedbackEnabled by viewModel.hapticFeedbackEnabled.collectAsState()
+  val allLabels by viewModel.allLabels.collectAsState()
 
   var showManageTagsDialog by remember { mutableStateOf(false) }
+  var showManageLabelsSheet by remember { mutableStateOf(false) }
 
   if (showManageTagsDialog) {
     ManageIntentTagsDialog(
       tags = quickIntentTags,
       onUpdateTags = { updated -> viewModel.setQuickIntentTags(updated) },
+      onRenameTag = { oldTag, newTag -> viewModel.renameTagGlobally(oldTag, newTag) },
+      onDeleteTag = { deletedTag -> viewModel.deleteTagGlobally(deletedTag) },
       onDismiss = { showManageTagsDialog = false }
+    )
+  }
+
+  if (showManageLabelsSheet) {
+    LabelManagerSheet(
+      labels = allLabels,
+      onAddLabel = { label -> viewModel.addGlobalLabel(label) },
+      onRenameLabel = { oldLabel, newLabel -> viewModel.renameGlobalLabel(oldLabel, newLabel) },
+      onDeleteLabel = { label -> viewModel.deleteGlobalLabel(label) },
+      onDismiss = { showManageLabelsSheet = false }
     )
   }
 
   SettingsCardGroup {
     SettingsSwitchRow(
-      title = "Show Note Pills / Intent Chips",
-      subtitle = "Display label, reminder, and intent chips on cards",
+      title = "Show Labels on Cards",
+      subtitle = "Display label, reminder, and intent pills on Home cards",
       checked = showNotePills,
       onCheckedChange = {
         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -151,8 +170,8 @@ fun SettingsGeneralCard(viewModel: VeilViewModel) {
     )
     GeneralRowDivider()
     SettingsSwitchRow(
-      title = "Show Top Filter Tabs",
-      subtitle = "Show category tabs below the search bar",
+      title = "Show Category Bar",
+      subtitle = "Show label and category pills below the Home search bar",
       checked = showTopFilterTabs,
       onCheckedChange = {
         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -160,6 +179,15 @@ fun SettingsGeneralCard(viewModel: VeilViewModel) {
       },
       icon = { VeilIcons.GridOutline(tint = colors.text, size = 21.dp) },
       tag = "general_show_top_filter_tabs_switch"
+    )
+    GeneralRowDivider()
+    SettingsRow(
+      title = "Manage Labels",
+      subtitle = allLabels.take(4).joinToString(" · ").ifEmpty { "Create, rename, or remove note labels" },
+      icon = { VeilIcons.Tag(tint = colors.text, size = 21.dp) },
+      trailing = { VeilIcons.ChevronRight(tint = colors.muted, size = 18.dp) },
+      onClick = { showManageLabelsSheet = true },
+      tag = "general_manage_labels_row"
     )
     GeneralRowDivider()
     SettingsSwitchRow(
@@ -251,6 +279,8 @@ fun SettingsGeneralCard(viewModel: VeilViewModel) {
 private fun ManageIntentTagsDialog(
   tags: List<String>,
   onUpdateTags: (List<String>) -> Unit,
+  onRenameTag: (String, String) -> Unit,
+  onDeleteTag: (String) -> Unit,
   onDismiss: () -> Unit
 ) {
   val colors = VeilThemeTokens.colors
@@ -314,10 +344,8 @@ private fun ManageIntentTagsDialog(
                   TextButton(
                     onClick = {
                       val clean = editingText.trim()
-                      if (clean.isNotEmpty()) {
-                        val updated = tags.toMutableList()
-                        updated[index] = clean
-                        onUpdateTags(updated.distinctBy { it.lowercase() })
+                      if (clean.isNotEmpty() && !clean.equals(tag, ignoreCase = false)) {
+                        onRenameTag(tag, clean)
                       }
                       editingIndex = -1
                     },
@@ -357,7 +385,7 @@ private fun ManageIntentTagsDialog(
                   }
                   IconButton(
                     onClick = {
-                      onUpdateTags(tags.filterIndexed { i, _ -> i != index })
+                      onDeleteTag(tag)
                     },
                     modifier = Modifier
                       .size(48.dp)

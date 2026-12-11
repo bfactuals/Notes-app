@@ -16,7 +16,6 @@ import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -28,16 +27,21 @@ import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.unit.dp
+import com.example.ui.components.DrawingStampType
 import com.example.ui.components.EditorDrawTool
+import com.example.ui.components.EditorStrokeStyle
 import com.example.ui.components.FloatingDrawingToolbar
-import com.example.ui.components.InsertToolsPanel
+import com.example.ui.components.InsertMenuSheet
 import com.example.ui.components.NoteColorAndPatternPickerContent
 import com.example.ui.components.NoteEditorBottomBar
 import com.example.ui.components.NoteOverflowMenuPanel
 import com.example.ui.components.RichStyle
 import com.example.ui.components.RichTextFormattingBar
 import com.example.ui.components.SelfDestructQuickPopup
+import com.example.ui.components.VeilIcons
+import com.example.ui.components.tactilePress
 import com.example.ui.theme.VeilEasing
+import com.example.ui.theme.VeilTextStyles
 
 enum class ActiveEditorPanel {
   NONE,
@@ -61,9 +65,13 @@ class NoteEditorDockedBarActions(
   val onInlineDrawBox: () -> Unit,
   val onChecklist: () -> Unit,
   val onVoiceNote: () -> Unit,
+  val onDirectVoiceCapture: () -> Unit = onVoiceNote,
+  val onOpenMusic: () -> Unit = {},
   val onInsertCodeBlock: () -> Unit,
+  val onShareSelectedTextCard: () -> Unit = {},
   val onSelectDurationMs: (Long) -> Unit,
   val onSelectColor: (String) -> Unit,
+  val onRecordRecentNoteTintColor: (Int) -> Unit = {},
   val onSelectPattern: (String) -> Unit,
   val onToggleReadMode: () -> Unit,
   val onTogglePinNotification: () -> Unit,
@@ -82,8 +90,14 @@ class NoteEditorDockedBarActions(
   val onNormalText: () -> Unit,
   val onToggleInlineStyle: (String) -> Unit,
   val onToggleInlinePopover: (Boolean) -> Unit,
+  val onToggleInlineStampPicker: (Boolean) -> Unit = {},
+  val onInlineSelectStrokeStyle: (EditorStrokeStyle) -> Unit = {},
+  val onInlineSelectStamp: (DrawingStampType?) -> Unit = {},
+  val onInlineStampSizeChange: (Float) -> Unit = {},
   val onInlineStrokeSizeChange: (Float) -> Unit,
   val onInlineSelectColor: (Int) -> Unit,
+  val onInlineSelectCustomColor: (Int) -> Unit = {},
+  val onInlineRecordWheelColor: (Int) -> Unit = {},
   val onInlineSelectTool: (EditorDrawTool) -> Unit,
   val onInlineUndo: () -> Unit,
   val onInlineRedo: () -> Unit,
@@ -102,6 +116,7 @@ fun NoteEditorDockedBar(
   isInlineDrawActive: Boolean,
   isAnnotatingOverNote: Boolean = false,
   showInlineBrushPopover: Boolean,
+  showInlineStampPicker: Boolean = false,
   showTimerButton: Boolean,
   expiresAt: Long,
   nowTick: Long,
@@ -111,7 +126,11 @@ fun NoteEditorDockedBar(
   showVersionHistory: Boolean,
   versionCount: Int,
   showCodeBlockOption: Boolean,
+  drawingEnabled: Boolean = true,
   isHdImageEnabled: Boolean = false,
+  isMusicPlaying: Boolean = false,
+  hasSelectedText: Boolean = false,
+  showShareCardAction: Boolean = true,
   showPinNotificationOption: Boolean,
   isPinnedNotification: Boolean,
   showBiometricLockOption: Boolean,
@@ -122,7 +141,13 @@ fun NoteEditorDockedBar(
   slideOffsetPx: Int,
   strokePalette: List<Color>,
   selectedColorIndex: Int,
+  customColorArgb: Int = 0,
+  recentWheelColors: List<Int> = emptyList(),
+  recentNoteTintColors: List<Int> = emptyList(),
   selectedTool: EditorDrawTool,
+  selectedStrokeStyle: EditorStrokeStyle = EditorStrokeStyle.SOLID,
+  activeStamp: DrawingStampType? = null,
+  stampSizeNorm: Float = 0.16f,
   toolStrokeSizes: Map<EditorDrawTool, Float>,
   strokesCount: Int,
   canRedoStroke: Boolean,
@@ -136,14 +161,9 @@ fun NoteEditorDockedBar(
       .fillMaxWidth()
       .background(screenBg)
       .navigationBarsPadding()
-      .imePadding()
   ) {
     val isAnyDrawingActive = isInlineDrawActive || isAnnotatingOverNote
-    AnimatedVisibility(
-      visible = !isAnyDrawingActive,
-      enter = fadeIn(tween(if (reduceMotion) 0 else 180, easing = VeilEasing)),
-      exit = fadeOut(tween(if (reduceMotion) 0 else 140))
-    ) {
+    if (!isAnyDrawingActive) {
       Column(modifier = Modifier.fillMaxWidth()) {
         val sheetBorderColor = if (com.example.ui.theme.VeilThemeTokens.colors.isDark) {
           Color.White.copy(alpha = 0.10f)
@@ -162,20 +182,20 @@ fun NoteEditorDockedBar(
             shrinkVertically(tween(if (reduceMotion) 0 else 160)) +
             slideOutVertically(tween(if (reduceMotion) 0 else 130)) { it / 6 }
         ) {
-          InsertToolsPanel(
+          InsertMenuSheet(
             sheetBg = sheetSurfaceColor,
             tonalColor = tonalSurfaceColor,
-            showCodeBlockOption = showCodeBlockOption,
-            isHdImageEnabled = isHdImageEnabled,
-            onToggleHdImage = actions.onToggleHdImage,
-            onTakePhoto = actions.onTakePhoto,
+            isMusicPlaying = isMusicPlaying,
             onAddImage = actions.onAddImage,
+            onTakePhoto = actions.onTakePhoto,
             onFullPageDrawing = actions.onFullPageDrawing,
-            onDrawOverNote = actions.onDrawOverNote,
             onInlineDrawBox = actions.onInlineDrawBox,
+            onDrawOverNote = actions.onDrawOverNote,
             onChecklist = actions.onChecklist,
-            onVoiceNote = actions.onVoiceNote,
             onInsertCodeBlock = actions.onInsertCodeBlock,
+            onVoiceNote = actions.onVoiceNote,
+            onDirectVoiceCapture = actions.onDirectVoiceCapture,
+            onOpenMusic = actions.onOpenMusic,
             modifier = floatingSheetModifier
           )
         }
@@ -226,6 +246,8 @@ fun NoteEditorDockedBar(
             NoteColorAndPatternPickerContent(
               selectedColor = color,
               selectedPattern = backgroundPattern,
+              recentNoteTintColors = recentNoteTintColors,
+              onRecordRecentNoteTintColor = actions.onRecordRecentNoteTintColor,
               onSelectColor = actions.onSelectColor,
               onSelectPattern = actions.onSelectPattern
             )
@@ -296,6 +318,41 @@ fun NoteEditorDockedBar(
           )
         }
 
+        AnimatedVisibility(
+          visible = hasSelectedText && showShareCardAction && enableSharing && activePanel == ActiveEditorPanel.NONE && !isReadOnlyMode,
+          enter = fadeIn(tween(if (reduceMotion) 0 else 140)) + expandVertically(),
+          exit = fadeOut(tween(if (reduceMotion) 0 else 110)) + shrinkVertically()
+        ) {
+          Box(
+            modifier = Modifier
+              .fillMaxWidth()
+              .padding(start = 12.dp, end = 12.dp, bottom = 6.dp)
+          ) {
+            androidx.compose.foundation.layout.Row(
+              modifier = Modifier
+                .clip(RoundedCornerShape(20.dp))
+                .background(com.example.ui.theme.VeilThemeTokens.colors.accentContainer)
+                .border(1.dp, com.example.ui.theme.VeilThemeTokens.colors.accent.copy(alpha = 0.35f), RoundedCornerShape(20.dp))
+                .tactilePress(scaleDown = 0.95f, hapticOnClick = true) {
+                  actions.onShareSelectedTextCard()
+                }
+                .padding(horizontal = 14.dp, vertical = 8.dp),
+              verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
+              horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(6.dp)
+            ) {
+              VeilIcons.ImageOutline(
+                tint = com.example.ui.theme.VeilThemeTokens.colors.onAccentContainer,
+                size = 16.dp
+              )
+              androidx.compose.material3.Text(
+                text = "Share Card",
+                style = VeilTextStyles.labelChip.copy(fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold),
+                color = com.example.ui.theme.VeilThemeTokens.colors.onAccentContainer
+              )
+            }
+          }
+        }
+
         HorizontalDivider(
           color = sheetBorderColor,
           thickness = 1.dp
@@ -337,14 +394,28 @@ fun NoteEditorDockedBar(
       FloatingDrawingToolbar(
         strokePalette = strokePalette,
         selectedColorIndex = selectedColorIndex,
+        customColorArgb = customColorArgb,
+        recentWheelColors = recentWheelColors,
         selectedTool = selectedTool,
+        selectedStrokeStyle = selectedStrokeStyle,
         strokeSizeDp = toolStrokeSizes[selectedTool] ?: selectedTool.defaultSize,
+        activeStamp = activeStamp,
+        stampSizeNorm = stampSizeNorm,
         isPopoverExpanded = showInlineBrushPopover,
+        isStampPickerExpanded = showInlineStampPicker,
+        showStampsButton = !isAnnotatingOverNote,
+        containerBg = sheetSurfaceColor,
         onTogglePopover = actions.onToggleInlinePopover,
+        onToggleStampPicker = actions.onToggleInlineStampPicker,
+        onSelectStrokeStyle = actions.onInlineSelectStrokeStyle,
+        onSelectStamp = actions.onInlineSelectStamp,
+        onStampSizeChange = actions.onInlineStampSizeChange,
         onStrokeSizeChange = actions.onInlineStrokeSizeChange,
         canUndo = strokesCount > 0,
         canRedo = canRedoStroke,
         onSelectColor = actions.onInlineSelectColor,
+        onSelectCustomColor = actions.onInlineSelectCustomColor,
+        onRecordWheelColor = actions.onInlineRecordWheelColor,
         onSelectTool = actions.onInlineSelectTool,
         onUndo = actions.onInlineUndo,
         onRedo = actions.onInlineRedo,

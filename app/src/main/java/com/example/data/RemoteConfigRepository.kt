@@ -11,7 +11,15 @@ class RemoteConfigRepository(
   private val preferences: VeilPreferences
 ) {
   companion object {
-    const val AUTO_REFRESH_COOLDOWN_MS = 5L * 60L * 1000L // 5 minutes rate limit
+    private const val COPIED_MASTER_GIST_RAW_URL =
+      "githubusercontent.com/bfactuals/a5cb4da843bf0e2e28edaf3fb155a6ed/raw/a88eac3082cf0c830d6934723479a2f3e9cf9fb9/veil_remote_config.json"
+
+    // Automatically normalized to:
+    // https://gist.githubusercontent.com/bfactuals/a5cb4da843bf0e2e28edaf3fb155a6ed/raw/veil_remote_config.json
+    val MASTER_GIST_CONFIG_URL: String =
+      RemoteConfigValidator.normalizeGistRawUrl(COPIED_MASTER_GIST_RAW_URL)
+
+    const val AUTO_REFRESH_COOLDOWN_MS = 15L * 60L * 1000L // 15-minute cache TTL
     private const val MAX_JSON_BYTES = 256 * 1024 // 256 KB safety cap
     private const val CONNECT_TIMEOUT_MS = 8_000
     private const val READ_TIMEOUT_MS = 10_000
@@ -19,22 +27,21 @@ class RemoteConfigRepository(
   }
 
   suspend fun loadCachedConfig(): RemoteConfig {
-    val cachedRaw = preferences.getCachedRemoteConfigJson()
-    var cfg = if (cachedRaw.isNotBlank()) {
-      RemoteConfigParser.parseConfig(cachedRaw) ?: RemoteConfig()
-    } else {
-      RemoteConfig()
-    }
     val cachedGist = preferences.getCachedGistConfigJson()
     if (cachedGist.isNotBlank()) {
-      cfg = RemoteConfigParser.mergeGistOverlay(cfg, cachedGist)
+      RemoteConfigParser.parseConfig(cachedGist)?.let { return it }
     }
-    return cfg
+    val cachedRaw = preferences.getCachedRemoteConfigJson()
+    if (cachedRaw.isNotBlank()) {
+      RemoteConfigParser.parseConfig(cachedRaw)?.let { return it }
+    }
+    return RemoteConfig()
   }
 
   /**
-   * Fetches config.json (plus optional lightweight Gist JSON) with rate-limiting (bypassed when force = true).
-   * On success, validates & caches locally. On error/offline, silently falls back to cache or safe defaults.
+   * Fetches the master GitHub Gist JSON (commit-hash stripped so it always fetches latest revision)
+   * with a 15-minute cache TTL (bypassed when force = true on app launch or manual refresh).
+   * On error/offline, silently falls back to local cache or built-in offline defaults.
    */
   suspend fun fetchConfig(force: Boolean): Pair<RemoteConfig, Boolean> = withContext(Dispatchers.IO) {
     val cached = loadCachedConfig()
@@ -46,61 +53,29 @@ class RemoteConfigRepository(
       }
     }
 
-    val raw = fetchUtf8Safely(AppIntegrityGuard.configEndpoint())
-    var parsed = if (raw != null) {
-      val p = RemoteConfigParser.parseConfig(raw)
-      if (p != null) {
-        preferences.saveCachedRemoteConfig(raw, now)
-        p
-      } else cached
-    } else cached
-
-    var gistUpdated = false
-    if (parsed.gistUrl.isNotEmpty()) {
-      val gistRaw = fetchUtf8Safely(parsed.gistUrl)
-      if (gistRaw != null) {
+    val masterUrl = MASTER_GIST_CONFIG_URL
+    val gistRaw = if (masterUrl.isNotEmpty()) fetchUtf8Safely(masterUrl) else null
+    if (gistRaw != null) {
+      val parsed = RemoteConfigParser.parseConfig(gistRaw)
+      if (parsed != null) {
         preferences.saveCachedGistConfig(gistRaw)
-        parsed = RemoteConfigParser.mergeGistOverlay(parsed, gistRaw)
-        gistUpdated = true
-      } else {
-        val cachedGist = preferences.getCachedGistConfigJson()
-        if (cachedGist.isNotBlank()) {
-          parsed = RemoteConfigParser.mergeGistOverlay(parsed, cachedGist)
-        }
-      }
-    } else {
-      val cachedGist = preferences.getCachedGistConfigJson()
-      if (cachedGist.isNotBlank()) {
-        parsed = RemoteConfigParser.mergeGistOverlay(parsed, cachedGist)
+        preferences.saveCachedRemoteConfig(gistRaw, now)
+        return@withContext parsed to true
       }
     }
 
-    parsed to (raw != null || gistUpdated)
+    cached to false
   }
 
   /**
-   * Fetches version.json separately. Returns null silently if offline, rate-limited, or malformed.
+   * Resolves version update info from the master Gist's `app_update` block first,
+   * falling back to cached legacy version info only if absent.
    */
   suspend fun fetchVersionInfo(force: Boolean): RemoteVersionInfo? = withContext(Dispatchers.IO) {
-    val now = System.currentTimeMillis()
-    if (!force) {
-      val lastFetch = preferences.getLastVersionFetchMs()
-      if (lastFetch > 0L && (now - lastFetch) < AUTO_REFRESH_COOLDOWN_MS) {
-        val cachedRaw = preferences.getCachedVersionJson()
-        return@withContext if (cachedRaw.isNotBlank()) RemoteConfigParser.parseVersionInfo(cachedRaw) else null
-      }
-    }
-
-    val raw = fetchUtf8Safely(AppIntegrityGuard.versionEndpoint())
-    if (raw != null) {
-      val parsed = RemoteConfigParser.parseVersionInfo(raw)
-      if (parsed != null) {
-        preferences.saveCachedVersionInfo(raw, now)
-        return@withContext parsed
-      }
-    }
-    val cachedRaw = preferences.getCachedVersionJson()
-    if (cachedRaw.isNotBlank()) RemoteConfigParser.parseVersionInfo(cachedRaw) else null
+    val cfg = loadCachedConfig()
+    val gistUpdate = cfg.appUpdate.toRemoteVersionInfo()
+    if (gistUpdate != null) return@withContext gistUpdate
+    null
   }
 
   /**

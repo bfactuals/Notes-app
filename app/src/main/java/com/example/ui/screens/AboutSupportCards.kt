@@ -20,22 +20,29 @@ import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import coil.request.CachePolicy
 import coil.request.ImageRequest
 import com.example.BuildConfig
+import com.example.data.LinkPlatform
 import com.example.data.NoteImageHelper
 import com.example.data.RemoteConfig
 import com.example.data.RemoteConfigValidator
 import com.example.data.RemoteVersionInfo
+import com.example.data.SocialLinksConfig
+import com.example.ui.components.LinkPlatformIcons
 import com.example.ui.components.VeilIcons
 import com.example.ui.components.openSafeSupportEmail
 import com.example.ui.components.tactilePress
 import com.example.ui.theme.VeilTextStyles
 import com.example.ui.theme.VeilThemeTokens
+import java.io.File
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
 
@@ -45,12 +52,17 @@ fun AboutSupportCreatorCard(
   remoteConfig: RemoteConfig,
   availableUpdate: RemoteVersionInfo?,
   context: Context,
+  customLogoPath: String = "",
+  onPickCustomLogo: () -> Unit = {},
   onShowChangelog: () -> Unit,
   onReopenUpdate: () -> Unit,
   onOpenUrl: (String) -> Unit = {}
 ) {
   val colors = VeilThemeTokens.colors
-  var avatarLoadFailed by remember(remoteConfig.about.avatarUrl) { mutableStateOf(false) }
+  var avatarLoadFailed by remember(remoteConfig.about.avatarUrl, customLogoPath) { mutableStateOf(false) }
+  val customLogoFile = remember(customLogoPath) {
+    customLogoPath.takeIf { it.isNotBlank() }?.let { File(it) }?.takeIf { it.exists() }
+  }
   val cardShape = RoundedCornerShape(20.dp)
 
   Column(
@@ -72,10 +84,26 @@ fun AboutSupportCreatorCard(
           .size(56.dp)
           .clip(CircleShape)
           .background(colors.accentSoft)
-          .border(1.5.dp, colors.accent.copy(alpha = 0.4f), CircleShape),
+          .border(1.5.dp, colors.accent.copy(alpha = 0.4f), CircleShape)
+          .tactilePress(scaleDown = 0.92f, hapticOnClick = true, role = Role.Button) {
+            onPickCustomLogo()
+          }
+          .semantics { contentDescription = "Change app logo" }
+          .testTag("about_custom_logo_button"),
         contentAlignment = Alignment.Center
       ) {
-        if (avatarUrl.isNotEmpty() && !avatarLoadFailed) {
+        if (customLogoFile != null && !avatarLoadFailed) {
+          AsyncImage(
+            model = ImageRequest.Builder(context)
+              .data(customLogoFile)
+              .crossfade(true)
+              .build(),
+            contentDescription = "Custom app logo",
+            contentScale = ContentScale.Crop,
+            onError = { avatarLoadFailed = true },
+            modifier = Modifier.fillMaxSize()
+          )
+        } else if (avatarUrl.isNotEmpty() && !avatarLoadFailed) {
           AsyncImage(
             model = ImageRequest.Builder(context)
               .data(avatarUrl)
@@ -138,7 +166,7 @@ fun AboutSupportCreatorCard(
       ) {
         VeilIcons.SparklesOutline(tint = colors.onAccentContainer, size = 16.dp)
         Text(
-          text = "What's New / Changelog",
+          text = "What's New",
           style = VeilTextStyles.labelChip.copy(fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold),
           color = colors.onAccentContainer
         )
@@ -202,6 +230,11 @@ fun AboutSupportCreatorCard(
   }
 }
 
+private data class AboutSocialChip(
+  val label: String,
+  val url: String,
+  val platform: LinkPlatform? = null
+)
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -214,44 +247,116 @@ fun AboutSupportConnectCard(
   onOpenUrl: (String) -> Unit
 ) {
   val colors = VeilThemeTokens.colors
-  val socialChips = buildList {
-    if (remoteConfig.socialLinks.website.isNotEmpty()) add("Website" to remoteConfig.socialLinks.website)
-    if (remoteConfig.socialLinks.instagram.isNotEmpty()) add("Instagram" to remoteConfig.socialLinks.instagram)
-    if (remoteConfig.socialLinks.telegram.isNotEmpty()) add("Telegram" to remoteConfig.socialLinks.telegram)
-    if (remoteConfig.socialLinks.youtube.isNotEmpty()) add("YouTube" to remoteConfig.socialLinks.youtube)
-    remoteConfig.socialLinks.customLinks.forEach { item ->
-      if (item.enabled && item.label.isNotBlank() && item.url.isNotEmpty()) {
-        add(item.label to item.url)
+  val telegramUrl = remoteConfig.remoteControls.telegramUrl
+    .ifBlank { remoteConfig.socialLinks.telegram }
+    .ifBlank { "https://t.me/bfactuals" }
+  val instagramUrl = remoteConfig.socialLinks.instagram
+    .ifBlank { "https://instagram.com/bfactuals" }
+  val githubUrl = remoteConfig.remoteControls.githubUrl
+    .ifBlank { remoteConfig.socialLinks.githubRepo }
+    .ifBlank { SocialLinksConfig.DEFAULT_GITHUB_REPO }
+  val websiteUrl = remoteConfig.remoteControls.websiteUrl
+    .ifBlank { remoteConfig.socialLinks.website }
+
+  val socialChips = remember(telegramUrl, instagramUrl, githubUrl, websiteUrl, remoteConfig.socialLinks) {
+    buildList {
+      add(AboutSocialChip("Telegram", telegramUrl, LinkPlatform.TELEGRAM))
+      add(AboutSocialChip("Instagram", instagramUrl, LinkPlatform.INSTAGRAM))
+      add(AboutSocialChip("GitHub", githubUrl, LinkPlatform.GITHUB))
+      if (websiteUrl.isNotEmpty()) add(AboutSocialChip("Website", websiteUrl, LinkPlatform.WEB))
+      if (remoteConfig.socialLinks.youtube.isNotEmpty()) {
+        add(AboutSocialChip("YouTube", remoteConfig.socialLinks.youtube, LinkPlatform.YOUTUBE))
       }
-    }
+      remoteConfig.socialLinks.customLinks.forEach { item ->
+        if (item.enabled && item.label.isNotBlank() && item.url.isNotEmpty()) {
+          add(AboutSocialChip(item.label.trim(), item.url, null))
+        }
+      }
+    }.distinctBy { it.label.trim().lowercase() }
   }
 
   if (socialChips.isNotEmpty()) {
-    FlowRow(
+    val primarySocials = socialChips.take(3)
+    val extraSocials = socialChips.drop(3)
+
+    Row(
       horizontalArrangement = Arrangement.spacedBy(8.dp),
-      verticalArrangement = Arrangement.spacedBy(8.dp),
-      modifier = Modifier.fillMaxWidth().padding(bottom = 14.dp)
+      verticalAlignment = Alignment.CenterVertically,
+      modifier = Modifier
+        .fillMaxWidth()
+        .padding(bottom = if (extraSocials.isEmpty()) 14.dp else 8.dp)
     ) {
-      socialChips.forEach { (label, url) ->
+      primarySocials.forEach { chip ->
         Row(
           modifier = Modifier
+            .weight(1f)
+            .height(48.dp)
             .clip(RoundedCornerShape(14.dp))
             .background(colors.surface)
             .border(1.dp, colors.accentSoft, RoundedCornerShape(14.dp))
             .tactilePress(scaleDown = 0.96f, hapticOnClick = true, role = Role.Button) {
-              onOpenUrl(url)
+              onOpenUrl(chip.url)
             }
-            .padding(horizontal = 14.dp, vertical = 10.dp)
-            .testTag("social_link_${label.lowercase().replace(" ", "_")}"),
+            .padding(horizontal = 8.dp)
+            .testTag("social_link_${chip.label.lowercase().replace(" ", "_")}"),
           verticalAlignment = Alignment.CenterVertically,
-          horizontalArrangement = Arrangement.spacedBy(6.dp)
+          horizontalArrangement = Arrangement.spacedBy(5.dp, Alignment.CenterHorizontally)
         ) {
+          if (chip.platform != null) {
+            LinkPlatformIcons.PlatformIcon(
+              platform = chip.platform,
+              tint = colors.accent,
+              size = 15.dp
+            )
+          }
           Text(
-            text = label,
-            style = VeilTextStyles.cardTitle.copy(fontSize = 13.5.sp),
-            color = colors.text
+            text = chip.label,
+            style = VeilTextStyles.cardTitle.copy(fontSize = 12.5.sp),
+            color = colors.text,
+            maxLines = 1,
+            softWrap = false,
+            overflow = TextOverflow.Ellipsis
           )
-          VeilIcons.ExternalLinkOutline(tint = colors.muted, size = 14.dp)
+        }
+      }
+    }
+
+    if (extraSocials.isNotEmpty()) {
+      FlowRow(
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+        modifier = Modifier.fillMaxWidth().padding(bottom = 14.dp)
+      ) {
+        extraSocials.forEach { chip ->
+          Row(
+            modifier = Modifier
+              .clip(RoundedCornerShape(14.dp))
+              .background(colors.surface)
+              .border(1.dp, colors.accentSoft, RoundedCornerShape(14.dp))
+              .tactilePress(scaleDown = 0.96f, hapticOnClick = true, role = Role.Button) {
+                onOpenUrl(chip.url)
+              }
+              .padding(horizontal = 13.dp, vertical = 10.dp)
+              .testTag("social_link_${chip.label.lowercase().replace(" ", "_")}"),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(7.dp)
+          ) {
+            if (chip.platform != null) {
+              LinkPlatformIcons.PlatformIcon(
+                platform = chip.platform,
+                tint = colors.accent,
+                size = 16.dp
+              )
+            }
+            Text(
+              text = chip.label,
+              style = VeilTextStyles.cardTitle.copy(fontSize = 13.sp),
+              color = colors.text,
+              maxLines = 1,
+              overflow = TextOverflow.Ellipsis
+            )
+            VeilIcons.ExternalLinkOutline(tint = colors.muted, size = 13.dp)
+          }
         }
       }
     }

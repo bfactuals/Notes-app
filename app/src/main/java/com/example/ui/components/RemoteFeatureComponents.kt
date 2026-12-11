@@ -150,7 +150,7 @@ fun HomeAnnouncementBanner(
             horizontalArrangement = Arrangement.spacedBy(4.dp)
           ) {
             Text(
-              text = "Learn more",
+              text = announcement.buttonText.ifBlank { "Learn more" },
               style = VeilTextStyles.labelChip.copy(fontWeight = FontWeight.SemiBold),
               color = colors.accent
             )

@@ -43,6 +43,7 @@ import androidx.compose.ui.unit.dp
 import com.example.data.ChecklistItemData
 import com.example.ui.components.VeilIcons
 import com.example.ui.components.tactilePress
+import com.example.ui.theme.LocalVeilFontFamily
 import com.example.ui.theme.VeilEasing
 import com.example.ui.theme.VeilTextStyles
 import com.example.ui.theme.VeilThemeTokens
@@ -62,6 +63,7 @@ fun NoteEditorChecklistSection(
   modifier: Modifier = Modifier
 ) {
   val colors = VeilThemeTokens.colors
+  val activeFontFamily = LocalVeilFontFamily.current
   val reduceMotion = VeilThemeTokens.reduceMotion
   val haptic = LocalHapticFeedback.current
   val scope = rememberCoroutineScope()
@@ -190,7 +192,11 @@ fun NoteEditorChecklistSection(
           if (isReadOnlyMode) {
             Text(
               text = item.text,
-              style = VeilThemeTokens.editorBodyStyle.copy(color = textColor),
+              fontFamily = activeFontFamily,
+              style = VeilThemeTokens.editorBodyStyle.copy(
+                color = textColor,
+                fontFamily = activeFontFamily
+              ),
               onTextLayout = { textLayout = it },
               modifier = Modifier
                 .weight(1f)
@@ -200,7 +206,10 @@ fun NoteEditorChecklistSection(
             BasicTextField(
               value = item.text,
               onValueChange = { onUpdateChecklistItem(item.id, it) },
-              textStyle = VeilThemeTokens.editorBodyStyle.copy(color = textColor),
+              textStyle = VeilThemeTokens.editorBodyStyle.copy(
+                color = textColor,
+                fontFamily = activeFontFamily
+              ),
               cursorBrush = SolidColor(colors.accent),
               onTextLayout = { textLayout = it },
               decorationBox = { inner ->
@@ -208,7 +217,8 @@ fun NoteEditorChecklistSection(
                   if (item.text.isEmpty()) {
                     Text(
                       text = "List item",
-                      style = VeilThemeTokens.editorBodyStyle,
+                      fontFamily = activeFontFamily,
+                      style = VeilThemeTokens.editorBodyStyle.copy(fontFamily = activeFontFamily),
                       color = colors.muted.copy(alpha = 0.5f)
                     )
                   }
@@ -249,7 +259,12 @@ fun NoteEditorChecklistSection(
         horizontalArrangement = Arrangement.spacedBy(8.dp)
       ) {
         VeilIcons.Plus(tint = colors.accent, size = 18.dp)
-        Text("Add item", style = VeilTextStyles.cardBody, color = colors.accent)
+        Text(
+          text = "Add item",
+          fontFamily = activeFontFamily,
+          style = VeilThemeTokens.cardBodyStyle.copy(fontFamily = activeFontFamily),
+          color = colors.accent
+        )
       }
     }
   }

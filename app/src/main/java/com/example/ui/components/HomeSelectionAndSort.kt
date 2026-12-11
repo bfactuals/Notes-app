@@ -85,12 +85,12 @@ fun SortOrderMenuButton(
       Row(
         modifier = Modifier
           .fillMaxWidth()
-          .defaultMinSize(minWidth = 220.dp, minHeight = 48.dp)
+          .defaultMinSize(minWidth = 172.dp, minHeight = 46.dp)
           .clickable {
             expanded = false
             onSelectSort("custom")
           }
-          .padding(horizontal = 16.dp, vertical = 10.dp)
+          .padding(horizontal = 14.dp, vertical = 10.dp)
           .testTag("sort_option_custom"),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween
@@ -107,7 +107,7 @@ fun SortOrderMenuButton(
         }
       }
 
-      // Row 2: Created + inline Newest ↓ / Oldest ↑ toggle
+      // Row 2: Created + compact inline ↑/↓ direction button
       SortDirectionRow(
         label = "Created",
         active = isCreated,
@@ -129,7 +129,7 @@ fun SortOrderMenuButton(
         }
       )
 
-      // Row 3: Modified + inline Newest ↓ / Oldest ↑ toggle
+      // Row 3: Modified + compact inline ↑/↓ direction button
       SortDirectionRow(
         label = "Modified",
         active = isModified,
@@ -165,44 +165,44 @@ private fun SortDirectionRow(
   onToggleDirection: () -> Unit
 ) {
   val colors = VeilThemeTokens.colors
-  val pillShape = RoundedCornerShape(12.dp)
+  val btnShape = RoundedCornerShape(10.dp)
   Row(
     modifier = Modifier
       .fillMaxWidth()
-      .defaultMinSize(minWidth = 220.dp, minHeight = 48.dp)
+      .defaultMinSize(minWidth = 172.dp, minHeight = 46.dp)
       .clickable(onClick = onSelectRow)
-      .padding(start = 16.dp, end = 12.dp, top = 8.dp, bottom = 8.dp)
+      .padding(start = 14.dp, end = 10.dp, top = 7.dp, bottom = 7.dp)
       .testTag(rowTag),
     verticalAlignment = Alignment.CenterVertically,
-    horizontalArrangement = Arrangement.spacedBy(12.dp)
+    horizontalArrangement = Arrangement.SpaceBetween
   ) {
     Text(
       text = label,
       style = VeilThemeTokens.cardBodyStyle.copy(
         fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal
       ),
-      color = if (active) colors.accent else colors.text,
-      modifier = Modifier.weight(1f)
+      color = if (active) colors.accent else colors.text
     )
     Box(
       modifier = Modifier
-        .height(30.dp)
-        .clip(pillShape)
+        .size(32.dp)
+        .clip(btnShape)
         .background(if (active) colors.accentContainer else colors.bg)
         .border(
           width = 1.dp,
           color = if (active) colors.accent.copy(alpha = 0.45f) else colors.hiddenBorder.copy(alpha = 0.35f),
-          shape = pillShape
+          shape = btnShape
         )
-        .tactilePress(scaleDown = 0.92f, hapticOnClick = true, onClick = onToggleDirection)
-        .padding(horizontal = 10.dp)
+        .tactilePress(scaleDown = 0.9f, hapticOnClick = true, onClick = onToggleDirection)
+        .semantics { contentDescription = if (isOldest) "$label oldest first" else "$label newest first" }
         .testTag(toggleTag),
       contentAlignment = Alignment.Center
     ) {
       Text(
-        text = if (isOldest) "Oldest ↑" else "Newest ↓",
+        text = if (isOldest) "↑" else "↓",
         style = VeilThemeTokens.labelChipStyle.copy(
-          fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal
+          fontSize = 14.sp,
+          fontWeight = FontWeight.Bold
         ),
         color = if (active) colors.onAccentContainer else colors.muted
       )

@@ -54,6 +54,7 @@ fun NoteEditorTopBar(
   screenBg: Color,
   tonalSurfaceColor: Color,
   isColoredNote: Boolean,
+  enableSharing: Boolean = true,
   findMatchCount: Int,
   haptic: androidx.compose.ui.hapticfeedback.HapticFeedback,
   onBack: () -> Unit,
@@ -61,32 +62,48 @@ fun NoteEditorTopBar(
 ) {
   NoteEditorTopBar(
     noteId = state.effectiveNoteId,
-    isReadOnlyMode = state.isReadOnlyMode,
+    isReadOnlyMode = state.isReadOnlyMode || state.isViewOnce,
+    isViewOnce = state.isViewOnce,
     isAnnotatingOverNote = state.isAnnotatingOverNote,
+    hasOverlayStrokes = state.overlayStrokes.isNotEmpty(),
+    onClearOverlay = {
+      state.overlayStrokes = emptyList()
+      state.undoneOverlayStrokes = emptyList()
+      state.persistNote()
+    },
     onDoneAnnotating = {
       state.isAnnotatingOverNote = false
       state.showInlineBrushPopover = false
+      state.persistNote()
     },
     onToggleReadOnlyMode = {
+      if (state.isViewOnce) return@NoteEditorTopBar
       val nextRead = !state.isReadOnlyMode
       state.isReadOnlyMode = nextRead
       if (nextRead) {
         formatting.dismissKeyboardAndSelection()
         state.showFormatBar = false
         state.selectedImagePath = null
+        state.selectedDrawBlockId = null
         state.isCropPanActive = false
         state.dismissInlineDrawFocus()
         state.isAnnotatingOverNote = false
       }
     },
-    showTextUndoRedo = !state.isReadOnlyMode && !state.isAnnotatingOverNote && (state.isBodyFocused || state.textUndoStack.isNotEmpty() || state.textRedoStack.isNotEmpty()),
+    showTextUndoRedo = !state.isViewOnce && !state.isReadOnlyMode && !state.isAnnotatingOverNote && (state.isBodyFocused || state.textUndoStack.isNotEmpty() || state.textRedoStack.isNotEmpty()),
     canUndoText = state.textUndoStack.isNotEmpty(),
     canRedoText = state.textRedoStack.isNotEmpty(),
     onUndoText = { formatting.performTextUndo() },
     onRedoText = { formatting.performTextRedo() },
+    enableSharing = enableSharing && !state.isViewOnce,
+    onShareClick = {
+      state.activePanel = ActiveEditorPanel.NONE
+      state.showShareSheet = true
+    },
     isPinned = state.isPinned,
     onTogglePin = { state.isPinned = !state.isPinned },
     onStealthVaultHold = {
+      if (state.isViewOnce) return@NoteEditorTopBar
       val nextHidden = !state.isHidden
       state.isHidden = nextHidden
       state.persistNote(overrideHidden = nextHidden)
@@ -94,7 +111,9 @@ fun NoteEditorTopBar(
     },
     onBack = {
       haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-      state.persistNote()
+      if (!state.isViewOnce) {
+        state.persistNote()
+      }
       onBack()
     },
     showFindBar = state.showFindBar,
@@ -120,7 +139,10 @@ fun NoteEditorTopBar(
 fun NoteEditorTopBar(
   noteId: Long,
   isReadOnlyMode: Boolean,
+  isViewOnce: Boolean = false,
   isAnnotatingOverNote: Boolean = false,
+  hasOverlayStrokes: Boolean = false,
+  onClearOverlay: () -> Unit = {},
   onDoneAnnotating: () -> Unit = {},
   onToggleReadOnlyMode: () -> Unit,
   showTextUndoRedo: Boolean,
@@ -128,6 +150,8 @@ fun NoteEditorTopBar(
   canRedoText: Boolean,
   onUndoText: () -> Unit,
   onRedoText: () -> Unit,
+  enableSharing: Boolean = true,
+  onShareClick: () -> Unit = {},
   isPinned: Boolean,
   onTogglePin: () -> Unit,
   onStealthVaultHold: () -> Unit,
@@ -149,10 +173,14 @@ fun NoteEditorTopBar(
   val haptic = LocalHapticFeedback.current
   val scope = rememberCoroutineScope()
   val isLightSurface = screenBg.luminance() > 0.45f
-  val surfaceInk = if (isLightSurface) Color(0xFF1B1B2F) else Color(0xFFEDEDF7)
+  val surfaceInk = if (isColoredNote) {
+    if (isLightSurface) Color(0xFF181826) else Color(0xFFF6F6FC)
+  } else {
+    colors.text
+  }
   val pinnedPillBg = if (isColoredNote) surfaceInk else colors.accent
   val pinnedIconTint = if (isColoredNote) {
-    if (isLightSurface) Color.White else Color(0xFF1B1B2F)
+    if (isLightSurface) Color.White else Color(0xFF181826)
   } else {
     colors.onAccent
   }
@@ -174,7 +202,7 @@ fun NoteEditorTopBar(
           .semantics { contentDescription = "Navigate back" }
           .testTag("editor_back_button")
       ) {
-        VeilIcons.ArrowBack(tint = colors.text, size = 24.dp)
+        VeilIcons.ArrowBack(tint = surfaceInk, size = 24.dp)
       }
 
       Spacer(modifier = Modifier.weight(1f))
@@ -185,23 +213,41 @@ fun NoteEditorTopBar(
         exit = fadeOut(tween(120))
       ) {
         Row(
-          modifier = Modifier
-            .padding(end = 8.dp)
-            .clip(RoundedCornerShape(12.dp))
-            .background(activePillBg)
-            .tactilePress(scaleDown = 0.94f, hapticOnClick = true, onClick = onDoneAnnotating)
-            .padding(horizontal = 10.dp, vertical = 7.dp)
-            .testTag("annotate_done_pill"),
+          horizontalArrangement = Arrangement.spacedBy(6.dp),
           verticalAlignment = Alignment.CenterVertically,
-          horizontalArrangement = Arrangement.spacedBy(5.dp)
+          modifier = Modifier.padding(end = 8.dp)
         ) {
-          VeilIcons.Highlighter(tint = activeLabelTint, size = 15.dp)
-          Text("Drawing · Done", style = VeilTextStyles.labelChip, color = activeLabelTint)
+          if (hasOverlayStrokes) {
+            Row(
+              modifier = Modifier
+                .clip(RoundedCornerShape(12.dp))
+                .background(colors.doodlePink.copy(alpha = 0.14f))
+                .tactilePress(scaleDown = 0.94f, hapticOnClick = true, onClick = onClearOverlay)
+                .padding(horizontal = 10.dp, vertical = 7.dp)
+                .testTag("annotate_clear_pill"),
+              verticalAlignment = Alignment.CenterVertically
+            ) {
+              Text("Clear", style = VeilTextStyles.labelChip, color = colors.doodlePink)
+            }
+          }
+          Row(
+            modifier = Modifier
+              .clip(RoundedCornerShape(12.dp))
+              .background(activePillBg)
+              .tactilePress(scaleDown = 0.94f, hapticOnClick = true, onClick = onDoneAnnotating)
+              .padding(horizontal = 10.dp, vertical = 7.dp)
+              .testTag("annotate_done_pill"),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(5.dp)
+          ) {
+            VeilIcons.Highlighter(tint = activeLabelTint, size = 15.dp)
+            Text("Done", style = VeilTextStyles.labelChip, color = activeLabelTint)
+          }
         }
       }
 
       AnimatedVisibility(
-        visible = isReadOnlyMode,
+        visible = isReadOnlyMode && !isViewOnce,
         enter = fadeIn(tween(150)),
         exit = fadeOut(tween(120))
       ) {
@@ -244,7 +290,7 @@ fun NoteEditorTopBar(
             contentAlignment = Alignment.Center
           ) {
             VeilIcons.Undo(
-              tint = if (canUndoText) colors.text else colors.muted.copy(alpha = 0.35f),
+              tint = if (canUndoText) surfaceInk else surfaceInk.copy(alpha = 0.35f),
               size = 19.dp
             )
           }
@@ -262,52 +308,70 @@ fun NoteEditorTopBar(
             contentAlignment = Alignment.Center
           ) {
             VeilIcons.Redo(
-              tint = if (canRedoText) colors.text else colors.muted.copy(alpha = 0.35f),
+              tint = if (canRedoText) surfaceInk else surfaceInk.copy(alpha = 0.35f),
               size = 19.dp
             )
           }
         }
       }
 
-      val pinShape = RoundedCornerShape(12.dp)
-      Box(
-        modifier = Modifier
-          .size(40.dp)
-          .clip(pinShape)
-          .background(if (isPinned) pinnedPillBg else tonalSurfaceColor)
-          .then(
-            if (!isPinned && isLightSurface) {
-              Modifier.border(1.dp, surfaceInk.copy(alpha = 0.08f), pinShape)
-            } else {
-              Modifier
+      if (enableSharing && !isAnnotatingOverNote && !isViewOnce) {
+        Box(
+          modifier = Modifier
+            .padding(end = 8.dp)
+            .size(40.dp)
+            .clip(RoundedCornerShape(12.dp))
+            .background(tonalSurfaceColor)
+            .tactilePress(scaleDown = 0.90f, hapticOnClick = true, onClick = onShareClick)
+            .semantics { contentDescription = "Share note" }
+            .testTag("editor_share_button"),
+          contentAlignment = Alignment.Center
+        ) {
+          VeilIcons.ShareOutline(tint = surfaceInk, size = 19.dp)
+        }
+      }
+
+      if (!isAnnotatingOverNote && !isViewOnce) {
+        val pinShape = RoundedCornerShape(12.dp)
+        Box(
+          modifier = Modifier
+            .size(40.dp)
+            .clip(pinShape)
+            .background(if (isPinned) pinnedPillBg else tonalSurfaceColor)
+            .then(
+              if (!isPinned && isLightSurface) {
+                Modifier.border(1.dp, surfaceInk.copy(alpha = 0.08f), pinShape)
+              } else {
+                Modifier
+              }
+            )
+            .pointerInput(noteId) {
+              awaitEachGesture {
+                awaitFirstDown(requireUnconsumed = false)
+                var triggeredVault = false
+                val holdJob = scope.launch {
+                  delay(1500L)
+                  triggeredVault = true
+                  haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                  onStealthVaultHold()
+                }
+                val up = waitForUpOrCancellation()
+                holdJob.cancel()
+                if (!triggeredVault && up != null) {
+                  haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                  onTogglePin()
+                }
+              }
             }
+            .semantics { contentDescription = if (isPinned) "Unpin note" else "Pin note" }
+            .testTag("editor_pin_button"),
+          contentAlignment = Alignment.Center
+        ) {
+          VeilIcons.Pin(
+            tint = if (isPinned) pinnedIconTint else surfaceInk,
+            size = 20.dp
           )
-          .pointerInput(noteId) {
-            awaitEachGesture {
-              awaitFirstDown(requireUnconsumed = false)
-              var triggeredVault = false
-              val holdJob = scope.launch {
-                delay(1500L)
-                triggeredVault = true
-                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                onStealthVaultHold()
-              }
-              val up = waitForUpOrCancellation()
-              holdJob.cancel()
-              if (!triggeredVault && up != null) {
-                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                onTogglePin()
-              }
-            }
-          }
-          .semantics { contentDescription = if (isPinned) "Unpin note" else "Pin note" }
-          .testTag("editor_pin_button"),
-        contentAlignment = Alignment.Center
-      ) {
-        VeilIcons.Pin(
-          tint = if (isPinned) pinnedIconTint else surfaceInk,
-          size = 20.dp
-        )
+        }
       }
     }
 

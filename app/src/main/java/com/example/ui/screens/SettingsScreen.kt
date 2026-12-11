@@ -18,6 +18,7 @@ import androidx.compose.ui.unit.dp
 import com.example.BuildConfig
 import com.example.data.RemoteConfigValidator
 import com.example.data.SocialLinksConfig
+import com.example.data.VeilPreferences
 import com.example.ui.components.ProGiftModalDialog
 import com.example.ui.components.VeilIcons
 import com.example.ui.theme.VeilAccentOption
@@ -128,17 +129,17 @@ fun SettingsScreen(
   val layoutLabel = if (isGridView) "2-Column Grid" else "List View"
   val appearanceSummary = "$themeLabel · $accentLabel · $layoutLabel"
 
-  val fontSizeLabel = when (fontSize) {
-    "small" -> "Small"
-    "large" -> "Large"
+  val fontSizeLabel = when (VeilPreferences.normalizeFontSize(fontSize)) {
+    VeilPreferences.FONT_SIZE_SMALL -> "Small"
+    VeilPreferences.FONT_SIZE_LARGE -> "Large"
     else -> "Medium"
   }
-  val fontStyleLabel = when (fontStyle) {
-    "serif" -> "Serif"
-    "mono" -> "Monospace"
-    else -> "Sans-Serif"
+  val fontStyleLabel = when (VeilPreferences.normalizeFontStyle(fontStyle)) {
+    VeilPreferences.FONT_STYLE_SERIF -> "Serif"
+    VeilPreferences.FONT_STYLE_MONO -> "Mono"
+    else -> "Sans"
   }
-  val typographySummary = "$fontSizeLabel · $fontStyleLabel"
+  val typographySummary = "$fontSizeLabel • $fontStyleLabel"
 
   val statusBarTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
   val effectiveTopPadding = if (statusBarTop > 44.dp) statusBarTop + 12.dp else 56.dp
@@ -244,21 +245,23 @@ fun SettingsScreen(
           }
         }
 
-        item {
-          Text(
-            text = "ENCRYPTED BACKUP & RESTORE",
-            style = VeilThemeTokens.sectionLabelStyle,
-            color = colors.muted,
-            modifier = Modifier.padding(top = 6.dp, start = 4.dp)
-          )
-        }
+        if (remoteConfig.remoteControls.driveBackupEnabled) {
+          item {
+            Text(
+              text = "ENCRYPTED BACKUP & RESTORE",
+              style = VeilThemeTokens.sectionLabelStyle,
+              color = colors.muted,
+              modifier = Modifier.padding(top = 6.dp, start = 4.dp)
+            )
+          }
 
-        item {
-          SettingsBackupSection(
-            viewModel = viewModel,
-            hasExistingPassword = hasExistingPassword,
-            snackbarHostState = snackbarHostState
-          )
+          item {
+            SettingsBackupSection(
+              viewModel = viewModel,
+              hasExistingPassword = hasExistingPassword,
+              snackbarHostState = snackbarHostState
+            )
+          }
         }
 
         // Stealth Version row (5 rapid taps when unset, 7 rapid taps when already set — zero hint)

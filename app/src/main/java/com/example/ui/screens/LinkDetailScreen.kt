@@ -69,6 +69,7 @@ import androidx.compose.ui.unit.sp
 import com.example.data.LinkPlatform
 import com.example.data.NoteEntity
 import com.example.data.NoteExtrasCodec
+import com.example.data.PinnedLinkConfig
 import com.example.data.SmartLinkUtils
 import com.example.data.toSavedLinkData
 import com.example.ui.components.ArchiveUndoToast
@@ -82,6 +83,7 @@ import com.example.ui.theme.VeilTextStyles
 import com.example.ui.theme.VeilThemeTokens
 import com.example.viewmodel.VeilViewModel
 import com.example.viewmodel.archiveNote
+import com.example.viewmodel.dismissPinnedLink
 import com.example.viewmodel.getNoteById
 import com.example.viewmodel.saveLinkCardDetail
 import com.example.viewmodel.trashNote
@@ -93,8 +95,11 @@ import kotlinx.coroutines.launch
 fun LinkDetailScreen(
   viewModel: VeilViewModel,
   noteId: Long,
+  pinnedLink: PinnedLinkConfig? = null,
   onBack: () -> Unit
 ) {
+  val isRemotePinned = pinnedLink != null
+  val canDeletePinned = pinnedLink?.allowDelete == true
   val colors = VeilThemeTokens.colors
   val context = LocalContext.current
   val scope = rememberCoroutineScope()
@@ -137,7 +142,29 @@ fun LinkDetailScreen(
     }
   }
 
-  LaunchedEffect(noteId) {
+  LaunchedEffect(noteId, pinnedLink) {
+    if (pinnedLink != null) {
+      val resolvedPlatform = SmartLinkUtils.detectPlatform(pinnedLink.url)
+      val resolvedDomain = SmartLinkUtils.extractCleanDomain(pinnedLink.url).ifBlank { resolvedPlatform.label }
+      loadedNote = null
+      cleanUrl = pinnedLink.url
+      domain = resolvedDomain
+      platform = resolvedPlatform
+      reasonText = pinnedLink.title
+      intentTag = pinnedLink.badge
+      personalNote = pinnedLink.subtitle
+      isPinned = true
+      isHidden = false
+      reminderTime = 0L
+      updatedAt = 0L
+      editUrlDraft = pinnedLink.url
+      editTitleDraft = pinnedLink.title
+      editPlatformDraft = resolvedPlatform
+      skipAutoSave = true
+      hasDirtyChanges = false
+      isLoaded = true
+      return@LaunchedEffect
+    }
     val entity = viewModel.getNoteById(noteId)
     if (entity == null) {
       onBack()
@@ -185,7 +212,7 @@ fun LinkDetailScreen(
   }
 
   fun persistChanges(force: Boolean = false) {
-    if (!isLoaded || skipAutoSave) return
+    if (isRemotePinned || !isLoaded || skipAutoSave) return
     if (!force && !hasDirtyChanges) return
     hasDirtyChanges = false
     viewModel.saveLinkCardDetail(
@@ -270,16 +297,18 @@ fun LinkDetailScreen(
 
         Spacer(modifier = Modifier.weight(1f))
 
-        LinkTopActionIcon(
-          contentDesc = if (isPinned) "Unpin link" else "Pin link",
-          testTag = "link_detail_pin",
-          onClick = {
-            isPinned = !isPinned
-            hasDirtyChanges = true
-            showBriefToast(if (isPinned) "Pinned" else "Unpinned")
+        if (!isRemotePinned) {
+          LinkTopActionIcon(
+            contentDesc = if (isPinned) "Unpin link" else "Pin link",
+            testTag = "link_detail_pin",
+            onClick = {
+              isPinned = !isPinned
+              hasDirtyChanges = true
+              showBriefToast(if (isPinned) "Pinned" else "Unpinned")
+            }
+          ) {
+            VeilIcons.Pin(tint = if (isPinned) colors.accent else colors.muted, size = 20.dp)
           }
-        ) {
-          VeilIcons.Pin(tint = if (isPinned) colors.accent else colors.muted, size = 20.dp)
         }
 
         LinkTopActionIcon(
@@ -302,32 +331,41 @@ fun LinkDetailScreen(
           VeilIcons.ShareOutline(tint = colors.muted, size = 20.dp)
         }
 
-        LinkTopActionIcon(
-          contentDesc = "Archive link",
-          testTag = "link_detail_archive",
-          onClick = {
-            loadedNote?.let {
-              skipAutoSave = true
-              viewModel.archiveNote(it)
-              onBack()
+        if (!isRemotePinned) {
+          LinkTopActionIcon(
+            contentDesc = "Archive link",
+            testTag = "link_detail_archive",
+            onClick = {
+              loadedNote?.let {
+                skipAutoSave = true
+                viewModel.archiveNote(it)
+                onBack()
+              }
             }
+          ) {
+            VeilIcons.Archive(tint = colors.muted, size = 20.dp)
           }
-        ) {
-          VeilIcons.Archive(tint = colors.muted, size = 20.dp)
         }
 
-        LinkTopActionIcon(
-          contentDesc = "Move link to Trash",
-          testTag = "link_detail_delete",
-          onClick = {
-            loadedNote?.let {
-              skipAutoSave = true
-              viewModel.trashNote(it)
-              onBack()
+        if (!isRemotePinned || canDeletePinned) {
+          LinkTopActionIcon(
+            contentDesc = if (isRemotePinned) "Remove pinned link" else "Move link to Trash",
+            testTag = "link_detail_delete",
+            onClick = {
+              if (pinnedLink != null) {
+                viewModel.dismissPinnedLink(pinnedLink.resolvedId)
+                onBack()
+              } else {
+                loadedNote?.let {
+                  skipAutoSave = true
+                  viewModel.trashNote(it)
+                  onBack()
+                }
+              }
             }
+          ) {
+            VeilIcons.Trash(tint = colors.muted, size = 20.dp)
           }
-        ) {
-          VeilIcons.Trash(tint = colors.muted, size = 20.dp)
         }
       }
 
@@ -991,47 +1029,49 @@ fun LinkDetailScreen(
           )
         }
 
-        Row(
-          modifier = Modifier
-            .weight(0.95f)
-            .height(48.dp)
-            .clip(RoundedCornerShape(24.dp))
-            .background(if (isEditMode) colors.text else colors.accentContainer)
-            .border(
-              width = 1.dp,
-              color = if (isEditMode) colors.text else colors.accent.copy(alpha = 0.28f),
-              shape = RoundedCornerShape(24.dp)
-            )
-            .tactilePress(scaleDown = 0.96f, hapticOnClick = true, role = Role.Button) {
-              if (isEditMode) {
-                commitInlineMetadataEdit()
-              } else {
-                editUrlDraft = cleanUrl
-                editTitleDraft = reasonText
-                editPlatformDraft = platform
-                isEditMode = true
+        if (!isRemotePinned) {
+          Row(
+            modifier = Modifier
+              .weight(0.95f)
+              .height(48.dp)
+              .clip(RoundedCornerShape(24.dp))
+              .background(if (isEditMode) colors.text else colors.accentContainer)
+              .border(
+                width = 1.dp,
+                color = if (isEditMode) colors.text else colors.accent.copy(alpha = 0.28f),
+                shape = RoundedCornerShape(24.dp)
+              )
+              .tactilePress(scaleDown = 0.96f, hapticOnClick = true, role = Role.Button) {
+                if (isEditMode) {
+                  commitInlineMetadataEdit()
+                } else {
+                  editUrlDraft = cleanUrl
+                  editTitleDraft = reasonText
+                  editPlatformDraft = platform
+                  isEditMode = true
+                }
               }
+              .testTag("link_detail_edit"),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(7.dp, Alignment.CenterHorizontally)
+          ) {
+            if (isEditMode) {
+              VeilIcons.CheckOutline(tint = colors.bg, size = 16.dp)
+              Text(
+                text = "Save",
+                style = VeilTextStyles.cardTitle.copy(fontSize = 14.5.sp, fontWeight = FontWeight.SemiBold),
+                color = colors.bg,
+                maxLines = 1
+              )
+            } else {
+              VeilIcons.Pen(tint = colors.onAccentContainer, size = 15.dp)
+              Text(
+                text = "Edit",
+                style = VeilTextStyles.cardTitle.copy(fontSize = 14.5.sp, fontWeight = FontWeight.SemiBold),
+                color = colors.onAccentContainer,
+                maxLines = 1
+              )
             }
-            .testTag("link_detail_edit"),
-          verticalAlignment = Alignment.CenterVertically,
-          horizontalArrangement = Arrangement.spacedBy(7.dp, Alignment.CenterHorizontally)
-        ) {
-          if (isEditMode) {
-            VeilIcons.CheckOutline(tint = colors.bg, size = 16.dp)
-            Text(
-              text = "Save",
-              style = VeilTextStyles.cardTitle.copy(fontSize = 14.5.sp, fontWeight = FontWeight.SemiBold),
-              color = colors.bg,
-              maxLines = 1
-            )
-          } else {
-            VeilIcons.Pen(tint = colors.onAccentContainer, size = 15.dp)
-            Text(
-              text = "Edit",
-              style = VeilTextStyles.cardTitle.copy(fontSize = 14.5.sp, fontWeight = FontWeight.SemiBold),
-              color = colors.onAccentContainer,
-              maxLines = 1
-            )
           }
         }
       }

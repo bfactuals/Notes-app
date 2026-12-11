@@ -6,6 +6,7 @@ import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
@@ -57,9 +58,9 @@ import android.net.Uri
 import com.example.data.LinkPlatformFilter
 import com.example.data.NoteEntity
 import com.example.data.NoteExtrasCodec
+import com.example.data.PinnedLinkConfig
 import com.example.data.isEffectiveLinkCard
 import com.example.ui.components.ArchiveUndoToast
-import com.example.ui.components.HomeShimmerSkeletonGrid
 import com.example.ui.components.LinkPlatformFilterRow
 import com.example.ui.components.NoteBiometricHelper
 import com.example.ui.components.NoteSmartCategory
@@ -85,6 +86,7 @@ fun HomeScreen(
   onToggleTheme: (Offset) -> Unit,
   onNoteClick: (Long) -> Unit,
   onLinkClick: (Long) -> Unit = onNoteClick,
+  onPinnedLinkClick: (PinnedLinkConfig) -> Unit = {},
   onCreateNoteWithMode: (String) -> Unit,
   onOpenSettings: () -> Unit,
   onOpenAboutSupport: () -> Unit,
@@ -118,6 +120,7 @@ fun HomeScreen(
   val remoteConfig by viewModel.remoteConfig.collectAsState()
   val dismissedAnnouncementHash by viewModel.dismissedAnnouncementHash.collectAsState()
   val dismissedPromoId by viewModel.dismissedPromoId.collectAsState()
+  val dismissedPinnedLinkIds by viewModel.dismissedPinnedLinkIds.collectAsState()
   val totalNotesCreated by viewModel.totalNotesCreated.collectAsState()
   val starNudgeDismissed by viewModel.starNudgeDismissed.collectAsState()
   val giftProMilestoneDismissed by viewModel.giftProMilestoneDismissed.collectAsState()
@@ -129,6 +132,7 @@ fun HomeScreen(
   val showLockIconOnLockedCards by viewModel.showLockIconOnLockedCards.collectAsState()
   val secretPasswordHash by viewModel.secretPasswordHash.collectAsState()
   val effectiveEnableSharing = enableSharing && prefEnableSharing
+  val pcWorkspaceEnabled = remoteConfig.remoteControls.pcWorkspaceEnabled
 
   var contextualNoteId by remember { mutableStateOf<Long?>(null) }
   var showTransferHub by remember { mutableStateOf(false) }
@@ -136,6 +140,7 @@ fun HomeScreen(
   var shareSheetNote by remember { mutableStateOf<NoteEntity?>(null) }
   var pendingLockedImportNote by remember { mutableStateOf<Pair<NoteEntity, String>?>(null) }
   val quickIntentTags by viewModel.quickIntentTags.collectAsState()
+  val recentNoteTintColors by viewModel.recentNoteTintColors.collectAsState()
 
   LaunchedEffect(Unit) { viewModel.clearSelection() }
   LaunchedEffect(selectedIds, sortOrder, searchQuery, currentDrawerScreen) {
@@ -146,11 +151,28 @@ fun HomeScreen(
   LaunchedEffect(sortOrder, searchQuery, currentDrawerScreen) {
     contextualNoteId = null
   }
-  BackHandler(enabled = contextualNoteId != null) { contextualNoteId = null }
-  BackHandler(enabled = selectedIds.isNotEmpty() && contextualNoteId == null) { viewModel.clearSelection() }
-
   var selectedCategory by remember { mutableStateOf(NoteSmartCategory.ALL) }
   var selectedLinkPlatform by remember { mutableStateOf(LinkPlatformFilter.ALL) }
+
+  val hasActiveHomeOverlayOrFilter = contextualNoteId != null ||
+    selectedIds.isNotEmpty() ||
+    drawerState.isOpen ||
+    searchQuery.isNotEmpty() ||
+    selectedLinkPlatform != LinkPlatformFilter.ALL ||
+    selectedCategory != NoteSmartCategory.ALL ||
+    currentDrawerScreen != "notes"
+
+  BackHandler(enabled = hasActiveHomeOverlayOrFilter) {
+    when {
+      contextualNoteId != null -> contextualNoteId = null
+      selectedIds.isNotEmpty() -> viewModel.clearSelection()
+      drawerState.isOpen -> scope.launch { drawerState.close() }
+      searchQuery.isNotEmpty() -> viewModel.setSearchQuery("")
+      selectedLinkPlatform != LinkPlatformFilter.ALL -> selectedLinkPlatform = LinkPlatformFilter.ALL
+      selectedCategory != NoteSmartCategory.ALL -> selectedCategory = NoteSmartCategory.ALL
+      currentDrawerScreen != "notes" -> viewModel.setDrawerScreen("notes", null)
+    }
+  }
 
   LaunchedEffect(selectedCategory, currentDrawerScreen) {
     contextualNoteId = null
@@ -176,13 +198,34 @@ fun HomeScreen(
     } else {
       onNoteClick(noteId)
     }
-    toastController.showToast("Note imported & opened", emptyList(), 2600L)
+    if (!extras.isViewOnce) {
+      toastController.showToast("Note imported & opened", emptyList(), 2600L)
+    }
   }
 
   fun handleDecodedImport(imported: NoteEntity, @Suppress("UNUSED_PARAMETER") successToast: String) {
-    val isLockedImport = imported.isHidden || NoteExtrasCodec.decode(imported.checklistJson).isBiometricLocked
+    val extras = NoteExtrasCodec.decode(imported.checklistJson)
+    val isLockedImport = imported.isHidden || extras.isBiometricLocked
     if (isLockedImport && secretPasswordHash.isEmpty()) {
       pendingLockedImportNote = imported to "Note imported & opened"
+    } else if (extras.isViewOnce && isLockedImport) {
+      NoteBiometricHelper.openNoteWithBiometricGate(
+        context = context,
+        isLocked = true,
+        title = imported.title,
+        onUnlocked = {
+          viewModel.importSharedNote(imported) { noteId ->
+            openImportedFromHub(noteId, imported)
+          }
+        },
+        onError = {
+          extras.images.forEach { com.example.data.NoteImageHelper.deleteImageFile(it) }
+        }
+      )
+    } else if (extras.isViewOnce) {
+      viewModel.importSharedNote(imported) { noteId ->
+        openImportedFromHub(noteId, imported)
+      }
     } else {
       viewModel.importSharedNote(imported) { noteId ->
         if (isLockedImport) {
@@ -191,7 +234,9 @@ fun HomeScreen(
             isLocked = true,
             title = imported.title,
             onUnlocked = { openImportedFromHub(noteId, imported) },
-            onError = { toastController.showToast("Saved private note into Stealth Vault", emptyList(), 2800L) }
+            onError = {
+              toastController.showToast("Saved private note into Stealth Vault", emptyList(), 2800L)
+            }
           )
         } else {
           openImportedFromHub(noteId, imported)
@@ -300,8 +345,35 @@ fun HomeScreen(
     }
   }
 
+  val isLinksViewActive = currentDrawerScreen == "links" ||
+    (showTopFilterTabs && selectedCategory == NoteSmartCategory.LINKS)
+  val isPlainNotesView = currentDrawerScreen == "notes" &&
+    selectedCategory == NoteSmartCategory.ALL &&
+    selectedLabelFilter == null &&
+    searchQuery.isBlank()
+
+  val drawerPinnedLinks = remember(remoteConfig, dismissedPinnedLinkIds) {
+    remoteConfig.activePinnedLinksFor(PinnedLinkConfig.PLACEMENT_DRAWER, dismissedPinnedLinkIds)
+  }
+  val topPinnedLinks = remember(remoteConfig, dismissedPinnedLinkIds, isLinksViewActive, isPlainNotesView) {
+    when {
+      isLinksViewActive -> remoteConfig.activePinnedLinksFor(PinnedLinkConfig.PLACEMENT_LINKS_TOP, dismissedPinnedLinkIds)
+      isPlainNotesView -> remoteConfig.activePinnedLinksFor(PinnedLinkConfig.PLACEMENT_NOTES_TOP, dismissedPinnedLinkIds)
+      else -> emptyList()
+    }
+  }
+  val bottomPinnedLinks = remember(remoteConfig, dismissedPinnedLinkIds, isLinksViewActive) {
+    if (isLinksViewActive) {
+      remoteConfig.activePinnedLinksFor(PinnedLinkConfig.PLACEMENT_LINKS_BOTTOM, dismissedPinnedLinkIds)
+    } else {
+      emptyList()
+    }
+  }
+
   val hasAnythingToShow =
-    (areHiddenUnlocked && filtered.filteredHiddenNotes.isNotEmpty()) ||
+    topPinnedLinks.isNotEmpty() ||
+      bottomPinnedLinks.isNotEmpty() ||
+      (areHiddenUnlocked && filtered.filteredHiddenNotes.isNotEmpty()) ||
       filtered.pinnedNotes.isNotEmpty() ||
       filtered.otherNotes.isNotEmpty()
 
@@ -325,16 +397,24 @@ fun HomeScreen(
     onDismissLabel = { showSelectionLabelDialog = false },
     onUpdateReminder = { notes, ts -> viewModel.updateNotesReminder(notes, ts) },
     onUpdateStyle = { notes, c, p -> viewModel.updateNotesStyle(notes, color = c, pattern = p) },
+    recentNoteTintColors = recentNoteTintColors,
+    onRecordRecentNoteTintColor = { argb -> viewModel.recordRecentNoteTintColor(argb) },
     onToggleLabel = { notes, lbl -> viewModel.toggleLabelForNotes(notes, lbl) },
     onClearSelection = { viewModel.clearSelection() },
     onShowToast = { msg -> toastController.showToast(msg, emptyList(), 2600L) }
   )
 
-  pendingLockedImportNote?.let { (lockedNote, lockedToast) ->
+  pendingLockedImportNote?.let { (lockedNote, _) ->
     SecretPasswordDialog(
       hasExistingPassword = false,
       onVerifyOldPassword = { false },
-      onDismiss = { pendingLockedImportNote = null },
+      onDismiss = {
+        val extras = NoteExtrasCodec.decode(lockedNote.checklistJson)
+        if (extras.isViewOnce) {
+          extras.images.forEach { com.example.data.NoteImageHelper.deleteImageFile(it) }
+        }
+        pendingLockedImportNote = null
+      },
       onSave = { newPin ->
         viewModel.setSecretPassword(newPin)
         pendingLockedImportNote = null
@@ -348,6 +428,8 @@ fun HomeScreen(
   if (showTransferHub) {
     TransferHubSheet(
       workspaceState = pcWorkspaceState,
+      pcWorkspaceEnabled = pcWorkspaceEnabled,
+      qrScannerEnabled = remoteConfig.remoteControls.qrScannerEnabled,
       onToggleWorkspace = { enabled ->
         if (enabled) viewModel.startPcWorkspace() else viewModel.stopPcWorkspace()
       },
@@ -380,11 +462,29 @@ fun HomeScreen(
     )
   }
 
+  var shareCardNote by remember { mutableStateOf<NoteEntity?>(null) }
+  val savedIgHandle by viewModel.shareCardIgHandle.collectAsState()
+
   shareSheetNote?.let { targetNote ->
     NoteShareSheet(
       note = targetNote,
       appDownloadUrl = remoteConfig.resolvedDownloadUrl(),
+      imageCardShareEnabled = remoteConfig.remoteControls.imageCardShareEnabled,
+      qrScannerEnabled = remoteConfig.remoteControls.qrScannerEnabled,
+      onOpenShareCard = { shareCardNote = it },
       onDismiss = { shareSheetNote = null },
+      onMessage = { msg -> toastController.showToast(msg, emptyList(), 2600L) }
+    )
+  }
+
+  shareCardNote?.let { cardTarget ->
+    ShareCardScreen(
+      note = cardTarget,
+      selectedPassage = null,
+      savedIgHandle = savedIgHandle,
+      remoteInstagramUrl = remoteConfig.socialLinks.instagram,
+      onSaveIgHandle = { handle -> viewModel.setShareCardIgHandle(handle) },
+      onDismiss = { shareCardNote = null },
       onMessage = { msg -> toastController.showToast(msg, emptyList(), 2600L) }
     )
   }
@@ -397,6 +497,8 @@ fun HomeScreen(
     linksCount = linksCount,
     isLinksSelected = currentDrawerScreen == "links" || selectedCategory == NoteSmartCategory.LINKS,
     promoCard = remoteConfig.promoCard,
+    drawerPinnedLinks = drawerPinnedLinks,
+    pcWorkspaceEnabled = pcWorkspaceEnabled,
     onSelectNotes = {
       selectedCategory = NoteSmartCategory.ALL
       selectedLinkPlatform = LinkPlatformFilter.ALL
@@ -441,7 +543,10 @@ fun HomeScreen(
       scope.launch { drawerState.close() }
       openSafeExternalUrl(context, url)
     },
-    isPcWorkspaceActive = pcWorkspaceState.isRunning,
+    onDismissPinnedLink = { linkId ->
+      viewModel.dismissPinnedLink(linkId)
+    },
+    isPcWorkspaceActive = pcWorkspaceEnabled && pcWorkspaceState.isRunning,
     onOpenPcWorkspace = {
       scope.launch { drawerState.close() }
       showTransferHub = true
@@ -515,7 +620,7 @@ fun HomeScreen(
         )
 
         AnimatedVisibility(
-          visible = showTopFilterTabs && currentDrawerScreen != "links" && !isLoading && hasMatchingCategories,
+          visible = showTopFilterTabs && currentDrawerScreen != "links" && !isLoading && (hasMatchingCategories || allLabels.isNotEmpty() || activeNotes.isNotEmpty()),
           enter = fadeIn(tween(if (reduceMotion) 0 else 200, easing = VeilEasing)) +
             expandVertically(spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMediumLow)) +
             slideInVertically(tween(if (reduceMotion) 0 else 200, easing = VeilEasing)) { -it / 4 },
@@ -524,9 +629,28 @@ fun HomeScreen(
             slideOutVertically(tween(if (reduceMotion) 0 else 150)) { -it / 4 }
         ) {
           SmartCategoryFilterRow(
-            selectedCategory = selectedCategory,
+            selectedCategory = if (currentDrawerScreen == "labels" && selectedLabelFilter != null) {
+              NoteSmartCategory.ALL
+            } else {
+              selectedCategory
+            },
             counts = filtered.smartCategoryCounts,
-            onSelectCategory = { selectedCategory = it },
+            allLabels = allLabels,
+            selectedLabel = if (currentDrawerScreen == "labels") selectedLabelFilter else null,
+            onSelectCategory = { cat ->
+              selectedCategory = cat
+              if (currentDrawerScreen == "labels") {
+                viewModel.setDrawerScreen("notes", null)
+              }
+            },
+            onSelectLabel = { label ->
+              if (label.isNullOrBlank()) {
+                viewModel.setDrawerScreen("notes", null)
+              } else {
+                selectedCategory = NoteSmartCategory.ALL
+                viewModel.setDrawerScreen("labels", label)
+              }
+            },
             modifier = Modifier.padding(bottom = 8.dp)
           )
         }
@@ -567,25 +691,21 @@ fun HomeScreen(
           )
         }
 
-        val tabStateKey = Triple(isLoading, currentDrawerScreen, selectedCategory)
+        val tabStateKey = Pair(currentDrawerScreen, selectedCategory)
         AnimatedContent(
           targetState = tabStateKey,
           transitionSpec = {
-            val dur = if (reduceMotion) 0 else 200
-            (fadeIn(tween(dur, easing = VeilEasing)) +
-              scaleIn(initialScale = 0.985f, animationSpec = tween(dur, easing = VeilEasing)))
-              .togetherWith(fadeOut(tween(if (reduceMotion) 0 else 140, easing = VeilEasing)))
+            val dur = if (reduceMotion) 0 else 180
+            (fadeIn(tween(dur, easing = FastOutSlowInEasing)) +
+              scaleIn(initialScale = 0.985f, animationSpec = tween(dur, easing = FastOutSlowInEasing)))
+              .togetherWith(fadeOut(tween(if (reduceMotion) 0 else 120, easing = FastOutSlowInEasing)))
           },
           modifier = Modifier.weight(1f),
           label = "home_tab_transition"
-        ) { (loadingState, drawerKey, categoryKey) ->
+        ) { (drawerKey, categoryKey) ->
           when {
-            loadingState -> {
-              HomeShimmerSkeletonGrid(
-                isGridView = isGridView,
-                reduceMotion = reduceMotion,
-                modifier = Modifier.fillMaxSize()
-              )
+            isLoading && !hasAnythingToShow -> {
+              Box(modifier = Modifier.fillMaxSize())
             }
             !hasAnythingToShow -> {
               Box(
@@ -647,6 +767,10 @@ fun HomeScreen(
                 filteredHiddenNotes = filtered.filteredHiddenNotes,
                 pinnedNotes = filtered.pinnedNotes,
                 otherNotes = filtered.otherNotes,
+                topPinnedLinks = topPinnedLinks,
+                bottomPinnedLinks = bottomPinnedLinks,
+                onOpenPinnedLinkDetail = { pinned -> onPinnedLinkClick(pinned) },
+                onDismissPinnedLink = { linkId -> viewModel.dismissPinnedLink(linkId) },
                 onNoteClick = { clickedId ->
                   contextualNoteId = null
                   val clickedNote = (activeNotes + hiddenNotes + reminderNotes).firstOrNull { it.id == clickedId }
@@ -725,12 +849,11 @@ fun HomeScreen(
           .padding(bottom = 92.dp)
       )
 
-      val isLinksViewActive = currentDrawerScreen == "links" ||
-        (showTopFilterTabs && selectedCategory == NoteSmartCategory.LINKS)
       if (selectedIds.isEmpty()) {
         VeilBottomBar(
           showFloatingPill = isFloatingPillVisible,
           isLinksMode = isLinksViewActive,
+          drawingEnabled = remoteConfig.remoteControls.drawingEnabled,
           onChecklistClick = { onCreateNoteWithMode("checklist") },
           onDrawClick = { onCreateNoteWithMode("draw") },
           onVoiceClick = { onCreateNoteWithMode("voice") },

@@ -1,12 +1,31 @@
 package com.example.ui.theme
 
+import android.graphics.Typeface
 import androidx.compose.material3.Typography
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
+import com.example.data.VeilPreferences
 
-val InterFontFamily = FontFamily.SansSerif
+val VeilSansFontFamily: FontFamily = FontFamily(
+  Typeface.create("sans-serif", Typeface.NORMAL)
+)
+val VeilSerifFontFamily: FontFamily = FontFamily(
+  Typeface.create("serif", Typeface.NORMAL)
+)
+val VeilMonoFontFamily: FontFamily = FontFamily(
+  Typeface.create("monospace", Typeface.NORMAL)
+)
+
+val InterFontFamily: FontFamily = VeilSansFontFamily
+
+fun resolveVeilFontFamily(fontStyle: String): FontFamily =
+  when (VeilPreferences.normalizeFontStyle(fontStyle)) {
+    VeilPreferences.FONT_STYLE_SERIF -> VeilSerifFontFamily
+    VeilPreferences.FONT_STYLE_MONO -> VeilMonoFontFamily
+    else -> VeilSansFontFamily
+  }
 
 object VeilTextStyles {
   val editorTitle = TextStyle(

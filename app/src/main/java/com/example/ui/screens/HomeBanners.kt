@@ -83,11 +83,8 @@ fun HomeBanners(
     onDismiss = { onDismissPromoCard(promo.resolvedId) }
   )
 
-  val shareDownloadUrl = remember(remoteConfig.socialLinks.githubRepo) {
-    val repo = remoteConfig.socialLinks.githubRepo
-      .takeIf { RemoteConfigValidator.isValidHttpsUrl(it) }
-      ?: SocialLinksConfig.DEFAULT_GITHUB_REPO
-    "${repo.trimEnd('/')}/releases/latest"
+  val shareDownloadUrl = remember(remoteConfig) {
+    remoteConfig.resolvedDownloadUrl()
   }
   val showGiftProMilestone = selectedIdsEmpty &&
     maxOf(activeNotesCount, totalNotesCreated) >= 10 &&

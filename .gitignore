@@ -26,5 +26,4 @@ debug.keystore
 keystore.properties
 google-services.json
 **/secrets.properties
-*.apk
-*.aab
+/app/build

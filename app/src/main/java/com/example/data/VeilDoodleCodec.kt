@@ -28,6 +28,16 @@ data class CodeBlockData(
 )
 
 /**
+ * Recorded voice note attachment saved in app-internal filesDir/note_voice/.
+ */
+data class VoiceNoteData(
+  val id: Long,
+  val filePath: String,
+  val durationMs: Long,
+  val createdAt: Long = System.currentTimeMillis()
+)
+
+/**
  * Lightweight local version history snapshot (keep up to 5 latest versions per note).
  */
 data class NoteVersionSnapshot(
@@ -49,14 +59,20 @@ data class DoodleStrokeData(
   val widthDp: Float,
   val alpha: Float,
   val brushType: Int = 0,
-  val isAbsoluteDp: Boolean = false
+  val isAbsoluteDp: Boolean = false,
+  val customColorArgb: Int = 0,
+  val strokeStyle: Int = 0, // 0 = Solid, 1 = Dashed, 2 = Glow
+  val stampType: String = "", // empty = freehand/shape stroke; non-empty = vector stamp ID
+  val isFilled: Boolean = false // true = closed interior fill vector shape
 )
 
 data class DoodleBlockData(
   val strokes: List<DoodleStrokeData> = emptyList(),
   val heightDp: Float = 160f,
   val widthFraction: Float = 1f,
-  val isFullPage: Boolean = false
+  val isFullPage: Boolean = false,
+  val aspectRatio: Float = 0f,
+  val isFrameless: Boolean = false
 )
 
 data class NoteExtrasData(
@@ -77,7 +93,10 @@ data class NoteExtrasData(
   val overlayStrokes: List<DoodleStrokeData> = emptyList(),
   val imageFitModes: Set<String> = emptySet(),
   val imageCropBiases: Map<String, Float> = emptyMap(),
-  val bodyBlocks: List<NoteBodyBlock> = emptyList()
+  val bodyBlocks: List<NoteBodyBlock> = emptyList(),
+  val voiceNotes: List<VoiceNoteData> = emptyList(),
+  val isViewOnce: Boolean = false,
+  val sharePacketId: String = ""
 )
 
 object NoteExtrasCodec {
@@ -99,12 +118,16 @@ object NoteExtrasCodec {
       extras.overlayStrokes.isEmpty() &&
       extras.imageFitModes.isEmpty() &&
       extras.imageCropBiases.isEmpty() &&
-      extras.bodyBlocks.isEmpty()
+      extras.bodyBlocks.isEmpty() &&
+      extras.voiceNotes.isEmpty() &&
+      !extras.isViewOnce &&
+      extras.sharePacketId.isBlank()
     ) {
       return ""
     }
     val root = JSONObject()
-    root.put("isChecklist", extras.isChecklistMode)
+    val hasValidChecklist = extras.checklist.any { it.text.isNotBlank() || it.checked }
+    root.put("isChecklist", extras.isChecklistMode && hasValidChecklist)
 
     if (extras.backgroundPattern.isNotBlank() && extras.backgroundPattern != "none") {
       root.put("bgPattern", extras.backgroundPattern)
@@ -124,6 +147,13 @@ object NoteExtrasCodec {
 
     if (extras.isBiometricLocked) {
       root.put("bioLock", true)
+    }
+
+    if (extras.isViewOnce) {
+      root.put("viewOnce", true)
+    }
+    if (extras.sharePacketId.isNotBlank()) {
+      root.put("sharePacketId", extras.sharePacketId)
     }
 
     extras.savedLink?.let { sl ->
@@ -211,9 +241,11 @@ object NoteExtrasCodec {
 
     extras.doodle?.let { d ->
       val dObj = JSONObject().apply {
-        put("h", d.heightDp.toDouble())
-        put("w", d.widthFraction.toDouble())
+        put("h", d.heightDp.coerceIn(120f, 520f).toDouble())
+        put("w", d.widthFraction.coerceIn(0.45f, 1f).toDouble())
         put("fp", d.isFullPage)
+        if (d.aspectRatio > 0f) put("ar", d.aspectRatio.toDouble())
+        if (d.isFrameless) put("fl", true)
         put("s", encodeStrokesArray(d.strokes))
       }
       root.put("doodle", dObj)
@@ -242,6 +274,7 @@ object NoteExtrasCodec {
                 put("type", "image")
                 put("id", block.id)
                 put("p", block.imagePath)
+                put("h", block.heightDp.coerceIn(120f, 520f).toDouble())
               })
             }
           }
@@ -249,14 +282,31 @@ object NoteExtrasCodec {
             bArr.put(JSONObject().apply {
               put("type", "draw")
               put("id", block.id)
-              put("h", block.heightDp.coerceIn(140f, 520f).toDouble())
+              put("h", block.heightDp.coerceIn(120f, 520f).toDouble())
               put("w", block.widthFraction.coerceIn(0.45f, 1f).toDouble())
+              if (block.aspectRatio > 0f) put("ar", block.aspectRatio.toDouble())
+              if (block.isFrameless) put("fl", true)
               put("s", encodeStrokesArray(block.strokes))
             })
           }
         }
       }
       if (bArr.length() > 0) root.put("blocks", bArr)
+    }
+
+    if (extras.voiceNotes.isNotEmpty()) {
+      val vArr = JSONArray()
+      extras.voiceNotes.forEach { vn ->
+        if (vn.filePath.isNotBlank()) {
+          vArr.put(JSONObject().apply {
+            put("id", vn.id)
+            put("p", vn.filePath)
+            put("d", vn.durationMs.coerceAtLeast(0L))
+            put("ts", vn.createdAt)
+          })
+        }
+      }
+      if (vArr.length() > 0) root.put("voiceNotes", vArr)
     }
 
     return root.toString()
@@ -272,6 +322,8 @@ object NoteExtrasCodec {
       val deletedAt = root.optLong("deletedAt", 0L)
       val isPinnedNotification = root.optBoolean("pinNotif", false)
       val isBiometricLocked = root.optBoolean("bioLock", false)
+      val isViewOnce = root.optBoolean("viewOnce", false)
+      val sharePacketId = root.optString("sharePacketId", "").trim()
       val slObj = root.optJSONObject("savedLink")
       val savedLink = if (slObj != null) {
         val u = slObj.optString("u", "").trim()
@@ -368,9 +420,11 @@ object NoteExtrasCodec {
       val doodle = if (dObj != null) {
         DoodleBlockData(
           strokes = decodeStrokesArray(dObj.optJSONArray("s")),
-          heightDp = dObj.optDouble("h", 180.0).toFloat().coerceIn(140f, 520f),
+          heightDp = dObj.optDouble("h", 180.0).toFloat().coerceIn(120f, 520f),
           widthFraction = dObj.optDouble("w", 1.0).toFloat().coerceIn(0.45f, 1f),
-          isFullPage = dObj.optBoolean("fp", false)
+          isFullPage = dObj.optBoolean("fp", false),
+          aspectRatio = dObj.optDouble("ar", 0.0).toFloat().coerceIn(0f, 4f),
+          isFrameless = dObj.optBoolean("fl", false)
         )
       } else {
         null
@@ -398,7 +452,13 @@ object NoteExtrasCodec {
             "image" -> {
               val path = o.optString("p", "").trim()
               if (path.isNotEmpty()) {
-                bodyBlocks.add(NoteBodyBlock.ImageBlock(id = id, imagePath = path))
+                bodyBlocks.add(
+                  NoteBodyBlock.ImageBlock(
+                    id = id,
+                    imagePath = path,
+                    heightDp = o.optDouble("h", 190.0).toFloat().coerceIn(120f, 520f)
+                  )
+                )
               }
             }
             "draw" -> {
@@ -406,8 +466,10 @@ object NoteExtrasCodec {
                 NoteBodyBlock.DrawBlock(
                   id = id,
                   strokes = decodeStrokesArray(o.optJSONArray("s")),
-                  heightDp = o.optDouble("h", 180.0).toFloat().coerceIn(140f, 520f),
-                  widthFraction = o.optDouble("w", 1.0).toFloat().coerceIn(0.45f, 1f)
+                  heightDp = o.optDouble("h", 180.0).toFloat().coerceIn(120f, 520f),
+                  widthFraction = o.optDouble("w", 1.0).toFloat().coerceIn(0.45f, 1f),
+                  aspectRatio = o.optDouble("ar", 0.0).toFloat().coerceIn(0f, 4f),
+                  isFrameless = o.optBoolean("fl", false)
                 )
               )
             }
@@ -415,9 +477,29 @@ object NoteExtrasCodec {
         }
       }
 
+      val voiceNotes = mutableListOf<VoiceNoteData>()
+      val vArr = root.optJSONArray("voiceNotes")
+      if (vArr != null) {
+        for (i in 0 until vArr.length()) {
+          val o = vArr.optJSONObject(i) ?: continue
+          val path = o.optString("p", "").trim()
+          if (path.isNotEmpty()) {
+            voiceNotes.add(
+              VoiceNoteData(
+                id = o.optLong("id", i.toLong() + 1L),
+                filePath = path,
+                durationMs = o.optLong("d", 0L).coerceAtLeast(0L),
+                createdAt = o.optLong("ts", 0L)
+              )
+            )
+          }
+        }
+      }
+
+      val validChecklist = checklist.filter { it.text.isNotBlank() || it.checked }
       NoteExtrasData(
-        isChecklistMode = isChecklist,
-        checklist = checklist,
+        isChecklistMode = isChecklist && validChecklist.isNotEmpty(),
+        checklist = validChecklist,
         doodle = doodle,
         images = images,
         backgroundPattern = bgPattern,
@@ -433,7 +515,10 @@ object NoteExtrasCodec {
         overlayStrokes = overlayStrokes,
         imageFitModes = imageFitModes,
         imageCropBiases = imageCropBiases,
-        bodyBlocks = bodyBlocks
+        bodyBlocks = bodyBlocks,
+        voiceNotes = voiceNotes,
+        isViewOnce = isViewOnce,
+        sharePacketId = sharePacketId
       )
     } catch (_: Exception) {
       NoteExtrasData()
@@ -505,6 +590,10 @@ object NoteExtrasCodec {
         put("a", s.alpha.toDouble())
         if (s.brushType != 0) put("bt", s.brushType)
         if (s.isAbsoluteDp) put("dp", true)
+        if (s.customColorArgb != 0) put("ca", s.customColorArgb)
+        if (s.strokeStyle != 0) put("st", s.strokeStyle)
+        if (s.stampType.isNotEmpty()) put("sm", s.stampType)
+        if (s.isFilled) put("fl", true)
         val pArr = JSONArray()
         val precision = if (s.isAbsoluteDp) 100.0 else 10000.0
         s.points.forEach { (x, y) ->
@@ -539,7 +628,11 @@ object NoteExtrasCodec {
             widthDp = sObj.optDouble("wd", 3.0).toFloat(),
             alpha = sObj.optDouble("a", 1.0).toFloat(),
             brushType = sObj.optInt("bt", 0),
-            isAbsoluteDp = sObj.optBoolean("dp", false)
+            isAbsoluteDp = sObj.optBoolean("dp", false),
+            customColorArgb = sObj.optInt("ca", 0),
+            strokeStyle = sObj.optInt("st", 0),
+            stampType = sObj.optString("sm", ""),
+            isFilled = sObj.optBoolean("fl", false)
           )
         )
       }

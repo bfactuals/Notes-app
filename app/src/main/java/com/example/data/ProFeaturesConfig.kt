@@ -7,7 +7,8 @@ data class ProFeaturesConfig(
   val versionHistoryEnabled: Boolean = false,
   val pinNotificationEnabled: Boolean = false,
   val biometricLockEnabled: Boolean = false,
-  val smartLinkSaverEnabled: Boolean = false
+  val smartLinkSaverEnabled: Boolean = false,
+  val backgroundMusicEnabled: Boolean = false
 ) {
   val allEnabled: Boolean
     get() = selfDestructEnabled &&
@@ -16,5 +17,6 @@ data class ProFeaturesConfig(
       versionHistoryEnabled &&
       pinNotificationEnabled &&
       biometricLockEnabled &&
-      smartLinkSaverEnabled
+      smartLinkSaverEnabled &&
+      backgroundMusicEnabled
 }

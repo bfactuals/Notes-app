@@ -50,6 +50,7 @@ import com.example.ui.theme.VeilThemeTokens
 fun VeilBottomBar(
   showFloatingPill: Boolean = true,
   isLinksMode: Boolean = false,
+  drawingEnabled: Boolean = true,
   onChecklistClick: () -> Unit,
   onDrawClick: () -> Unit,
   onVoiceClick: () -> Unit,
@@ -135,16 +136,18 @@ fun VeilBottomBar(
           VeilIcons.Checklist(tint = colors.text, size = 22.dp)
         }
 
-        Box(
-          modifier = Modifier
-            .size(48.dp)
-            .clip(CircleShape)
-            .tactilePress(scaleDown = 0.88f, hapticOnClick = true, onClick = onDrawClick)
-            .semantics { contentDescription = "New drawing note" }
-            .testTag("quick_draw_button"),
-          contentAlignment = Alignment.Center
-        ) {
-          VeilIcons.Pen(tint = colors.text, size = 22.dp)
+        if (drawingEnabled) {
+          Box(
+            modifier = Modifier
+              .size(48.dp)
+              .clip(CircleShape)
+              .tactilePress(scaleDown = 0.88f, hapticOnClick = true, onClick = onDrawClick)
+              .semantics { contentDescription = "New drawing note" }
+              .testTag("quick_draw_button"),
+            contentAlignment = Alignment.Center
+          ) {
+            VeilIcons.Pen(tint = colors.text, size = 22.dp)
+          }
         }
 
         Box(

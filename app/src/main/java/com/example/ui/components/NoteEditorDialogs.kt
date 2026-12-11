@@ -11,6 +11,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -22,11 +23,15 @@ import java.util.Calendar
 @Composable
 fun ReminderPickerDialog(
   currentReminderTime: Long,
+  containerColor: Color = VeilThemeTokens.colors.surface,
+  contentColor: Color = VeilThemeTokens.colors.text,
+  tonalColor: Color = VeilThemeTokens.colors.bg,
   onDismiss: () -> Unit,
   onSetReminder: (Long) -> Unit,
   onClearReminder: () -> Unit
 ) {
   val colors = VeilThemeTokens.colors
+  val mutedInk = contentColor.copy(alpha = 0.72f)
   var step by remember { mutableStateOf("presets") } // "presets", "date", "time"
 
   val initialCal = remember(currentReminderTime) {
@@ -69,10 +74,10 @@ fun ReminderPickerDialog(
     "time" -> {
       AlertDialog(
         onDismissRequest = { step = "presets" },
-        containerColor = colors.surface,
-        titleContentColor = colors.text,
+        containerColor = containerColor,
+        titleContentColor = contentColor,
         shape = RoundedCornerShape(24.dp),
-        title = { Text("Pick Time", style = VeilTextStyles.cardTitle) },
+        title = { Text("Pick Time", style = VeilTextStyles.cardTitle, color = contentColor) },
         text = {
           Box(
             modifier = Modifier.fillMaxWidth(),
@@ -115,11 +120,11 @@ fun ReminderPickerDialog(
     else -> {
       AlertDialog(
         onDismissRequest = onDismiss,
-        containerColor = colors.surface,
-        titleContentColor = colors.text,
-        textContentColor = colors.text,
+        containerColor = containerColor,
+        titleContentColor = contentColor,
+        textContentColor = contentColor,
         shape = RoundedCornerShape(24.dp),
-        title = { Text("Set Reminder", style = VeilTextStyles.cardTitle) },
+        title = { Text("Set Reminder", style = VeilTextStyles.cardTitle, color = contentColor) },
         text = {
           Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             if (currentReminderTime > 0L) {
@@ -129,11 +134,11 @@ fun ReminderPickerDialog(
                 color = colors.accent
               )
             }
-            ReminderOptionRow(label = "In 1 hour") {
+            ReminderOptionRow(label = "In 1 hour", rowBg = tonalColor, contentColor = contentColor) {
               val cal = Calendar.getInstance().apply { add(Calendar.HOUR_OF_DAY, 1) }
               onSetReminder(cal.timeInMillis)
             }
-            ReminderOptionRow(label = "Tonight, 8:00 PM") {
+            ReminderOptionRow(label = "Tonight, 8:00 PM", rowBg = tonalColor, contentColor = contentColor) {
               val cal = Calendar.getInstance().apply {
                 set(Calendar.HOUR_OF_DAY, 20)
                 set(Calendar.MINUTE, 0)
@@ -142,7 +147,7 @@ fun ReminderPickerDialog(
               }
               onSetReminder(cal.timeInMillis)
             }
-            ReminderOptionRow(label = "Tomorrow, 9:00 AM") {
+            ReminderOptionRow(label = "Tomorrow, 9:00 AM", rowBg = tonalColor, contentColor = contentColor) {
               val cal = Calendar.getInstance().apply {
                 add(Calendar.DAY_OF_YEAR, 1)
                 set(Calendar.HOUR_OF_DAY, 9)
@@ -151,14 +156,14 @@ fun ReminderPickerDialog(
               }
               onSetReminder(cal.timeInMillis)
             }
-            ReminderOptionRow(label = "Pick date & time…", accent = true) {
+            ReminderOptionRow(label = "Pick date & time…", accent = true, rowBg = tonalColor, contentColor = contentColor) {
               step = "date"
             }
           }
         },
         confirmButton = {
           TextButton(onClick = onDismiss) {
-            Text("Close", color = colors.muted)
+            Text("Close", color = mutedInk)
           }
         },
         dismissButton = {
@@ -177,6 +182,8 @@ fun ReminderPickerDialog(
 private fun ReminderOptionRow(
   label: String,
   accent: Boolean = false,
+  rowBg: Color = VeilThemeTokens.colors.bg,
+  contentColor: Color = VeilThemeTokens.colors.text,
   onClick: () -> Unit
 ) {
   val colors = VeilThemeTokens.colors
@@ -184,19 +191,19 @@ private fun ReminderOptionRow(
     modifier = Modifier
       .fillMaxWidth()
       .clip(RoundedCornerShape(12.dp))
-      .background(if (accent) colors.accentSoft else colors.bg)
+      .background(if (accent) colors.accentSoft else rowBg)
       .clickable(onClick = onClick)
       .padding(horizontal = 14.dp, vertical = 12.dp),
     verticalAlignment = Alignment.CenterVertically,
     horizontalArrangement = Arrangement.spacedBy(10.dp)
   ) {
-    VeilIcons.Bell(tint = if (accent) colors.accent else colors.text, size = 18.dp)
+    VeilIcons.Bell(tint = if (accent) colors.accent else contentColor, size = 18.dp)
     Text(
       text = label,
       style = VeilTextStyles.cardBody.copy(
         fontWeight = if (accent) FontWeight.SemiBold else FontWeight.Medium
       ),
-      color = if (accent) colors.accent else colors.text
+      color = if (accent) colors.accent else contentColor
     )
   }
 }
@@ -205,11 +212,15 @@ private fun ReminderOptionRow(
 fun LabelManagerDialog(
   allLabels: List<String>,
   assignedLabels: Set<String>,
+  containerColor: Color = VeilThemeTokens.colors.surface,
+  contentColor: Color = VeilThemeTokens.colors.text,
+  tonalColor: Color = VeilThemeTokens.colors.bg,
   onToggleLabel: (String) -> Unit,
   onCreateAndAssignLabel: (String) -> Unit,
   onDismiss: () -> Unit
 ) {
   val colors = VeilThemeTokens.colors
+  val mutedInk = contentColor.copy(alpha = 0.72f)
   var newLabelText by remember { mutableStateOf("") }
   val combinedLabels = remember(allLabels, assignedLabels) {
     (allLabels + assignedLabels).distinct().sortedBy { it.lowercase() }
@@ -217,11 +228,11 @@ fun LabelManagerDialog(
 
   AlertDialog(
     onDismissRequest = onDismiss,
-    containerColor = colors.surface,
-    titleContentColor = colors.text,
-    textContentColor = colors.text,
+    containerColor = containerColor,
+    titleContentColor = contentColor,
+    textContentColor = contentColor,
     shape = RoundedCornerShape(24.dp),
-    title = { Text("Labels", style = VeilTextStyles.cardTitle) },
+    title = { Text("Labels", style = VeilTextStyles.cardTitle, color = contentColor) },
     text = {
       Column(
         modifier = Modifier.fillMaxWidth(),
@@ -235,14 +246,16 @@ fun LabelManagerDialog(
           OutlinedTextField(
             value = newLabelText,
             onValueChange = { newLabelText = it },
-            placeholder = { Text("Create new label", style = VeilTextStyles.cardBody, color = colors.muted) },
+            placeholder = { Text("Create new label", style = VeilTextStyles.cardBody, color = mutedInk) },
             singleLine = true,
             shape = RoundedCornerShape(14.dp),
             colors = OutlinedTextFieldDefaults.colors(
               focusedBorderColor = colors.accent,
-              unfocusedBorderColor = colors.hiddenBorder,
-              focusedTextColor = colors.text,
-              unfocusedTextColor = colors.text,
+              unfocusedBorderColor = contentColor.copy(alpha = 0.24f),
+              focusedTextColor = contentColor,
+              unfocusedTextColor = contentColor,
+              focusedContainerColor = tonalColor.copy(alpha = 0.55f),
+              unfocusedContainerColor = tonalColor.copy(alpha = 0.40f),
               cursorColor = colors.accent
             ),
             modifier = Modifier
@@ -267,7 +280,7 @@ fun LabelManagerDialog(
           Text(
             text = "No labels yet. Type above to create one.",
             style = VeilTextStyles.meta,
-            color = colors.muted
+            color = mutedInk
           )
         } else {
           LazyColumn(
@@ -282,6 +295,7 @@ fun LabelManagerDialog(
                 modifier = Modifier
                   .fillMaxWidth()
                   .clip(RoundedCornerShape(12.dp))
+                  .background(if (isChecked) tonalColor.copy(alpha = 0.75f) else Color.Transparent)
                   .clickable { onToggleLabel(label) }
                   .padding(horizontal = 8.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -289,13 +303,13 @@ fun LabelManagerDialog(
               ) {
                 VeilIcons.ChecklistCircle(
                   checked = isChecked,
-                  tint = colors.muted,
+                  tint = mutedInk,
                   accent = colors.accent
                 )
                 Text(
                   text = label,
                   style = VeilTextStyles.cardBody,
-                  color = colors.text,
+                  color = contentColor,
                   modifier = Modifier.weight(1f)
                 )
               }

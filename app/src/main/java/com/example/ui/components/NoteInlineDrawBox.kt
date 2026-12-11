@@ -8,6 +8,9 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.calculatePan
+import androidx.compose.foundation.gestures.calculateRotation
+import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
@@ -19,11 +22,17 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.input.pointer.positionChange
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -31,327 +40,690 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
 import com.example.data.DoodleStrokeData
 import com.example.ui.theme.VeilTextStyles
 import com.example.ui.theme.VeilThemeTokens
+import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.graphics.drawscope.Stroke
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlin.math.PI
+import kotlin.math.atan2
+import kotlin.math.cos
+import kotlin.math.hypot
+import kotlin.math.sin
 
 /**
- * Compact inline Draw Box inside interleaved note blocks:
- * - Header bar with clear 36dp Delete button for effortless 1-tap removal.
- * - Bottom-right 40dp x 40dp resize handle above the stroke pointerInput layer in z-order
- *   (and excluded from stroke capture in the bottom-right 44dp corner) so resizing between
- *   140dp and 520dp works smoothly even after drawing strokes.
+ * Clean inline Draw Box inside interleaved note blocks:
+ * - Zero edge dead zones in Edit mode: Canvas fills 100% of box bounds with 0f..1f mapping.
+ * - Top-level sibling 44dp bottom-right resize handle (zIndex 10f) using root-space deltas so
+ *   smooth dragging (120dp–520dp) never fights its own layout shift and persists cleanly.
+ * - Frameless toggle lets drawings blend directly onto the note background like a greeting card.
+ * - Supports iOS Draw & Hold (~450ms) shape snapping with 2.5s '↩ Freehand' revert,
+ *   Solid/Dashed/Glow styles, and Birthday/New Year vector stamps.
  */
 @Composable
 fun ResizableInlineDrawBox(
   strokes: List<DoodleStrokeData>,
   heightDp: Float,
   widthFraction: Float,
+  sourceAspectRatio: Float = 0f,
+  isFrameless: Boolean = false,
   isDrawActive: Boolean,
   isResizeMode: Boolean,
+  isSelected: Boolean = false,
   isEditable: Boolean = true,
+  surfaceBgColor: Color = VeilThemeTokens.colors.surface,
   selectedTool: EditorDrawTool,
+  selectedStrokeStyle: EditorStrokeStyle = EditorStrokeStyle.SOLID,
   selectedColorIndex: Int,
+  customColorArgb: Int = 0,
   strokeSizeDp: Float,
+  activeStamp: DrawingStampType? = null,
+  stampSizeNorm: Float = 0.18f,
   onGestureLockChanged: (Boolean) -> Unit,
   onDrawStart: () -> Unit,
+  onSelectBlock: () -> Unit = {},
+  onOpenMenu: () -> Unit = {},
   onEnterDrawMode: () -> Unit,
   onEnterResizeMode: () -> Unit,
   onResize: (newHeightDp: Float, newWidthFraction: Float) -> Unit,
+  onResizeEnd: () -> Unit = {},
   onAddStroke: (DoodleStrokeData) -> Unit,
-  onDeleteDrawBox: () -> Unit
+  onReplaceLastStroke: (DoodleStrokeData) -> Unit = {},
+  onUpdateStrokeAt: (Int, DoodleStrokeData) -> Unit = { _, _ -> }
 ) {
   val colors = VeilThemeTokens.colors
   val reduceMotion = VeilThemeTokens.reduceMotion
   val haptic = LocalHapticFeedback.current
   val density = LocalDensity.current
+  val scope = rememberCoroutineScope()
   val strokePalette = remember(colors) { colors.drawingPalette() }
 
   var parentMaxWidthPx by remember { mutableFloatStateOf(1f) }
-  var boxSize by remember { mutableStateOf(IntSize.Zero) }
+  var handleCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
   var activePoints by remember { mutableStateOf<List<Pair<Float, Float>>>(emptyList()) }
+  var fillPreviewStroke by remember { mutableStateOf<DoodleStrokeData?>(null) }
+  var previewStamp by remember { mutableStateOf<DoodleStrokeData?>(null) }
+  var selectedStampIndex by remember { mutableStateOf<Int?>(null) }
+  var inferredAspectRatio by remember { mutableFloatStateOf(0f) }
 
-  var localHeightDp by remember { mutableFloatStateOf(heightDp.coerceIn(140f, 520f)) }
+  LaunchedEffect(strokes.size, isDrawActive) {
+    val idx = selectedStampIndex
+    if (!isDrawActive || (idx != null && (idx !in strokes.indices || strokes[idx].stampType.isEmpty()))) {
+      selectedStampIndex = null
+    }
+  }
+
+  var revertRawStroke by remember { mutableStateOf<DoodleStrokeData?>(null) }
+  var lastSnappedShape by remember { mutableStateOf<RecognizedShape?>(null) }
+  var revertToken by remember { mutableIntStateOf(0) }
+  LaunchedEffect(revertToken) {
+    if (revertRawStroke != null) {
+      delay(2000L)
+      revertRawStroke = null
+      lastSnappedShape = null
+    }
+  }
+
+  var localHeightDp by remember { mutableFloatStateOf(heightDp.coerceIn(120f, 520f)) }
   var localWidthFrac by remember { mutableFloatStateOf(widthFraction.coerceIn(0.45f, 1f)) }
   var isActivelyResizing by remember { mutableStateOf(false) }
 
   LaunchedEffect(heightDp, widthFraction, isActivelyResizing) {
     if (!isActivelyResizing) {
-      localHeightDp = heightDp.coerceIn(140f, 520f)
+      localHeightDp = heightDp.coerceIn(120f, 520f)
       localWidthFrac = widthFraction.coerceIn(0.45f, 1f)
     }
   }
 
+  val isDarkCanvas = surfaceBgColor.luminance() < 0.45f
   val currentColorIndex = if (selectedTool == EditorDrawTool.ERASER) -1 else selectedColorIndex
+  val currentCustomArgb = if (selectedTool == EditorDrawTool.ERASER) 0 else customColorArgb
   val currentAlpha = if (selectedTool == EditorDrawTool.HIGHLIGHTER) 0.38f else 1f
   val currentBrushType = selectedTool.brushTypeId
+  val currentStyleId = if (selectedTool == EditorDrawTool.ERASER) 0 else selectedStrokeStyle.id
 
   val latestColorIndex by rememberUpdatedState(currentColorIndex)
+  val latestCustomArgb by rememberUpdatedState(currentCustomArgb)
   val latestStrokeSize by rememberUpdatedState(strokeSizeDp)
   val latestAlpha by rememberUpdatedState(currentAlpha)
   val latestBrushType by rememberUpdatedState(currentBrushType)
+  val latestStyleId by rememberUpdatedState(currentStyleId)
+  val latestActiveStamp by rememberUpdatedState(activeStamp)
+  val latestStampSize by rememberUpdatedState(stampSizeNorm)
   val latestParentWidth by rememberUpdatedState(parentMaxWidthPx)
   val latestOnResize by rememberUpdatedState(onResize)
+  val latestOnResizeEnd by rememberUpdatedState(onResizeEnd)
   val latestOnAddStroke by rememberUpdatedState(onAddStroke)
+  val latestOnUpdateStrokeAt by rememberUpdatedState(onUpdateStrokeAt)
+  val latestStrokes by rememberUpdatedState(strokes)
   val latestOnGestureLock by rememberUpdatedState(onGestureLockChanged)
   val latestOnDrawStart by rememberUpdatedState(onDrawStart)
   val latestIsDrawActive by rememberUpdatedState(isDrawActive)
   val latestIsResizeMode by rememberUpdatedState(isResizeMode)
+  val latestHasStrokes by rememberUpdatedState(strokes.isNotEmpty())
+  val latestOnSelectBlock by rememberUpdatedState(onSelectBlock)
+  val latestOnEnterDrawMode by rememberUpdatedState(onEnterDrawMode)
+  val holdStillRadiusPx = with(density) { 10.dp.toPx() }
+  val magneticSnapRadiusPx = with(density) { 16.dp.toPx() }
+  val refWidthPx = with(density) { 320.dp.toPx() }.coerceAtLeast(1f)
 
   val blockShape = RoundedCornerShape(16.dp)
+  val showFramelessClean = isFrameless && !isDrawActive && !isResizeMode && !isSelected && !isActivelyResizing
   val resizeScale by animateFloatAsState(
-    targetValue = if (isActivelyResizing && !reduceMotion) 1.008f else 1f,
+    targetValue = if (isActivelyResizing && !reduceMotion) 1.006f else 1f,
     animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessMedium),
     label = "draw_box_resize_scale"
   )
+
+  val effectiveAspectRatio = remember(sourceAspectRatio, inferredAspectRatio) {
+    when {
+      sourceAspectRatio > 0.05f -> sourceAspectRatio
+      inferredAspectRatio > 0.05f -> inferredAspectRatio
+      else -> 0f
+    }
+  }
+  val latestEffectiveAspect by rememberUpdatedState(effectiveAspectRatio)
+
+  /**
+   * Lossless uniform Fit scaling centered inside the box so resizing NEVER crops,
+   * rasterizes, or distorts vector strokes—during or after resize.
+   */
+  fun fittedCanvasRect(w: Float, h: Float, aspect: Float): Triple<Float, Float, Pair<Float, Float>> {
+    if (aspect <= 0.05f || w <= 0f || h <= 0f) {
+      return Triple(0f, 0f, w to h)
+    }
+    val boxAspect = w / h
+    val drawW: Float
+    val drawH: Float
+    if (aspect > boxAspect) {
+      drawW = w
+      drawH = w / aspect
+    } else {
+      drawH = h
+      drawW = h * aspect
+    }
+    return Triple((w - drawW) * 0.5f, (h - drawH) * 0.5f, drawW to drawH)
+  }
 
   Box(
     modifier = Modifier
       .fillMaxWidth()
       .onSizeChanged { parentMaxWidthPx = it.width.coerceAtLeast(1).toFloat() }
   ) {
+    // Outer drawing container holding the clipped canvas box AND top-level sibling controls
     Box(
       modifier = Modifier
         .fillMaxWidth(localWidthFrac.coerceIn(0.45f, 1f))
-        .height(localHeightDp.coerceIn(140f, 520f).dp)
+        .height(localHeightDp.coerceIn(120f, 520f).dp)
         .graphicsLayer {
           scaleX = resizeScale
           scaleY = resizeScale
         }
-        .shadow(
-          elevation = if (isResizeMode || isActivelyResizing) 8.dp else 3.dp,
-          shape = blockShape,
-          ambientColor = colors.shadow,
-          spotColor = colors.shadow
-        )
-        .clip(blockShape)
-        .background(colors.surface)
-        .then(
-          if (isResizeMode || isActivelyResizing) {
-            Modifier.border(2.dp, colors.accent, blockShape)
-          } else if (isDrawActive) {
-            Modifier.border(1.5.dp, colors.accent.copy(alpha = 0.65f), blockShape)
-          } else {
-            Modifier.border(1.dp, colors.cardBorder, blockShape)
-          }
-        )
-        .onSizeChanged { boxSize = it }
-        .pointerInput(isEditable) {
-          if (!isEditable) return@pointerInput
-          detectTapGestures(
-            onLongPress = {
-              haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-              onEnterResizeMode()
-            },
-            onTap = {
-              if (!latestIsResizeMode && !latestIsDrawActive) {
-                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                onEnterDrawMode()
-              } else {
-                latestOnDrawStart()
-              }
-            }
-          )
-        }
         .testTag("inline_doodle_block")
     ) {
-      // Stroke Canvas layer (below header delete button and below bottom-right resize handle in z-order)
-      Canvas(
+      // Visual surface & drawing canvas
+      Box(
         modifier = Modifier
           .fillMaxSize()
-          .padding(8.dp)
-          .zIndex(1f)
-          .pointerInput(isDrawActive, isResizeMode) {
-            if (!isDrawActive || isResizeMode) return@pointerInput
-            val cornerExcludePx = with(density) { 44.dp.toPx() }
-            val topHeaderExcludePx = with(density) { 42.dp.toPx() }
-            awaitEachGesture {
-              val down = awaitFirstDown(requireUnconsumed = true, pass = PointerEventPass.Main)
-              val inBottomRightCorner =
-                down.position.x >= (size.width - cornerExcludePx) &&
-                  down.position.y >= (size.height - cornerExcludePx)
-              val inTopHeaderBar = down.position.y <= topHeaderExcludePx
-              if (inBottomRightCorner || inTopHeaderBar) {
-                return@awaitEachGesture
-              }
-
-              latestOnDrawStart()
-              latestOnGestureLock(true)
-              val startX = with(density) { down.position.x.coerceAtLeast(0f).toDp().value }
-              val startY = with(density) { down.position.y.coerceAtLeast(0f).toDp().value }
-              val pts = mutableListOf(startX to startY)
-              activePoints = pts.toList()
-              down.consume()
-
-              try {
-                while (true) {
-                  val event = awaitPointerEvent(pass = PointerEventPass.Main)
-                  val change = event.changes.firstOrNull { it.id == down.id } ?: break
-                  if (!change.pressed) {
-                    change.consume()
-                    break
-                  }
-                  change.consume()
-                  val cx = with(density) { change.position.x.coerceAtLeast(0f).toDp().value }
-                  val cy = with(density) { change.position.y.coerceAtLeast(0f).toDp().value }
-                  pts.add(cx to cy)
-                  activePoints = pts.toList()
+          .then(
+            if (showFramelessClean) Modifier
+            else Modifier.shadow(
+              elevation = if (isResizeMode || isActivelyResizing) 6.dp else 2.dp,
+              shape = blockShape,
+              ambientColor = colors.shadow,
+              spotColor = colors.shadow
+            )
+          )
+          .clip(blockShape)
+          .background(if (showFramelessClean) Color.Transparent else surfaceBgColor)
+          .then(
+            when {
+              isResizeMode || isActivelyResizing -> Modifier.border(2.dp, colors.accent, blockShape)
+              isDrawActive -> Modifier.border(1.5.dp, colors.accent.copy(alpha = 0.72f), blockShape)
+              isSelected -> Modifier.border(1.5.dp, colors.accent.copy(alpha = 0.55f), blockShape)
+              showFramelessClean -> Modifier
+              else -> Modifier.border(1.dp, colors.cardBorder.copy(alpha = 0.65f), blockShape)
+            }
+          )
+          .pointerInput(isEditable, isDrawActive) {
+            if (!isEditable || isDrawActive) return@pointerInput
+            detectTapGestures(
+              onDoubleTap = {
+                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                latestOnEnterDrawMode()
+              },
+              onLongPress = {
+                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                onEnterResizeMode()
+              },
+              onTap = {
+                if (!latestIsResizeMode && !latestIsDrawActive) {
+                  haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                  if (!latestHasStrokes) latestOnEnterDrawMode() else latestOnSelectBlock()
                 }
-              } finally {
-                if (pts.isNotEmpty()) {
-                  latestOnAddStroke(
-                    DoodleStrokeData(
+              }
+            )
+          }
+      ) {
+        // Full-bleed 100% bounds Canvas (zero edge dead zones in Edit mode!)
+        Canvas(
+          modifier = Modifier
+            .fillMaxSize()
+            .zIndex(1f)
+            .graphicsLayer(compositingStrategy = CompositingStrategy.Offscreen)
+            .pointerInput(isDrawActive, isResizeMode) {
+              if (!isDrawActive || isResizeMode) return@pointerInput
+              awaitEachGesture {
+                val down = awaitFirstDown(requireUnconsumed = true, pass = PointerEventPass.Main)
+                val boxW = size.width.coerceAtLeast(1).toFloat()
+                val boxH = size.height.coerceAtLeast(1).toFloat()
+                if (inferredAspectRatio <= 0.05f && sourceAspectRatio <= 0.05f && boxW > 0f && boxH > 0f) {
+                  inferredAspectRatio = boxW / boxH
+                }
+                val (fitOx, fitOy, fitDims) = fittedCanvasRect(boxW, boxH, latestEffectiveAspect)
+                val w = fitDims.first.coerceAtLeast(1f)
+                val h = fitDims.second.coerceAtLeast(1f)
+                fun localToFit(pos: Offset): Offset = Offset(pos.x - fitOx, pos.y - fitOy)
+
+                latestOnDrawStart()
+                latestOnGestureLock(true)
+                down.consume()
+
+                fun stampGeom(st: DoodleStrokeData): Triple<Offset, Float, Float> {
+                  val p0 = st.points.firstOrNull() ?: (0.5f to 0.5f)
+                  val c = Offset(p0.first * w, p0.second * h)
+                  val sn = st.points.getOrNull(1)?.first ?: 0.18f
+                  val rot = st.points.getOrNull(1)?.second ?: 0f
+                  val rad = (sn * minOf(w, h)).coerceAtLeast(14f)
+                  return Triple(c, rad, rot)
+                }
+
+                // 1. Transform currently selected stamp (handle rotate or 1/2-finger move/rotate/scale)
+                val downFit = localToFit(down.position)
+                val selIdx = selectedStampIndex?.takeIf { it in latestStrokes.indices && latestStrokes[it].stampType.isNotEmpty() }
+                if (selIdx != null) {
+                  val selStroke = latestStrokes[selIdx]
+                  val (c, rad, initRot) = stampGeom(selStroke)
+                  val handleDist = rad + with(density) { 22.dp.toPx() }
+                  val hAngle = (initRot - 90f) * (PI / 180.0)
+                  val handlePos = Offset(c.x + (cos(hAngle) * handleDist).toFloat(), c.y + (sin(hAngle) * handleDist).toFloat())
+                  val hitHandle = hypot((downFit.x - handlePos.x).toDouble(), (downFit.y - handlePos.y).toDouble()).toFloat() <= with(density) { 24.dp.toPx() }
+                  val hitBody = hypot((downFit.x - c.x).toDouble(), (downFit.y - c.y).toDouble()).toFloat() <= rad * 1.15f
+                  if (hitHandle) {
+                    val sn = selStroke.points.getOrNull(1)?.first ?: 0.18f
+                    try {
+                      while (true) {
+                        val event = awaitPointerEvent(pass = PointerEventPass.Main)
+                        val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                        change.consume()
+                        if (!change.pressed) break
+                        val curFit = localToFit(change.position)
+                        val rotDeg = (atan2((curFit.y - c.y).toDouble(), (curFit.x - c.x).toDouble()) * 180.0 / PI).toFloat() + 90f
+                        latestOnUpdateStrokeAt(selIdx, selStroke.copy(points = listOf(selStroke.points.first(), sn to rotDeg)))
+                      }
+                    } finally {
+                      latestOnGestureLock(false)
+                    }
+                    return@awaitEachGesture
+                  }
+                  if (hitBody) {
+                    var cx = selStroke.points.first().first
+                    var cy = selStroke.points.first().second
+                    var sn = selStroke.points.getOrNull(1)?.first ?: 0.18f
+                    var rot = initRot
+                    var prev = down.position
+                    try {
+                      while (true) {
+                        val event = awaitPointerEvent(pass = PointerEventPass.Main)
+                        val pressed = event.changes.filter { it.pressed }
+                        if (pressed.isEmpty()) {
+                          event.changes.forEach { it.consume() }
+                          break
+                        }
+                        if (pressed.size >= 2) {
+                          rot += event.calculateRotation()
+                          sn = (sn * event.calculateZoom()).coerceIn(0.10f, 0.44f)
+                          val pan = event.calculatePan()
+                          cx = (cx + pan.x / w).coerceIn(0.05f, 0.95f)
+                          cy = (cy + pan.y / h).coerceIn(0.05f, 0.95f)
+                          latestOnUpdateStrokeAt(selIdx, selStroke.copy(points = listOf(cx to cy, sn to rot)))
+                          event.changes.forEach { it.consume() }
+                        } else {
+                          val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                          change.consume()
+                          cx = (cx + (change.position.x - prev.x) / w).coerceIn(0.05f, 0.95f)
+                          cy = (cy + (change.position.y - prev.y) / h).coerceIn(0.05f, 0.95f)
+                          prev = change.position
+                          latestOnUpdateStrokeAt(selIdx, selStroke.copy(points = listOf(cx to cy, sn to rot)))
+                        }
+                      }
+                    } finally {
+                      latestOnGestureLock(false)
+                    }
+                    return@awaitEachGesture
+                  }
+                }
+
+                val stamp = latestActiveStamp
+                if (stamp != null) {
+                  val centerNorm = (downFit.x / w).coerceIn(0f, 1f) to (downFit.y / h).coerceIn(0f, 1f)
+                  var currentSize = latestStampSize
+                  var currentRot = 0f
+                  previewStamp = DoodleStrokeData(
+                    points = listOf(centerNorm, currentSize to currentRot),
+                    colorIndex = latestColorIndex.coerceAtLeast(0),
+                    widthDp = latestStrokeSize.coerceIn(2f, 5f),
+                    alpha = 1f,
+                    strokeStyle = latestStyleId,
+                    customColorArgb = latestCustomArgb,
+                    stampType = stamp.id
+                  )
+                  try {
+                    while (true) {
+                      val event = awaitPointerEvent(pass = PointerEventPass.Main)
+                      val pressed = event.changes.filter { it.pressed }
+                      if (pressed.isEmpty()) {
+                        event.changes.forEach { it.consume() }
+                        break
+                      }
+                      if (pressed.size >= 2) {
+                        currentRot += event.calculateRotation()
+                        currentSize = (currentSize * event.calculateZoom()).coerceIn(0.10f, 0.44f)
+                        previewStamp = previewStamp?.copy(points = listOf(centerNorm, currentSize to currentRot))
+                        event.changes.forEach { it.consume() }
+                      } else {
+                        val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                        change.consume()
+                        val dragDist = hypot(
+                          (change.position.x - down.position.x).toDouble(),
+                          (change.position.y - down.position.y).toDouble()
+                        ).toFloat()
+                        if (dragDist > 14f) {
+                          currentSize = (dragDist / minOf(w, h).coerceAtLeast(1f)).coerceIn(0.10f, 0.44f)
+                          currentRot = (atan2((change.position.y - down.position.y).toDouble(), (change.position.x - down.position.x).toDouble()) * 180.0 / PI).toFloat() + 90f
+                          previewStamp = previewStamp?.copy(points = listOf(centerNorm, currentSize to currentRot))
+                        }
+                      }
+                    }
+                  } finally {
+                    previewStamp?.let {
+                      val newIdx = latestStrokes.size
+                      latestOnAddStroke(it)
+                      selectedStampIndex = newIdx
+                    }
+                    previewStamp = null
+                    latestOnGestureLock(false)
+                  }
+                  return@awaitEachGesture
+                }
+
+                if (selectedStampIndex != null) {
+                  selectedStampIndex = null
+                }
+
+                val magneticStart = if (latestColorIndex >= 0) {
+                  ShapeRecognizer.findMagneticVertexSnap(
+                    downPx = downFit,
+                    existingStrokes = latestStrokes,
+                    canvasWidthPx = w,
+                    canvasHeightPx = h,
+                    snapRadiusPx = magneticSnapRadiusPx,
+                    densityPxPerDp = density.density
+                  )
+                } else null
+                val startFit = if (magneticStart != null) {
+                  haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                  magneticStart
+                } else downFit
+                val startX = (startFit.x / w).coerceIn(0f, 1f)
+                val startY = (startFit.y / h).coerceIn(0f, 1f)
+                val pts = mutableListOf(startX to startY)
+                var snappedShape: RecognizedShape? = null
+                var autoFilledStroke: DoodleStrokeData? = null
+                var holdAnchor = down.position
+                var holdJob: Job? = null
+
+                fun restartHoldTimer() {
+                  holdJob?.cancel()
+                  if (latestColorIndex < 0 || snappedShape != null || autoFilledStroke != null) return
+                  holdJob = scope.launch {
+                    delay(350L)
+                    if (snappedShape == null && autoFilledStroke == null && pts.size >= 5) {
+                      val fillMatch = DrawingEffectsHelper.detectEnclosingShapeForAutoFill(
+                        scribblePoints = pts.toList(),
+                        existingStrokes = latestStrokes,
+                        canvasWidthPx = w,
+                        canvasHeightPx = h,
+                        isAbsoluteDp = false,
+                        densityPxPerDp = density.density
+                      )
+                      if (fillMatch != null) {
+                        delay(50L)
+                        if (snappedShape == null && autoFilledStroke == null) {
+                          val filled = DoodleStrokeData(
+                            points = fillMatch.boundaryPoints,
+                            colorIndex = latestColorIndex,
+                            widthDp = latestStrokeSize,
+                            alpha = latestAlpha,
+                            brushType = 0,
+                            isAbsoluteDp = fillMatch.isAbsoluteDp,
+                            customColorArgb = latestCustomArgb,
+                            strokeStyle = 0,
+                            isFilled = true
+                          )
+                          autoFilledStroke = filled
+                          fillPreviewStroke = filled
+                          activePoints = emptyList()
+                          haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                          return@launch
+                        }
+                      }
+                      val rec = ShapeRecognizer.recognize(pts.toList(), w, h, isAbsoluteDp = false)
+                      if (rec != null) {
+                        snappedShape = rec
+                        activePoints = rec.snappedPoints
+                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                      }
+                    }
+                  }
+                }
+
+                activePoints = pts.toList()
+                try {
+                  while (true) {
+                    val event = awaitPointerEvent(pass = PointerEventPass.Main)
+                    val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                    change.consume()
+                    if (!change.pressed) break
+                    val curSnap = snappedShape
+                    if (autoFilledStroke != null) {
+                      // Keep interior auto-fill locked cleanly until finger lifts
+                    } else if (curSnap != null) {
+                      val currFit = localToFit(change.position)
+                      val targetFit = if (curSnap.kind == RecognizedShapeKind.LINE || curSnap.kind == RecognizedShapeKind.ARROW) {
+                        ShapeRecognizer.findMagneticVertexSnap(
+                          downPx = currFit,
+                          existingStrokes = latestStrokes,
+                          canvasWidthPx = w,
+                          canvasHeightPx = h,
+                          snapRadiusPx = magneticSnapRadiusPx,
+                          densityPxPerDp = density.density
+                        ) ?: currFit
+                      } else currFit
+                      val updated = ShapeRecognizer.updateForLiveDrag(curSnap, targetFit)
+                      snappedShape = updated
+                      activePoints = updated.snappedPoints
+                    } else {
+                      val currFit = localToFit(change.position)
+                      val cx = (currFit.x / w).coerceIn(0f, 1f)
+                      val cy = (currFit.y / h).coerceIn(0f, 1f)
+                      pts.add(cx to cy)
+                      activePoints = pts.toList()
+                      val moveDist = hypot(
+                        (change.position.x - holdAnchor.x).toDouble(),
+                        (change.position.y - holdAnchor.y).toDouble()
+                      ).toFloat()
+                      if (moveDist > holdStillRadiusPx) {
+                        holdAnchor = change.position
+                        restartHoldTimer()
+                      } else if (holdJob == null && pts.size >= 5) {
+                        restartHoldTimer()
+                      }
+                    }
+                  }
+                } finally {
+                  holdJob?.cancel()
+                  val filled = autoFilledStroke
+                  if (filled != null) {
+                    latestOnAddStroke(filled)
+                  } else if (pts.isNotEmpty()) {
+                    val rawStroke = DoodleStrokeData(
                       points = pts.toList(),
                       colorIndex = latestColorIndex,
                       widthDp = latestStrokeSize,
                       alpha = latestAlpha,
                       brushType = latestBrushType,
-                      isAbsoluteDp = true
+                      isAbsoluteDp = false,
+                      customColorArgb = latestCustomArgb,
+                      strokeStyle = latestStyleId
                     )
-                  )
-                }
-                activePoints = emptyList()
-                latestOnGestureLock(false)
-              }
-            }
-          }
-      ) {
-        drawNormalizedStrokes(strokes, strokePalette, colors.surface)
-        if (activePoints.isNotEmpty()) {
-          val s = DoodleStrokeData(
-            points = activePoints,
-            colorIndex = currentColorIndex,
-            widthDp = strokeSizeDp,
-            alpha = currentAlpha,
-            brushType = currentBrushType,
-            isAbsoluteDp = true
-          )
-          drawNormalizedStrokes(listOf(s), strokePalette, colors.surface)
-        }
-      }
-
-      if (strokes.isEmpty() && activePoints.isEmpty() && !isResizeMode) {
-        Text(
-          text = if (isDrawActive) "Sketch here" else "Tap to sketch · Drag corner to resize",
-          style = VeilTextStyles.meta,
-          color = colors.muted.copy(alpha = 0.6f),
-          modifier = Modifier
-            .align(Alignment.Center)
-            .zIndex(2f)
-        )
-      }
-
-      // Header bar with status pill and clear 36dp Delete button (always above canvas)
-      if (isEditable) {
-        Row(
-          modifier = Modifier
-            .fillMaxWidth()
-            .align(Alignment.TopCenter)
-            .zIndex(8f)
-            .padding(horizontal = 8.dp, vertical = 6.dp),
-          verticalAlignment = Alignment.CenterVertically,
-          horizontalArrangement = Arrangement.SpaceBetween
-        ) {
-          Row(
-            modifier = Modifier
-              .clip(RoundedCornerShape(10.dp))
-              .background(if (isDrawActive) colors.accentContainer else colors.bg.copy(alpha = 0.78f))
-              .tactilePress(scaleDown = 0.94f, hapticOnClick = true, role = Role.Button) {
-                if (!isDrawActive) onEnterDrawMode() else latestOnDrawStart()
-              }
-              .padding(horizontal = 8.dp, vertical = 4.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(4.dp)
-          ) {
-            VeilIcons.Pen(
-              tint = if (isDrawActive) colors.onAccentContainer else colors.muted,
-              size = 12.dp
-            )
-            Text(
-              text = if (isDrawActive) "Sketching" else "Draw",
-              style = VeilTextStyles.meta.copy(fontSize = 11.sp, fontWeight = FontWeight.SemiBold),
-              color = if (isDrawActive) colors.onAccentContainer else colors.muted
-            )
-          }
-
-          Box(
-            modifier = Modifier
-              .size(36.dp)
-              .clip(CircleShape)
-              .background(colors.bg.copy(alpha = 0.92f))
-              .border(1.dp, colors.cardBorder, CircleShape)
-              .tactilePress(scaleDown = 0.88f, hapticOnClick = true, role = Role.Button, onClick = onDeleteDrawBox)
-              .semantics { contentDescription = "Delete drawing box" }
-              .testTag("delete_inline_draw_box_button"),
-            contentAlignment = Alignment.Center
-          ) {
-            VeilIcons.Trash(tint = colors.doodlePink, size = 17.dp)
-          }
-        }
-      }
-
-      // Optional bottom center resize bar in resize mode
-      if (isResizeMode && isEditable) {
-        Box(
-          modifier = Modifier
-            .align(Alignment.BottomCenter)
-            .zIndex(9f)
-            .padding(bottom = 2.dp)
-            .size(width = 84.dp, height = 36.dp)
-            .pointerInput(Unit) {
-              awaitEachGesture {
-                val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
-                down.consume()
-                isActivelyResizing = true
-                latestOnGestureLock(true)
-                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                try {
-                  while (true) {
-                    val event = awaitPointerEvent(pass = PointerEventPass.Initial)
-                    val change = event.changes.firstOrNull { it.id == down.id } ?: break
-                    change.consume()
-                    if (!change.pressed) break
-                    val deltaY = change.positionChange().y
-                    if (deltaY != 0f) {
-                      val deltaDp = with(density) { deltaY.toDp().value }
-                      localHeightDp = (localHeightDp + deltaDp).coerceIn(140f, 520f)
-                      latestOnResize(localHeightDp, localWidthFrac)
+                    val snapped = snappedShape
+                    if (snapped != null) {
+                      latestOnAddStroke(rawStroke.copy(points = snapped.snappedPoints))
+                      revertRawStroke = rawStroke
+                      lastSnappedShape = snapped
+                      revertToken++
+                    } else {
+                      latestOnAddStroke(rawStroke)
                     }
                   }
-                } finally {
-                  isActivelyResizing = false
+                  fillPreviewStroke = null
+                  activePoints = emptyList()
                   latestOnGestureLock(false)
                 }
               }
             }
-            .testTag("doodle_bottom_resize_handle"),
-          contentAlignment = Alignment.Center
         ) {
-          Box(
+          if (inferredAspectRatio <= 0.05f && sourceAspectRatio <= 0.05f && strokes.isNotEmpty() && size.width > 0f && size.height > 0f) {
+            inferredAspectRatio = size.width / size.height
+          }
+          val (ox, oy, dims) = fittedCanvasRect(size.width, size.height, effectiveAspectRatio)
+          val drawW = dims.first
+          val drawH = dims.second
+          // Proportional stroke-width scaling during and after resize (lossless pure vector!)
+          val scaleFactor = (drawW / refWidthPx).coerceIn(0.45f, 1.85f)
+          withTransform({
+            if (ox != 0f || oy != 0f) translate(left = ox, top = oy)
+          }) {
+            val renderStrokes = if (fillPreviewStroke != null) strokes + fillPreviewStroke!! else strokes
+            drawNormalizedStrokes(
+              strokes = renderStrokes,
+              palette = strokePalette,
+              eraserColor = Color.Transparent,
+              widthScale = scaleFactor,
+              useClearEraser = true,
+              targetWidthPx = drawW,
+              targetHeightPx = drawH,
+              isDarkCanvas = isDarkCanvas
+            )
+            if (activePoints.isNotEmpty()) {
+              val s = DoodleStrokeData(
+                points = activePoints,
+                colorIndex = currentColorIndex,
+                widthDp = strokeSizeDp,
+                alpha = currentAlpha,
+                brushType = currentBrushType,
+                isAbsoluteDp = false,
+                customColorArgb = currentCustomArgb,
+                strokeStyle = currentStyleId
+              )
+              drawNormalizedStrokes(
+                strokes = listOf(s),
+                palette = strokePalette,
+                eraserColor = Color.Transparent,
+                widthScale = scaleFactor,
+                useClearEraser = true,
+                targetWidthPx = drawW,
+                targetHeightPx = drawH,
+                isDarkCanvas = isDarkCanvas
+              )
+            }
+            previewStamp?.let { st ->
+              drawNormalizedStrokes(
+                strokes = listOf(st),
+                palette = strokePalette,
+                eraserColor = Color.Transparent,
+                widthScale = scaleFactor,
+                useClearEraser = true,
+                targetWidthPx = drawW,
+                targetHeightPx = drawH,
+                isDarkCanvas = isDarkCanvas
+              )
+            }
+            val selIdx = selectedStampIndex
+            if (isDrawActive && selIdx != null && selIdx in strokes.indices) {
+              val st = strokes[selIdx]
+              if (st.stampType.isNotEmpty() && st.points.isNotEmpty()) {
+                val c = Offset(st.points.first().first * drawW, st.points.first().second * drawH)
+                val sn = st.points.getOrNull(1)?.first ?: 0.18f
+                val rot = st.points.getOrNull(1)?.second ?: 0f
+                val rad = (sn * minOf(drawW, drawH)).coerceAtLeast(14f)
+                val ringStroke = Stroke(
+                  width = 1.4.dp.toPx(),
+                  pathEffect = PathEffect.dashPathEffect(floatArrayOf(9f, 7f), 0f)
+                )
+                drawCircle(colors.accent.copy(alpha = 0.72f), radius = rad + 5.dp.toPx(), center = c, style = ringStroke)
+                val handleDist = rad + 22.dp.toPx()
+                val hAngle = (rot - 90f) * (PI / 180.0)
+                val stemStart = Offset(c.x + (cos(hAngle) * (rad + 5.dp.toPx())).toFloat(), c.y + (sin(hAngle) * (rad + 5.dp.toPx())).toFloat())
+                val handlePos = Offset(c.x + (cos(hAngle) * handleDist).toFloat(), c.y + (sin(hAngle) * handleDist).toFloat())
+                drawLine(colors.accent.copy(alpha = 0.72f), stemStart, handlePos, strokeWidth = 1.4.dp.toPx())
+                drawCircle(colors.surface, radius = 9.5.dp.toPx(), center = handlePos)
+                drawCircle(colors.accent, radius = 9.5.dp.toPx(), center = handlePos, style = Stroke(width = 1.8.dp.toPx()))
+                drawCircle(colors.accent, radius = 2.8.dp.toPx(), center = handlePos)
+              }
+            }
+          }
+        }
+
+        if (strokes.isEmpty() && activePoints.isEmpty() && !isResizeMode) {
+          Text(
+            text = if (isDrawActive) "Sketch here" else "Tap to sketch",
+            style = VeilTextStyles.meta,
+            color = colors.muted.copy(alpha = 0.58f),
             modifier = Modifier
-              .size(width = 42.dp, height = 5.dp)
-              .clip(CircleShape)
-              .background(colors.accent)
+              .align(Alignment.Center)
+              .zIndex(2f)
           )
         }
       }
 
-      // Bottom-right 40dp x 40dp resize handle strictly above drawing stroke layer in z-order
-      if (isEditable) {
+      // Floating 2-second sibling toggle + '↩ Freehand' revert micro-chip
+      ShapeRevertPill(
+        visible = revertRawStroke != null && isDrawActive,
+        shapeLabel = lastSnappedShape?.shapeName.orEmpty(),
+        siblingToggleLabel = lastSnappedShape?.siblingToggleText,
+        onToggleSibling = {
+          val cur = lastSnappedShape ?: return@ShapeRevertPill
+          val toggled = ShapeRecognizer.toggleSibling(cur) ?: return@ShapeRevertPill
+          val base = revertRawStroke ?: return@ShapeRevertPill
+          lastSnappedShape = toggled
+          onReplaceLastStroke(base.copy(points = toggled.snappedPoints))
+          revertToken++
+        },
+        onRevertToFreehand = {
+          revertRawStroke?.let { onReplaceLastStroke(it) }
+          revertRawStroke = null
+          lastSnappedShape = null
+        },
+        modifier = Modifier
+          .align(Alignment.TopCenter)
+          .padding(top = 8.dp)
+          .zIndex(9f)
+      )
+
+      // Compact top-level sibling '⋮' action button when selected
+      if (isSelected && !isDrawActive && !isResizeMode && isEditable) {
+        Box(
+          modifier = Modifier
+            .align(Alignment.TopEnd)
+            .padding(8.dp)
+            .zIndex(9f)
+            .size(28.dp)
+            .shadow(3.dp, CircleShape, ambientColor = colors.shadow, spotColor = colors.shadow)
+            .clip(CircleShape)
+            .background(colors.surface.copy(alpha = 0.94f))
+            .border(1.dp, colors.cardBorder, CircleShape)
+            .tactilePress(scaleDown = 0.88f, hapticOnClick = true, role = Role.Button, onClick = onOpenMenu)
+            .semantics { contentDescription = "Drawing options" }
+            .testTag("inline_draw_more_button"),
+          contentAlignment = Alignment.Center
+        ) {
+          VeilIcons.MoreVert(tint = colors.text, size = 16.dp)
+        }
+      }
+
+      // Top-level sibling 44dp bottom-right resize handle (root-coordinate deltas prevent feedback jitter!)
+      if (isEditable && (isSelected || isDrawActive || isResizeMode)) {
         Box(
           modifier = Modifier
             .align(Alignment.BottomEnd)
             .zIndex(10f)
-            .size(40.dp)
+            .size(44.dp)
+            .onGloballyPositioned { handleCoords = it }
             .pointerInput(Unit) {
               awaitEachGesture {
                 val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
                 down.consume()
+                val startRoot = handleCoords?.takeIf { it.isAttached }?.localToRoot(down.position)
+                  ?: down.position
+                val startHeightDp = localHeightDp
+                val startWidthFrac = localWidthFrac
                 isActivelyResizing = true
                 latestOnGestureLock(true)
                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -361,18 +733,20 @@ fun ResizableInlineDrawBox(
                     val change = event.changes.firstOrNull { it.id == down.id } ?: break
                     change.consume()
                     if (!change.pressed) break
-                    val delta = change.positionChange()
-                    if (delta != Offset.Zero) {
-                      val deltaHDp = with(density) { delta.y.toDp().value }
-                      val deltaWFrac = delta.x / latestParentWidth.coerceAtLeast(1f)
-                      localHeightDp = (localHeightDp + deltaHDp).coerceIn(140f, 520f)
-                      localWidthFrac = (localWidthFrac + deltaWFrac).coerceIn(0.45f, 1f)
-                      latestOnResize(localHeightDp, localWidthFrac)
-                    }
+                    val currRoot = handleCoords?.takeIf { it.isAttached }?.localToRoot(change.position)
+                      ?: change.position
+                    val totalDeltaY = currRoot.y - startRoot.y
+                    val totalDeltaX = currRoot.x - startRoot.x
+                    val deltaHDp = with(density) { totalDeltaY.toDp().value }
+                    val deltaWFrac = totalDeltaX / latestParentWidth.coerceAtLeast(1f)
+                    localHeightDp = (startHeightDp + deltaHDp).coerceIn(120f, 520f)
+                    localWidthFrac = (startWidthFrac + deltaWFrac).coerceIn(0.45f, 1f)
+                    latestOnResize(localHeightDp, localWidthFrac)
                   }
                 } finally {
                   isActivelyResizing = false
                   latestOnGestureLock(false)
+                  latestOnResizeEnd()
                 }
               }
             }
@@ -380,16 +754,49 @@ fun ResizableInlineDrawBox(
             .testTag("doodle_corner_resize_handle"),
           contentAlignment = Alignment.BottomEnd
         ) {
-          Box(
-            modifier = Modifier
-              .padding(8.dp)
-              .size(18.dp)
-              .clip(RoundedCornerShape(5.dp))
-              .background(colors.accentSoft)
-              .border(1.8.dp, colors.accent, RoundedCornerShape(5.dp))
+          ResizeCornerGripBadge(
+            accentColor = colors.accent,
+            bgColor = colors.surface.copy(alpha = 0.94f),
+            modifier = Modifier.padding(6.dp)
           )
         }
       }
+    }
+  }
+}
+
+@Composable
+fun ResizeCornerGripBadge(
+  accentColor: Color,
+  bgColor: Color,
+  modifier: Modifier = Modifier
+) {
+  val shape = RoundedCornerShape(8.dp)
+  Box(
+    modifier = modifier
+      .size(26.dp)
+      .shadow(3.dp, shape)
+      .clip(shape)
+      .background(bgColor)
+      .border(1.5.dp, accentColor, shape),
+    contentAlignment = Alignment.Center
+  ) {
+    Canvas(modifier = Modifier.size(14.dp)) {
+      val sw = 1.8.dp.toPx()
+      drawLine(
+        color = accentColor,
+        start = Offset(size.width * 0.2f, size.height * 0.85f),
+        end = Offset(size.width * 0.85f, size.height * 0.2f),
+        strokeWidth = sw,
+        cap = StrokeCap.Round
+      )
+      drawLine(
+        color = accentColor,
+        start = Offset(size.width * 0.55f, size.height * 0.85f),
+        end = Offset(size.width * 0.85f, size.height * 0.55f),
+        strokeWidth = sw,
+        cap = StrokeCap.Round
+      )
     }
   }
 }

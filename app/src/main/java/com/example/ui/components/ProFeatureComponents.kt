@@ -187,12 +187,26 @@ fun SmartCategoryFilterRow(
   selectedCategory: NoteSmartCategory,
   counts: Map<NoteSmartCategory, Int>,
   onSelectCategory: (NoteSmartCategory) -> Unit,
+  allLabels: List<String> = emptyList(),
+  selectedLabel: String? = null,
+  onSelectLabel: (String?) -> Unit = {},
   modifier: Modifier = Modifier
 ) {
   val colors = VeilThemeTokens.colors
   val visibleCategories = remember(counts) {
-    NoteSmartCategory.entries.filter { it == NoteSmartCategory.ALL || (counts[it] ?: 0) > 0 }
+    NoteSmartCategory.entries
+      .filter { it == NoteSmartCategory.ALL || (counts[it] ?: 0) > 0 }
+      .distinctBy { it.label.trim().lowercase() }
   }
+  val visibleLabels = remember(allLabels, visibleCategories) {
+    val categoryNames = visibleCategories.map { it.label.trim().lowercase() }.toSet()
+    allLabels
+      .map { it.trim() }
+      .filter { it.isNotEmpty() && it.lowercase() !in categoryNames }
+      .distinctBy { it.lowercase() }
+  }
+  val hasActiveLabel = !selectedLabel.isNullOrBlank()
+
   LazyRow(
     modifier = modifier
       .fillMaxWidth()
@@ -201,8 +215,8 @@ fun SmartCategoryFilterRow(
     horizontalArrangement = Arrangement.spacedBy(8.dp),
     verticalAlignment = Alignment.CenterVertically
   ) {
-    items(visibleCategories) { category ->
-      val active = selectedCategory == category
+    items(visibleCategories, key = { "cat_${it.name}" }) { category ->
+      val active = !hasActiveLabel && selectedCategory == category
       val count = counts[category] ?: 0
       val chipShape = RoundedCornerShape(16.dp)
       Row(
@@ -238,6 +252,44 @@ fun SmartCategoryFilterRow(
             color = if (active) colors.onAccentContainer else colors.muted
           )
         }
+      }
+    }
+
+    items(visibleLabels, key = { "lbl_${it.lowercase()}" }) { label ->
+      val active = selectedLabel?.equals(label, ignoreCase = true) == true
+      val chipShape = RoundedCornerShape(16.dp)
+      Row(
+        modifier = Modifier
+          .height(32.dp)
+          .clip(chipShape)
+          .background(if (active) colors.accentContainer else colors.accentContainer.copy(alpha = 0.38f))
+          .border(
+            width = 1.dp,
+            color = if (active) colors.accent.copy(alpha = 0.65f) else colors.accent.copy(alpha = 0.24f),
+            shape = chipShape
+          )
+          .tactilePress(scaleDown = 0.94f, hapticOnClick = true) {
+            onSelectLabel(if (active) null else label)
+          }
+          .padding(horizontal = 11.dp)
+          .testTag("smart_label_${label.lowercase().replace(" ", "_")}"),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(4.dp)
+      ) {
+        VeilIcons.Tag(
+          tint = if (active) colors.onAccentContainer else colors.accent,
+          size = 12.dp
+        )
+        Text(
+          text = label,
+          style = VeilTextStyles.labelChip.copy(
+            fontSize = 12.sp,
+            fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium
+          ),
+          color = if (active) colors.onAccentContainer else colors.text,
+          maxLines = 1,
+          overflow = TextOverflow.Ellipsis
+        )
       }
     }
   }

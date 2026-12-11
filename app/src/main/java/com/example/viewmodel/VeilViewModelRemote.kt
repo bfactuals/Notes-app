@@ -20,6 +20,10 @@ fun VeilViewModel.refreshRemoteData(force: Boolean = false, onFinished: ((Boolea
       _remoteConfig.value = cfg
       fetchedFresh = cfgUpdated
 
+      if (!cfg.remoteControls.pcWorkspaceEnabled && pcWorkspaceState.value.isRunning) {
+        stopPcWorkspace()
+      }
+
       val qrUrl = cfg.support.qrImageUrl
       if (cfg.support.enabled && cfg.support.upiEnabled && qrUrl.isNotEmpty()) {
         if (force || !_qrReachableMap.value.containsKey(qrUrl)) {
@@ -28,7 +32,7 @@ fun VeilViewModel.refreshRemoteData(force: Boolean = false, onFinished: ((Boolea
         }
       }
 
-      val verInfo = remoteConfigRepository.fetchVersionInfo(force)
+      val verInfo = cfg.appUpdate.toRemoteVersionInfo() ?: remoteConfigRepository.fetchVersionInfo(force)
       _remoteVersionInfo.value = verInfo
       evaluateVersionUpdate(verInfo, reopenIfOptional = force)
     } finally {
@@ -41,17 +45,18 @@ fun VeilViewModel.refreshRemoteData(force: Boolean = false, onFinished: ((Boolea
 }
 
 internal fun VeilViewModel.evaluateVersionUpdate(info: RemoteVersionInfo?, reopenIfOptional: Boolean) {
-  if (info == null || !RemoteConfigValidator.isValidHttpsUrl(info.updateUrl)) {
+  val hasUsableUrl = info != null && (
+    RemoteConfigValidator.isValidHttpsUrl(info.updateUrl) ||
+      RemoteConfigValidator.isValidHttpsUrl(info.playStoreUrl) ||
+      RemoteConfigValidator.isValidHttpsUrl(info.fallbackBrowserUrl)
+    )
+  if (info == null || !hasUsableUrl) {
     _availableUpdate.value = null
     _isMandatoryUpdate.value = false
     return
   }
   val installedCode = BuildConfig.VERSION_CODE
-  val installedName = BuildConfig.VERSION_NAME
-  val newerByCode = info.versionCode > installedCode
-  val newerByName = info.latestVersion.isNotBlank() &&
-    RemoteConfigValidator.compareVersions(info.latestVersion, installedName) > 0
-  val hasUpdate = newerByCode || newerByName
+  val hasUpdate = info.versionCode > installedCode
 
   if (!hasUpdate) {
     _availableUpdate.value = null
@@ -59,6 +64,7 @@ internal fun VeilViewModel.evaluateVersionUpdate(info: RemoteVersionInfo?, reope
     return
   }
 
+  val installedName = BuildConfig.VERSION_NAME
   val belowMin = info.minVersion.isNotBlank() &&
     RemoteConfigValidator.compareVersions(installedName, info.minVersion) < 0
   val mandatory = info.forceUpdate || belowMin
@@ -96,9 +102,24 @@ fun VeilViewModel.dismissPromoCard(id: String) {
   viewModelScope.launch { preferences.dismissPromoCard(id) }
 }
 
+fun VeilViewModel.dismissPinnedLink(linkId: String) {
+  if (linkId.isBlank()) return
+  viewModelScope.launch { preferences.dismissPinnedLink(linkId) }
+}
+
 fun VeilViewModel.dismissTelegramPopup(popupId: String) {
   if (popupId.isBlank()) return
   viewModelScope.launch { preferences.dismissTelegramPopup(popupId) }
+}
+
+fun VeilViewModel.markTelegramPopupJoined(popupId: String) {
+  if (popupId.isBlank()) return
+  viewModelScope.launch { preferences.markTelegramPopupJoined(popupId) }
+}
+
+fun VeilViewModel.markTelegramMilestoneShown(popupId: String) {
+  if (popupId.isBlank()) return
+  viewModelScope.launch { preferences.markTelegramMilestoneShown(popupId) }
 }
 
 fun VeilViewModel.snoozeTelegramPopup(remindHours: Int) {
@@ -121,6 +142,10 @@ fun VeilViewModel.reopenUpdateDialog() {
 
 fun VeilViewModel.startApkUpdateDownload() {
   val update = _availableUpdate.value ?: return
+  if (!RemoteConfigValidator.isValidHttpsUrl(update.updateUrl)) {
+    _updateDownloadState.value = UpdateDownloadState.Error("Direct APK link is unavailable. Use browser download instead.")
+    return
+  }
   if (_updateDownloadState.value is UpdateDownloadState.Downloading ||
     _updateDownloadState.value is UpdateDownloadState.Verifying
   ) {

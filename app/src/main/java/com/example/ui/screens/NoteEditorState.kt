@@ -22,11 +22,19 @@ import com.example.data.NoteExtrasData
 import com.example.data.NoteVersionSnapshot
 import com.example.data.RichSpanData
 import com.example.data.SavedLinkData
+import com.example.data.VoiceNoteData
 import com.example.data.toSavedLinkData
+import com.example.ui.components.DrawingStampType
 import com.example.ui.components.EditorDrawTool
+import com.example.ui.components.EditorStrokeStyle
 import com.example.ui.components.migrateLegacyMarkdownIfNeeded
 import com.example.ui.components.stripDoodleMarkers
 import com.example.viewmodel.*
+import androidx.lifecycle.viewModelScope
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import java.io.File
 
 class NoteEditorState(
@@ -34,11 +42,13 @@ class NoteEditorState(
   val initialMode: String,
   val viewModel: VeilViewModel
 ) {
+  private val persistMutex = Mutex()
   private var nextBlockIdCounter = 2L
   fun allocateBlockId(): Long = nextBlockIdCounter++
 
   var note by mutableStateOf<NoteEntity?>(null)
   var effectiveNoteId by mutableLongStateOf(noteId)
+  var hasLoadedExistingNote by mutableStateOf(noteId == 0L)
   var title by mutableStateOf("")
 
   // Interleaved inline body blocks (TextBlock, ImageBlock, DrawBlock)
@@ -59,10 +69,14 @@ class NoteEditorState(
   var expiresAt by mutableLongStateOf(0L)
   var nowTick by mutableLongStateOf(System.currentTimeMillis())
   var codeBlocks by mutableStateOf<List<CodeBlockData>>(emptyList())
+  var voiceNotes by mutableStateOf<List<VoiceNoteData>>(emptyList())
+  var showVoiceRecorderSheet by mutableStateOf(false)
   var versionHistory by mutableStateOf<List<NoteVersionSnapshot>>(emptyList())
   var showVersionHistoryDialog by mutableStateOf(false)
   var isPinnedNotification by mutableStateOf(false)
   var isBiometricLocked by mutableStateOf(false)
+  var isViewOnce by mutableStateOf(false)
+  var sharePacketId by mutableStateOf("")
   var savedLink by mutableStateOf<SavedLinkData?>(null)
 
   var textUndoStack by mutableStateOf<List<TextHistorySnapshot>>(emptyList())
@@ -81,26 +95,35 @@ class NoteEditorState(
   var imageFitModes by mutableStateOf<Set<String>>(emptySet())
   var imageCropBiases by mutableStateOf<Map<String, Float>>(emptyMap())
   var selectedImagePath by mutableStateOf<String?>(null)
+  var menuImagePath by mutableStateOf<String?>(null)
+  var pendingPreviewImageUris by mutableStateOf<List<android.net.Uri>>(emptyList())
   var isCropPanActive by mutableStateOf(false)
   var viewingImageIndex by mutableStateOf<Int?>(null)
+  var viewingImageAutoOcr by mutableStateOf(false)
+  var viewingTempDrawImagePath by mutableStateOf<String?>(null)
+  var viewingTempDrawBlockId by mutableStateOf<Long?>(null)
+  var viewingFullScreenDrawBlockId by mutableStateOf<Long?>(null)
   var isRunningOcr by mutableStateOf(false)
   var extractedOcrText by mutableStateOf<String?>(null)
 
-  var isChecklistMode by mutableStateOf(initialMode == "checklist")
-  var checklistItems by mutableStateOf(
-    if (initialMode == "checklist") listOf(ChecklistItemData(1L, "", false)) else emptyList()
-  )
+  var isChecklistMode by mutableStateOf(false)
+  var checklistItems by mutableStateOf<List<ChecklistItemData>>(emptyList())
 
   var isFullPageDraw by mutableStateOf(initialMode == "draw")
+  var showFullDrawGrid by mutableStateOf(false)
+  var fullPageCanvasAspectRatio by mutableFloatStateOf(0.56f)
   var isAnnotatingOverNote by mutableStateOf(false)
   var overlayStrokes by mutableStateOf<List<DoodleStrokeData>>(emptyList())
   var undoneOverlayStrokes by mutableStateOf<List<DoodleStrokeData>>(emptyList())
   var hasInlineDrawBox by mutableStateOf(false)
   var activeDrawBlockId by mutableStateOf<Long?>(null)
   var activeResizeDrawBlockId by mutableStateOf<Long?>(null)
+  var selectedDrawBlockId by mutableStateOf<Long?>(null)
+  var menuDrawBlockId by mutableStateOf<Long?>(null)
   var drawUndoneStacks by mutableStateOf<Map<Long, List<DoodleStrokeData>>>(emptyMap())
   var isInlineDrawActive by mutableStateOf(false)
   var showInlineBrushPopover by mutableStateOf(false)
+  var showInlineStampPicker by mutableStateOf(false)
   var isResizeMode by mutableStateOf(false)
   var isInlineGestureLocked by mutableStateOf(false)
   var inlineBoxHeightDp by mutableFloatStateOf(180f)
@@ -108,7 +131,11 @@ class NoteEditorState(
   var strokes by mutableStateOf<List<DoodleStrokeData>>(emptyList())
   var undoneStrokes by mutableStateOf<List<DoodleStrokeData>>(emptyList())
   var selectedTool by mutableStateOf(EditorDrawTool.PEN)
+  var selectedStrokeStyle by mutableStateOf(EditorStrokeStyle.SOLID)
+  var activeStamp by mutableStateOf<DrawingStampType?>(null)
+  var stampSizeNorm by mutableFloatStateOf(0.16f)
   var selectedColorIndex by mutableIntStateOf(0)
+  var customDrawColorArgb by mutableIntStateOf(0)
   var toolStrokeSizes by mutableStateOf(
     mapOf(
       EditorDrawTool.PEN to EditorDrawTool.PEN.defaultSize,
@@ -126,6 +153,10 @@ class NoteEditorState(
   var showReminderDialog by mutableStateOf(false)
   var showLabelDialog by mutableStateOf(false)
   var showShareSheet by mutableStateOf(false)
+  var showShareCardScreen by mutableStateOf(false)
+  var shareCardSelectedText by mutableStateOf<String?>(null)
+  var showAmbientMusicSheet by mutableStateOf(false)
+  var pendingProEnableFeature by mutableStateOf<String?>(null)
 
   fun textFieldForBlock(blockId: Long): TextFieldValue {
     val existing = textFieldValues[blockId]
@@ -299,6 +330,10 @@ class NoteEditorState(
       selectedImagePath = null
       isCropPanActive = false
     }
+    if (menuImagePath == imgPath) {
+      menuImagePath = null
+    }
+    persistNote()
   }
 
   fun deleteDrawBlock(drawBlockId: Long) {
@@ -319,6 +354,8 @@ class NoteEditorState(
       activeResizeDrawBlockId = null
       isResizeMode = false
     }
+    if (selectedDrawBlockId == drawBlockId) selectedDrawBlockId = null
+    if (menuDrawBlockId == drawBlockId) menuDrawBlockId = null
     val remainingDraws = bodyBlocks.filterIsInstance<NoteBodyBlock.DrawBlock>()
     hasInlineDrawBox = remainingDraws.isNotEmpty()
     strokes = remainingDraws.firstOrNull()?.strokes.orEmpty()
@@ -327,7 +364,7 @@ class NoteEditorState(
   fun addStrokeToDrawBlock(drawBlockId: Long, stroke: DoodleStrokeData) {
     bodyBlocks = bodyBlocks.map { block ->
       if (block is NoteBodyBlock.DrawBlock && block.id == drawBlockId) {
-        block.copy(strokes = block.strokes + stroke)
+        block.copy(strokes = block.strokes + stroke, aspectRatio = 0f)
       } else block
     }
     drawUndoneStacks = drawUndoneStacks - drawBlockId
@@ -337,12 +374,55 @@ class NoteEditorState(
     }
   }
 
+  fun replaceLastStrokeInDrawBlock(drawBlockId: Long, replacement: DoodleStrokeData) {
+    bodyBlocks = bodyBlocks.map { block ->
+      if (block is NoteBodyBlock.DrawBlock && block.id == drawBlockId && block.strokes.isNotEmpty()) {
+        block.copy(strokes = block.strokes.dropLast(1) + replacement)
+      } else block
+    }
+    val active = bodyBlocks.filterIsInstance<NoteBodyBlock.DrawBlock>().firstOrNull { it.id == drawBlockId }
+    if (active != null) {
+      strokes = active.strokes
+    }
+  }
+
+  fun updateStrokeAtInDrawBlock(drawBlockId: Long, index: Int, updated: DoodleStrokeData) {
+    bodyBlocks = bodyBlocks.map { block ->
+      if (block is NoteBodyBlock.DrawBlock && block.id == drawBlockId && index in block.strokes.indices) {
+        val next = block.strokes.toMutableList().apply { this[index] = updated }
+        block.copy(strokes = next)
+      } else block
+    }
+    val active = bodyBlocks.filterIsInstance<NoteBodyBlock.DrawBlock>().firstOrNull { it.id == drawBlockId }
+    if (active != null) {
+      strokes = active.strokes
+    }
+  }
+
+  fun toggleDrawBlockFrameless(drawBlockId: Long) {
+    bodyBlocks = bodyBlocks.map { block ->
+      if (block is NoteBodyBlock.DrawBlock && block.id == drawBlockId) {
+        block.copy(isFrameless = !block.isFrameless)
+      } else block
+    }
+    persistNote()
+  }
+
+  fun resizeImageBlock(imagePath: String, heightDp: Float) {
+    val clampedH = heightDp.coerceIn(120f, 520f)
+    bodyBlocks = bodyBlocks.map { block ->
+      if (block is NoteBodyBlock.ImageBlock && block.imagePath == imagePath) {
+        block.copy(heightDp = clampedH)
+      } else block
+    }
+  }
+
   fun resizeDrawBlock(drawBlockId: Long, heightDp: Float, widthFraction: Float) {
-    val clampedH = heightDp.coerceIn(140f, 520f)
+    val clampedH = heightDp.coerceIn(120f, 520f)
     val clampedW = widthFraction.coerceIn(0.45f, 1f)
     bodyBlocks = bodyBlocks.map { block ->
       if (block is NoteBodyBlock.DrawBlock && block.id == drawBlockId) {
-        block.copy(heightDp = clampedH, widthFraction = clampedW)
+        block.copy(heightDp = clampedH, widthFraction = clampedW, aspectRatio = 0f)
       } else block
     }
     inlineBoxHeightDp = clampedH
@@ -395,15 +475,27 @@ class NoteEditorState(
 
   fun promoteFullPageStrokesToInlineBlock() {
     if (strokes.isEmpty()) return
-    val hasAnyDraw = bodyBlocks.any { it is NoteBodyBlock.DrawBlock }
-    if (!hasAnyDraw) {
+    val existingDraw = bodyBlocks.filterIsInstance<NoteBodyBlock.DrawBlock>().firstOrNull()
+    val ar = fullPageCanvasAspectRatio.takeIf { it > 0.1f }?.coerceIn(0.40f, 1.8f) ?: 0.56f
+    if (existingDraw == null) {
+      val naturalHeight = (320f / ar).coerceIn(280f, 460f)
       val block = NoteBodyBlock.DrawBlock(
         id = allocateBlockId(),
         strokes = strokes,
-        heightDp = inlineBoxHeightDp.coerceIn(140f, 520f),
-        widthFraction = inlineBoxWidthFrac.coerceIn(0.45f, 1f)
+        heightDp = naturalHeight,
+        widthFraction = 1f,
+        aspectRatio = ar
       )
       bodyBlocks = NoteBodyBlockOps.ensureTrailingTextBlock(listOf(block) + bodyBlocks, ::allocateBlockId)
+      inlineBoxHeightDp = naturalHeight
+      inlineBoxWidthFrac = 1f
+      hasInlineDrawBox = true
+    } else {
+      bodyBlocks = bodyBlocks.map { block ->
+        if (block is NoteBodyBlock.DrawBlock && block.id == existingDraw.id) {
+          block.copy(strokes = strokes, aspectRatio = ar)
+        } else block
+      }
       hasInlineDrawBox = true
     }
   }
@@ -451,6 +543,7 @@ class NoteEditorState(
   fun loadFromNote(existing: NoteEntity) {
     note = existing
     effectiveNoteId = existing.id
+    hasLoadedExistingNote = true
     title = existing.title
     color = existing.color
     isPinned = existing.isPinned
@@ -466,17 +559,24 @@ class NoteEditorState(
       existingHeadings = extras.lineHeadings
     )
 
-    isChecklistMode = extras.isChecklistMode || extras.checklist.isNotEmpty()
-    checklistItems = extras.checklist
+    val nonEmptyChecklist = extras.checklist.filter { it.text.isNotBlank() || it.checked }
+    checklistItems = nonEmptyChecklist
+    isChecklistMode = nonEmptyChecklist.isNotEmpty()
     val existingImages = extras.images.filter { File(it).exists() }
     overlayStrokes = extras.overlayStrokes
     undoneOverlayStrokes = emptyList()
     backgroundPattern = extras.backgroundPattern
     expiresAt = extras.expiresAt
     codeBlocks = extras.codeBlocks
+    voiceNotes = extras.voiceNotes.filter { File(it.filePath).exists() }
     versionHistory = extras.versionHistory
     isPinnedNotification = extras.isPinnedNotification
     isBiometricLocked = extras.isBiometricLocked
+    isViewOnce = extras.isViewOnce
+    sharePacketId = extras.sharePacketId
+    if (extras.isViewOnce) {
+      isReadOnlyMode = true
+    }
     savedLink = existing.toSavedLinkData(extras)
 
     val loadedBlocks: List<NoteBodyBlock> = if (extras.bodyBlocks.isNotEmpty()) {
@@ -501,8 +601,10 @@ class NoteEditorState(
           NoteBodyBlock.DrawBlock(
             id = allocateBlockId(),
             strokes = d.strokes,
-            heightDp = d.heightDp.coerceIn(140f, 520f),
-            widthFraction = d.widthFraction.coerceIn(0.45f, 1f)
+            heightDp = d.heightDp.coerceIn(120f, 520f),
+            widthFraction = d.widthFraction.coerceIn(0.45f, 1f),
+            aspectRatio = if (d.aspectRatio > 0f) d.aspectRatio else if (d.isFullPage) 0.56f else 0f,
+            isFrameless = d.isFrameless
           )
         )
       }
@@ -545,8 +647,11 @@ class NoteEditorState(
     drawUndoneStacks = emptyMap()
     extras.doodle?.let { d ->
       strokes = d.strokes
-      inlineBoxHeightDp = d.heightDp.coerceIn(140f, 520f)
+      inlineBoxHeightDp = d.heightDp.coerceIn(120f, 520f)
       inlineBoxWidthFrac = d.widthFraction.coerceIn(0.45f, 1f)
+      if (d.aspectRatio > 0.1f) {
+        fullPageCanvasAspectRatio = d.aspectRatio
+      }
       if (d.isFullPage && migratedText.isBlank() && checklistItems.isEmpty() && imagePaths.isEmpty() &&
         codeBlocks.isEmpty() && overlayStrokes.isEmpty() && drawBlocks.isEmpty()
       ) {
@@ -567,25 +672,29 @@ class NoteEditorState(
       isFullPageDraw && plainText.isBlank() && cleanChecklist.isEmpty() && orderedImgs.isEmpty() && cleanCodeBlocks.isEmpty() -> {
         DoodleBlockData(
           strokes = strokes,
-          heightDp = inlineBoxHeightDp.coerceIn(140f, 520f),
+          heightDp = inlineBoxHeightDp.coerceIn(120f, 520f),
           widthFraction = inlineBoxWidthFrac.coerceIn(0.45f, 1f),
-          isFullPage = true
+          isFullPage = true,
+          aspectRatio = fullPageCanvasAspectRatio.takeIf { it > 0.1f } ?: 0.56f
         )
       }
       firstDraw != null -> {
         DoodleBlockData(
           strokes = firstDraw.strokes,
-          heightDp = firstDraw.heightDp.coerceIn(140f, 520f),
+          heightDp = firstDraw.heightDp.coerceIn(120f, 520f),
           widthFraction = firstDraw.widthFraction.coerceIn(0.45f, 1f),
-          isFullPage = false
+          isFullPage = false,
+          aspectRatio = firstDraw.aspectRatio,
+          isFrameless = firstDraw.isFrameless
         )
       }
       strokes.isNotEmpty() -> {
         DoodleBlockData(
           strokes = strokes,
-          heightDp = inlineBoxHeightDp.coerceIn(140f, 520f),
+          heightDp = inlineBoxHeightDp.coerceIn(120f, 520f),
           widthFraction = inlineBoxWidthFrac.coerceIn(0.45f, 1f),
-          isFullPage = false
+          isFullPage = false,
+          aspectRatio = fullPageCanvasAspectRatio.takeIf { it > 0.1f } ?: 0f
         )
       }
       else -> null
@@ -597,7 +706,7 @@ class NoteEditorState(
 
     return NoteExtrasCodec.encode(
       NoteExtrasData(
-        isChecklistMode = isChecklistMode && cleanChecklist.isNotEmpty(),
+        isChecklistMode = cleanChecklist.isNotEmpty(),
         checklist = cleanChecklist,
         doodle = doodleData,
         images = orderedImgs,
@@ -613,7 +722,10 @@ class NoteEditorState(
         overlayStrokes = overlayStrokes,
         imageFitModes = imageFitModes.filter { p -> orderedImgs.contains(p) }.toSet(),
         imageCropBiases = imageCropBiases.filterKeys { p -> orderedImgs.contains(p) },
-        bodyBlocks = if (persistBlocks) bodyBlocks else emptyList()
+        bodyBlocks = if (persistBlocks) bodyBlocks else emptyList(),
+        voiceNotes = voiceNotes.filter { File(it.filePath).exists() },
+        isViewOnce = isViewOnce,
+        sharePacketId = sharePacketId
       )
     )
   }
@@ -624,6 +736,7 @@ class NoteEditorState(
     val hasAnyDrawStrokes = strokes.isNotEmpty() ||
       bodyBlocks.filterIsInstance<NoteBodyBlock.DrawBlock>().any { it.strokes.isNotEmpty() }
     val hasAnyImages = bodyBlocks.any { it is NoteBodyBlock.ImageBlock } || imagePaths.isNotEmpty()
+    val hasVoiceNotes = voiceNotes.isNotEmpty()
     val isLink = savedLink != null || note?.isLinkCard == true
     return !isLink &&
       title.isBlank() &&
@@ -632,14 +745,17 @@ class NoteEditorState(
       !hasCodeBlockText &&
       !hasAnyDrawStrokes &&
       overlayStrokes.isEmpty() &&
-      !hasAnyImages
+      !hasAnyImages &&
+      !hasVoiceNotes
   }
 
   fun dismissInlineDrawFocus() {
-    if (isInlineDrawActive || isResizeMode || showInlineBrushPopover || activeDrawBlockId != null || activeResizeDrawBlockId != null) {
+    if (isInlineDrawActive || isResizeMode || showInlineBrushPopover || showInlineStampPicker || activeDrawBlockId != null || activeResizeDrawBlockId != null || activeStamp != null) {
       isInlineDrawActive = false
       isResizeMode = false
       showInlineBrushPopover = false
+      showInlineStampPicker = false
+      activeStamp = null
       activeDrawBlockId = null
       activeResizeDrawBlockId = null
     }
@@ -656,29 +772,50 @@ class NoteEditorState(
       selectedImagePath = null
       isCropPanActive = false
     }
+    if (selectedDrawBlockId != null) {
+      selectedDrawBlockId = null
+    }
     dismissInlineDrawFocus()
   }
 
   fun persistNote(overrideHidden: Boolean = isHidden) {
-    if (!isCompletelyBlank()) {
-      viewModel.saveNote(
-        id = effectiveNoteId,
-        title = title,
-        content = combinedBodyText(),
-        color = color,
-        isPinned = isPinned,
-        isHidden = overrideHidden,
-        labels = assignedLabels.joinToString(", "),
-        checklistJson = buildExtrasJson(),
-        reminderTime = reminderTime,
-        onSaved = { savedId ->
+    if (isViewOnce) return
+    if (noteId > 0L && !hasLoadedExistingNote) return
+    if (noteId > 0L && effectiveNoteId <= 0L) {
+      effectiveNoteId = noteId
+    }
+    val isBlankSnapshot = isCompletelyBlank()
+    val titleSnapshot = title
+    val bodySnapshot = combinedBodyText()
+    val colorSnapshot = color
+    val pinnedSnapshot = isPinned
+    val labelsSnapshot = assignedLabels.joinToString(", ")
+    val extrasSnapshot = buildExtrasJson()
+    val reminderSnapshot = reminderTime
+    val existingNoteSnapshot = note
+
+    viewModel.viewModelScope.launch(NonCancellable) {
+      persistMutex.withLock {
+        val currentId = if (effectiveNoteId > 0L) effectiveNoteId else noteId
+        if (!isBlankSnapshot) {
+          val savedId = viewModel.saveNoteSuspending(
+            id = currentId,
+            title = titleSnapshot,
+            content = bodySnapshot,
+            color = colorSnapshot,
+            isPinned = pinnedSnapshot,
+            isHidden = overrideHidden,
+            labels = labelsSnapshot,
+            checklistJson = extrasSnapshot,
+            reminderTime = reminderSnapshot
+          )
           if (savedId > 0L) {
             effectiveNoteId = savedId
           }
+        } else if (currentId != 0L) {
+          existingNoteSnapshot?.let { viewModel.deletePermanently(it) }
         }
-      )
-    } else if (effectiveNoteId != 0L) {
-      note?.let { viewModel.deletePermanently(it) }
+      }
     }
   }
 }

@@ -13,6 +13,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.drawscope.clipRect
+import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
@@ -22,16 +24,19 @@ import com.example.data.DoodleStrokeData
 import com.example.ui.theme.VeilThemeTokens
 
 /**
- * Transparent freehand annotation canvas rendered directly on top of a note's text, images,
- * and checklists. Stores coordinates in absolute DP so strokes stay aligned with content.
- * Uses Offscreen compositing + BlendMode.Clear so erasing clears only ink without obscuring text.
+ * Viewport-sized transparent freehand annotation canvas bound to the editor's scrollOffsetPx.
+ * Captures and draws strokes in document-space DP (y + scrollOffsetPx) so ink stays 1:1
+ * under the finger at any scroll position and Offscreen erasing never clips on long notes.
  */
 @Composable
 fun NoteAnnotationOverlay(
   strokes: List<DoodleStrokeData>,
   isAnnotating: Boolean,
+  scrollOffsetPx: Int = 0,
   selectedTool: EditorDrawTool,
+  selectedStrokeStyle: EditorStrokeStyle = EditorStrokeStyle.SOLID,
   selectedColorIndex: Int,
+  customColorArgb: Int = 0,
   strokeSizeDp: Float,
   onGestureLockChanged: (Boolean) -> Unit,
   onDrawStart: () -> Unit,
@@ -46,13 +51,18 @@ fun NoteAnnotationOverlay(
   var activePoints by remember { mutableStateOf<List<Pair<Float, Float>>>(emptyList()) }
 
   val currentColorIndex = if (selectedTool == EditorDrawTool.ERASER) -1 else selectedColorIndex
+  val currentCustomArgb = if (selectedTool == EditorDrawTool.ERASER) 0 else customColorArgb
   val currentAlpha = if (selectedTool == EditorDrawTool.HIGHLIGHTER) 0.36f else 1f
   val currentBrushType = selectedTool.brushTypeId
+  val currentStyleId = if (selectedTool == EditorDrawTool.ERASER) 0 else selectedStrokeStyle.id
 
   val latestColorIndex by rememberUpdatedState(currentColorIndex)
+  val latestCustomArgb by rememberUpdatedState(currentCustomArgb)
   val latestStrokeSize by rememberUpdatedState(strokeSizeDp)
   val latestAlpha by rememberUpdatedState(currentAlpha)
   val latestBrushType by rememberUpdatedState(currentBrushType)
+  val latestStyleId by rememberUpdatedState(currentStyleId)
+  val latestScrollOffsetPx by rememberUpdatedState(scrollOffsetPx)
   val latestOnAddStroke by rememberUpdatedState(onAddStroke)
   val latestOnGestureLock by rememberUpdatedState(onGestureLockChanged)
   val latestOnDrawStart by rememberUpdatedState(onDrawStart)
@@ -69,7 +79,7 @@ fun NoteAnnotationOverlay(
               latestOnDrawStart()
               latestOnGestureLock(true)
               val sx = with(density) { down.position.x.coerceAtLeast(0f).toDp().value }
-              val sy = with(density) { down.position.y.coerceAtLeast(0f).toDp().value }
+              val sy = with(density) { (down.position.y + latestScrollOffsetPx).coerceAtLeast(0f).toDp().value }
               val pts = mutableListOf(sx to sy)
               activePoints = pts.toList()
               down.consume()
@@ -84,7 +94,7 @@ fun NoteAnnotationOverlay(
                   }
                   change.consume()
                   val cx = with(density) { change.position.x.coerceAtLeast(0f).toDp().value }
-                  val cy = with(density) { change.position.y.coerceAtLeast(0f).toDp().value }
+                  val cy = with(density) { (change.position.y + latestScrollOffsetPx).coerceAtLeast(0f).toDp().value }
                   pts.add(cx to cy)
                   activePoints = pts.toList()
                 }
@@ -97,7 +107,9 @@ fun NoteAnnotationOverlay(
                       widthDp = latestStrokeSize,
                       alpha = latestAlpha,
                       brushType = latestBrushType,
-                      isAbsoluteDp = true
+                      isAbsoluteDp = true,
+                      customColorArgb = latestCustomArgb,
+                      strokeStyle = latestStyleId
                     )
                   )
                 }
@@ -112,27 +124,33 @@ fun NoteAnnotationOverlay(
       )
       .testTag("note_annotation_overlay")
   ) {
-    drawNormalizedStrokes(
-      strokes = strokes,
-      palette = strokePalette,
-      eraserColor = Color.Transparent,
-      useClearEraser = true
-    )
-    if (activePoints.isNotEmpty()) {
-      val s = DoodleStrokeData(
-        points = activePoints,
-        colorIndex = currentColorIndex,
-        widthDp = strokeSizeDp,
-        alpha = currentAlpha,
-        brushType = currentBrushType,
-        isAbsoluteDp = true
-      )
-      drawNormalizedStrokes(
-        strokes = listOf(s),
-        palette = strokePalette,
-        eraserColor = Color.Transparent,
-        useClearEraser = true
-      )
+    clipRect {
+      translate(top = -scrollOffsetPx.toFloat()) {
+        drawNormalizedStrokes(
+          strokes = strokes,
+          palette = strokePalette,
+          eraserColor = Color.Transparent,
+          useClearEraser = true
+        )
+        if (activePoints.isNotEmpty()) {
+          val s = DoodleStrokeData(
+            points = activePoints,
+            colorIndex = currentColorIndex,
+            widthDp = strokeSizeDp,
+            alpha = currentAlpha,
+            brushType = currentBrushType,
+            isAbsoluteDp = true,
+            customColorArgb = currentCustomArgb,
+            strokeStyle = currentStyleId
+          )
+          drawNormalizedStrokes(
+            strokes = listOf(s),
+            palette = strokePalette,
+            eraserColor = Color.Transparent,
+            useClearEraser = true
+          )
+        }
+      }
     }
   }
 }

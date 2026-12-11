@@ -34,6 +34,8 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
 import com.example.data.NoteEntity
+import com.example.data.PinnedLinkConfig
+import com.example.ui.components.RemotePinnedLinkCard
 import com.example.ui.theme.VeilEasing
 import kotlinx.coroutines.delay
 
@@ -54,6 +56,10 @@ fun HomeNotesGrid(
   filteredHiddenNotes: List<NoteEntity>,
   pinnedNotes: List<NoteEntity>,
   otherNotes: List<NoteEntity>,
+  topPinnedLinks: List<PinnedLinkConfig> = emptyList(),
+  bottomPinnedLinks: List<PinnedLinkConfig> = emptyList(),
+  onOpenPinnedLinkDetail: (PinnedLinkConfig) -> Unit = {},
+  onDismissPinnedLink: (String) -> Unit = {},
   onNoteClick: (Long) -> Unit,
   onOpenLink: (String) -> Unit,
   onCopyLink: (String) -> Unit,
@@ -186,6 +192,21 @@ fun HomeNotesGrid(
           stiffness = Spring.StiffnessMediumLow
         )
         val itemFadeSpec = tween<Float>(durationMillis = 190, easing = VeilEasing)
+
+        if (topPinnedLinks.isNotEmpty()) {
+          itemsIndexed(
+            items = topPinnedLinks,
+            span = { _, _ -> StaggeredGridItemSpan.FullLine },
+            key = { _, link -> "pinned_top_${link.resolvedId}" }
+          ) { _, link ->
+            RemotePinnedLinkCard(
+              link = link,
+              onOpenUrl = onOpenLink,
+              onCardClick = onOpenPinnedLinkDetail,
+              onDismiss = if (link.allowDelete) onDismissPinnedLink else null
+            )
+          }
+        }
 
         if (areHiddenUnlocked && filteredHiddenNotes.isNotEmpty()) {
           item(span = StaggeredGridItemSpan.FullLine, key = "header_hidden") {
@@ -428,6 +449,21 @@ fun HomeNotesGrid(
               }
             )
           }
+        }
+      }
+
+      if (bottomPinnedLinks.isNotEmpty()) {
+        itemsIndexed(
+          items = bottomPinnedLinks,
+          span = { _, _ -> StaggeredGridItemSpan.FullLine },
+          key = { _, link -> "pinned_bottom_${link.resolvedId}" }
+        ) { _, link ->
+          RemotePinnedLinkCard(
+            link = link,
+            onOpenUrl = onOpenLink,
+            onCardClick = onOpenPinnedLinkDetail,
+            onDismiss = if (link.allowDelete) onDismissPinnedLink else null
+          )
         }
       }
     }

@@ -46,13 +46,33 @@ class VeilPreferences(private val context: Context) {
     val PRO_PIN_NOTIFICATION = booleanPreferencesKey("pro_pin_notification")
     val PRO_BIOMETRIC_LOCK = booleanPreferencesKey("pro_biometric_lock")
     val PRO_SMART_LINK_SAVER = booleanPreferencesKey("pro_smart_link_saver")
+    val PRO_BACKGROUND_MUSIC = booleanPreferencesKey("pro_background_music")
     val FIRST_INSTALL_TIME_MS = longPreferencesKey("first_install_time_ms")
     val PRO_GIFT_RESOLVED = booleanPreferencesKey("pro_gift_resolved")
     val PRO_GIFT_CLAIMED = booleanPreferencesKey("pro_gift_claimed")
 
-    // Typography preferences
-    val FONT_SIZE = stringPreferencesKey("font_size") // "small", "medium", "large"
-    val FONT_STYLE = stringPreferencesKey("font_style") // "sans", "serif", "mono"
+    // Typography preferences (plain lowercase string constants so R8/ProGuard never alters stored values)
+    const val FONT_SIZE_SMALL = "small"
+    const val FONT_SIZE_MEDIUM = "medium"
+    const val FONT_SIZE_LARGE = "large"
+    const val FONT_STYLE_SANS = "sans"
+    const val FONT_STYLE_SERIF = "serif"
+    const val FONT_STYLE_MONO = "mono"
+
+    val FONT_SIZE = stringPreferencesKey("font_size")
+    val FONT_STYLE = stringPreferencesKey("font_style")
+
+    fun normalizeFontSize(raw: String?): String = when (raw?.trim()?.lowercase()) {
+      FONT_SIZE_SMALL -> FONT_SIZE_SMALL
+      FONT_SIZE_LARGE -> FONT_SIZE_LARGE
+      else -> FONT_SIZE_MEDIUM
+    }
+
+    fun normalizeFontStyle(raw: String?): String = when (raw?.trim()?.lowercase()) {
+      FONT_STYLE_SERIF -> FONT_STYLE_SERIF
+      FONT_STYLE_MONO, "monospace" -> FONT_STYLE_MONO
+      else -> FONT_STYLE_SANS
+    }
 
     // Remote Config, Update System & GitHub Star Nudge
     val CACHED_REMOTE_CONFIG_JSON = stringPreferencesKey("cached_remote_config_json")
@@ -77,7 +97,14 @@ class VeilPreferences(private val context: Context) {
     val CACHED_GIST_CONFIG_JSON = stringPreferencesKey("cached_gist_config_json")
     val DISMISSED_TELEGRAM_POPUP_ID = stringPreferencesKey("dismissed_telegram_popup_id")
     val TELEGRAM_POPUP_REMIND_AFTER_MS = longPreferencesKey("telegram_popup_remind_after_ms")
+    val JOINED_TELEGRAM_POPUP_ID = stringPreferencesKey("joined_telegram_popup_id")
+    val TELEGRAM_MILESTONE_SHOWN_ID = stringPreferencesKey("telegram_milestone_shown_id")
+    val DISMISSED_PINNED_LINK_IDS = stringSetPreferencesKey("dismissed_pinned_link_ids")
     val HD_IMAGE_MODE = booleanPreferencesKey("hd_image_mode")
+    val CUSTOM_ABOUT_LOGO_PATH = stringPreferencesKey("custom_about_logo_path")
+    val RECENT_WHEEL_COLORS = stringPreferencesKey("recent_wheel_colors")
+    val RECENT_NOTE_TINT_COLORS = stringPreferencesKey("recent_note_tint_colors")
+    val SHARE_CARD_IG_HANDLE = stringPreferencesKey("share_card_ig_handle")
   }
 
   val themeMode: Flow<String> = context.dataStore.data.map { prefs ->
@@ -141,7 +168,8 @@ class VeilPreferences(private val context: Context) {
       versionHistoryEnabled = prefs[PRO_VERSION_HISTORY] ?: false,
       pinNotificationEnabled = prefs[PRO_PIN_NOTIFICATION] ?: false,
       biometricLockEnabled = prefs[PRO_BIOMETRIC_LOCK] ?: false,
-      smartLinkSaverEnabled = prefs[PRO_SMART_LINK_SAVER] ?: claimed
+      smartLinkSaverEnabled = prefs[PRO_SMART_LINK_SAVER] ?: claimed,
+      backgroundMusicEnabled = prefs[PRO_BACKGROUND_MUSIC] ?: false
     )
   }
 
@@ -158,11 +186,11 @@ class VeilPreferences(private val context: Context) {
   }
 
   val fontSize: Flow<String> = context.dataStore.data.map { prefs ->
-    prefs[FONT_SIZE] ?: "medium"
+    normalizeFontSize(prefs[FONT_SIZE])
   }
 
   val fontStyle: Flow<String> = context.dataStore.data.map { prefs ->
-    prefs[FONT_STYLE] ?: "sans"
+    normalizeFontStyle(prefs[FONT_STYLE])
   }
 
   val dismissedAnnouncementHash: Flow<String> = context.dataStore.data.map { prefs ->
@@ -232,8 +260,54 @@ class VeilPreferences(private val context: Context) {
     prefs[TELEGRAM_POPUP_REMIND_AFTER_MS] ?: 0L
   }
 
+  val joinedTelegramPopupId: Flow<String> = context.dataStore.data.map { prefs ->
+    prefs[JOINED_TELEGRAM_POPUP_ID] ?: ""
+  }
+
+  val telegramMilestoneShownId: Flow<String> = context.dataStore.data.map { prefs ->
+    prefs[TELEGRAM_MILESTONE_SHOWN_ID] ?: ""
+  }
+
+  val dismissedPinnedLinkIds: Flow<Set<String>> = context.dataStore.data.map { prefs ->
+    prefs[DISMISSED_PINNED_LINK_IDS] ?: emptySet()
+  }
+
   val hdImageEnabled: Flow<Boolean> = context.dataStore.data.map { prefs ->
     prefs[HD_IMAGE_MODE] ?: false
+  }
+
+  val customAboutLogoPath: Flow<String> = context.dataStore.data.map { prefs ->
+    prefs[CUSTOM_ABOUT_LOGO_PATH] ?: ""
+  }
+
+  val recentWheelColors: Flow<List<Int>> = context.dataStore.data.map { prefs ->
+    val raw = prefs[RECENT_WHEEL_COLORS].orEmpty()
+    if (raw.isBlank()) {
+      emptyList()
+    } else {
+      raw.split(",")
+        .mapNotNull { it.trim().toIntOrNull() }
+        .filter { it != 0 }
+        .distinct()
+        .take(4)
+    }
+  }
+
+  val recentNoteTintColors: Flow<List<Int>> = context.dataStore.data.map { prefs ->
+    val raw = prefs[RECENT_NOTE_TINT_COLORS].orEmpty()
+    if (raw.isBlank()) {
+      emptyList()
+    } else {
+      raw.split(",")
+        .mapNotNull { it.trim().toIntOrNull() }
+        .filter { it != 0 }
+        .distinct()
+        .take(4)
+    }
+  }
+
+  val shareCardIgHandle: Flow<String> = context.dataStore.data.map { prefs ->
+    prefs[SHARE_CARD_IG_HANDLE] ?: ""
   }
 
   suspend fun setThemeMode(mode: String) {
@@ -304,6 +378,29 @@ class VeilPreferences(private val context: Context) {
     context.dataStore.edit { prefs ->
       val current = prefs[SAVED_LABELS] ?: emptySet()
       prefs[SAVED_LABELS] = current + cleaned
+    }
+  }
+
+  suspend fun removeSavedLabel(label: String) {
+    val cleaned = label.trim()
+    if (cleaned.isEmpty()) return
+    context.dataStore.edit { prefs ->
+      val current = prefs[SAVED_LABELS] ?: emptySet()
+      prefs[SAVED_LABELS] = current.filterNot { it.equals(cleaned, ignoreCase = true) }.toSet()
+    }
+  }
+
+  suspend fun renameSavedLabel(oldLabel: String, newLabel: String) {
+    val oldClean = oldLabel.trim()
+    val newClean = newLabel.trim()
+    if (oldClean.isEmpty() || newClean.isEmpty()) return
+    context.dataStore.edit { prefs ->
+      val current = prefs[SAVED_LABELS] ?: emptySet()
+      val filtered = current.filterNot { it.equals(oldClean, ignoreCase = true) }.toMutableSet()
+      if (current.any { it.equals(oldClean, ignoreCase = true) }) {
+        filtered.add(newClean)
+      }
+      prefs[SAVED_LABELS] = filtered
     }
   }
 
@@ -380,6 +477,7 @@ class VeilPreferences(private val context: Context) {
       prefs[PRO_PIN_NOTIFICATION] = enabled
       prefs[PRO_BIOMETRIC_LOCK] = enabled
       prefs[PRO_SMART_LINK_SAVER] = enabled
+      prefs[PRO_BACKGROUND_MUSIC] = enabled
       if (enabled) {
         prefs[PRO_GIFT_RESOLVED] = true
         prefs[PRO_GIFT_CLAIMED] = true
@@ -415,12 +513,21 @@ class VeilPreferences(private val context: Context) {
     context.dataStore.edit { it[PRO_SMART_LINK_SAVER] = enabled }
   }
 
+  suspend fun setProBackgroundMusic(enabled: Boolean) {
+    context.dataStore.edit { it[PRO_BACKGROUND_MUSIC] = enabled }
+  }
+
+  suspend fun setShareCardIgHandle(handle: String) {
+    val clean = handle.trim().take(40)
+    context.dataStore.edit { it[SHARE_CARD_IG_HANDLE] = clean }
+  }
+
   suspend fun setFontSize(size: String) {
-    context.dataStore.edit { it[FONT_SIZE] = size }
+    context.dataStore.edit { it[FONT_SIZE] = normalizeFontSize(size) }
   }
 
   suspend fun setFontStyle(style: String) {
-    context.dataStore.edit { it[FONT_STYLE] = style }
+    context.dataStore.edit { it[FONT_STYLE] = normalizeFontStyle(style) }
   }
 
   suspend fun getCachedRemoteConfigJson(): String {
@@ -530,8 +637,57 @@ class VeilPreferences(private val context: Context) {
     context.dataStore.edit { it[TELEGRAM_POPUP_REMIND_AFTER_MS] = remindAfterMs }
   }
 
+  suspend fun markTelegramPopupJoined(popupId: String) {
+    context.dataStore.edit {
+      it[JOINED_TELEGRAM_POPUP_ID] = popupId
+      it[DISMISSED_TELEGRAM_POPUP_ID] = popupId
+      it[TELEGRAM_POPUP_REMIND_AFTER_MS] = 0L
+    }
+  }
+
+  suspend fun markTelegramMilestoneShown(popupId: String) {
+    context.dataStore.edit { it[TELEGRAM_MILESTONE_SHOWN_ID] = popupId }
+  }
+
+  suspend fun dismissPinnedLink(linkId: String) {
+    val clean = linkId.trim()
+    if (clean.isEmpty()) return
+    context.dataStore.edit { prefs ->
+      val current = prefs[DISMISSED_PINNED_LINK_IDS] ?: emptySet()
+      prefs[DISMISSED_PINNED_LINK_IDS] = current + clean
+    }
+  }
+
   suspend fun setHdImageEnabled(enabled: Boolean) {
     context.dataStore.edit { it[HD_IMAGE_MODE] = enabled }
+  }
+
+  suspend fun setCustomAboutLogoPath(path: String) {
+    context.dataStore.edit { it[CUSTOM_ABOUT_LOGO_PATH] = path }
+  }
+
+  suspend fun recordRecentWheelColor(argb: Int) {
+    if (argb == 0) return
+    context.dataStore.edit { prefs ->
+      val existing = prefs[RECENT_WHEEL_COLORS].orEmpty()
+        .split(",")
+        .mapNotNull { it.trim().toIntOrNull() }
+        .filter { it != 0 && it != argb }
+      val updated = (listOf(argb) + existing).take(4)
+      prefs[RECENT_WHEEL_COLORS] = updated.joinToString(",")
+    }
+  }
+
+  suspend fun recordRecentNoteTintColor(argb: Int) {
+    if (argb == 0) return
+    context.dataStore.edit { prefs ->
+      val existing = prefs[RECENT_NOTE_TINT_COLORS].orEmpty()
+        .split(",")
+        .mapNotNull { it.trim().toIntOrNull() }
+        .filter { it != 0 && it != argb }
+      val updated = (listOf(argb) + existing).take(4)
+      prefs[RECENT_NOTE_TINT_COLORS] = updated.joinToString(",")
+    }
   }
 
   private fun pbkdf2Hash(password: String, salt: ByteArray): String {

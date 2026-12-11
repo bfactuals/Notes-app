@@ -40,11 +40,15 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.data.VeilPreferences
 import com.example.ui.components.VeilIcons
 import com.example.ui.components.tactilePress
-import com.example.ui.theme.InterFontFamily
+import com.example.ui.theme.LocalVeilFontFamily
 import com.example.ui.theme.NoteColorOrder
 import com.example.ui.theme.VeilAccentOption
+import com.example.ui.theme.VeilMonoFontFamily
+import com.example.ui.theme.VeilSansFontFamily
+import com.example.ui.theme.VeilSerifFontFamily
 import com.example.ui.theme.VeilTextStyles
 import com.example.ui.theme.VeilThemeTokens
 import com.example.ui.theme.VeilTypographyPrefs
@@ -347,6 +351,9 @@ fun SettingsTypographySheet(
         color = colors.text
       )
 
+      val normalizedSize = VeilPreferences.normalizeFontSize(fontSize)
+      val normalizedStyle = VeilPreferences.normalizeFontStyle(fontStyle)
+
       Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Text("TEXT SIZE", style = VeilThemeTokens.sectionLabelStyle, color = colors.muted)
         Row(
@@ -355,22 +362,22 @@ fun SettingsTypographySheet(
         ) {
           SegmentedOptionPill(
             label = "Small",
-            active = fontSize == "small",
-            onClick = { onSetFontSize("small") },
+            active = normalizedSize == VeilPreferences.FONT_SIZE_SMALL,
+            onClick = { onSetFontSize(VeilPreferences.FONT_SIZE_SMALL) },
             tag = "font_size_small",
             modifier = Modifier.weight(1f)
           )
           SegmentedOptionPill(
             label = "Medium",
-            active = fontSize == "medium",
-            onClick = { onSetFontSize("medium") },
+            active = normalizedSize == VeilPreferences.FONT_SIZE_MEDIUM,
+            onClick = { onSetFontSize(VeilPreferences.FONT_SIZE_MEDIUM) },
             tag = "font_size_medium",
             modifier = Modifier.weight(1f)
           )
           SegmentedOptionPill(
             label = "Large",
-            active = fontSize == "large",
-            onClick = { onSetFontSize("large") },
+            active = normalizedSize == VeilPreferences.FONT_SIZE_LARGE,
+            onClick = { onSetFontSize(VeilPreferences.FONT_SIZE_LARGE) },
             tag = "font_size_large",
             modifier = Modifier.weight(1f)
           )
@@ -384,34 +391,35 @@ fun SettingsTypographySheet(
           horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
           SegmentedOptionPill(
-            label = "Sans-Serif",
-            active = fontStyle == "sans",
-            onClick = { onSetFontStyle("sans") },
+            label = "Sans",
+            active = normalizedStyle == VeilPreferences.FONT_STYLE_SANS,
+            onClick = { onSetFontStyle(VeilPreferences.FONT_STYLE_SANS) },
             tag = "font_style_sans",
-            fontFamily = InterFontFamily,
+            fontFamily = VeilSansFontFamily,
             modifier = Modifier.weight(1f)
           )
           SegmentedOptionPill(
             label = "Serif",
-            active = fontStyle == "serif",
-            onClick = { onSetFontStyle("serif") },
+            active = normalizedStyle == VeilPreferences.FONT_STYLE_SERIF,
+            onClick = { onSetFontStyle(VeilPreferences.FONT_STYLE_SERIF) },
             tag = "font_style_serif",
-            fontFamily = FontFamily.Serif,
+            fontFamily = VeilSerifFontFamily,
             modifier = Modifier.weight(1f)
           )
           SegmentedOptionPill(
             label = "Mono",
-            active = fontStyle == "mono",
-            onClick = { onSetFontStyle("mono") },
+            active = normalizedStyle == VeilPreferences.FONT_STYLE_MONO,
+            onClick = { onSetFontStyle(VeilPreferences.FONT_STYLE_MONO) },
             tag = "font_style_mono",
-            fontFamily = FontFamily.Monospace,
+            fontFamily = VeilMonoFontFamily,
             modifier = Modifier.weight(1f)
           )
         }
       }
 
-      val previewPrefs = remember(fontSize, fontStyle) {
-        VeilTypographyPrefs(fontSize = fontSize, fontStyle = fontStyle)
+      val activeFontFamily = LocalVeilFontFamily.current
+      val previewPrefs = remember(normalizedSize, normalizedStyle) {
+        VeilTypographyPrefs(fontSize = normalizedSize, fontStyle = normalizedStyle)
       }
       Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Text("LIVE PREVIEW", style = VeilThemeTokens.sectionLabelStyle, color = colors.muted)
@@ -427,8 +435,9 @@ fun SettingsTypographySheet(
         ) {
           Text(
             text = "Evening Ideas",
+            fontFamily = activeFontFamily,
             style = VeilTextStyles.cardTitle.copy(
-              fontFamily = previewPrefs.family,
+              fontFamily = activeFontFamily,
               fontSize = (15f * previewPrefs.scale).sp,
               lineHeight = (20f * previewPrefs.scale).sp,
               fontWeight = FontWeight.SemiBold
@@ -437,8 +446,9 @@ fun SettingsTypographySheet(
           )
           Text(
             text = "Quiet thoughts settle cleanly when typography breathes.",
+            fontFamily = activeFontFamily,
             style = VeilTextStyles.cardBody.copy(
-              fontFamily = previewPrefs.family,
+              fontFamily = activeFontFamily,
               fontSize = (14f * previewPrefs.scale).sp,
               lineHeight = (20.3f * previewPrefs.scale).sp,
               fontWeight = FontWeight.Normal

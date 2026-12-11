@@ -19,15 +19,7 @@ android {
     targetSdk = 36
     versionCode = 2
     versionName = "1.1"
-
-    val isBundleTask = gradle.startParameter.taskNames.any {
-      it.contains("bundle", ignoreCase = true)
-    }
-    if (!isBundleTask) {
-      ndk {
-        abiFilters += listOf("arm64-v8a")
-      }
-    }
+    buildConfigField("boolean", "IS_PLAY_STORE", "false")
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }
@@ -58,20 +50,29 @@ android {
     }
   }
 
+  val isBundleBuild = gradle.startParameter.taskNames.any {
+    it.contains("bundle", ignoreCase = true)
+  }
+
   buildTypes {
     release {
       isCrunchPngs = false
       isMinifyEnabled = true
       isShrinkResources = true
       proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
-      ndk {
-        abiFilters += listOf("arm64-v8a")
+      if (!isBundleBuild) {
+        ndk {
+          abiFilters += listOf("arm64-v8a")
+        }
       }
       // Do not remove or modify this signingConfig assignment. It is necessary for Android apps in
       // AI Studio.
       signingConfig = signingConfigs.getByName("release")
     }
     debug {
+      ndk {
+        abiFilters += listOf("arm64-v8a", "x86_64")
+      }
       // Do not remove or modify this signingConfig assignment. It is necessary for Android apps in
       // AI Studio.
       signingConfig = signingConfigs.getByName("debugConfig")
@@ -129,7 +130,8 @@ dependencies {
   implementation(libs.androidx.room.ktx)
   implementation(libs.androidx.room.runtime)
   implementation(libs.coil.compose)
-  implementation(libs.play.services.mlkit.text.recognition)
+  // implementation(libs.play.services.mlkit.text.recognition)
+  implementation(libs.mlkit.text.recognition)
   implementation(libs.play.services.code.scanner)
   implementation(libs.zxing.core)
   implementation(libs.androidx.work.runtime.ktx)

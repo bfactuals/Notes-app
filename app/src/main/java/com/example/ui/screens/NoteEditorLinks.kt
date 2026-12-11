@@ -50,6 +50,7 @@ import androidx.compose.ui.geometry.Rect
 fun NoteEditorCodeBlocksSection(
   codeBlocks: List<CodeBlockData>,
   isReadOnlyMode: Boolean,
+  allowCopy: Boolean = true,
   onUpdateCodeBlock: (Long, String) -> Unit,
   onDeleteCodeBlock: (Long) -> Unit,
   modifier: Modifier = Modifier
@@ -75,6 +76,7 @@ fun NoteEditorCodeBlocksSection(
       CopyableCodeBlockCard(
         block = block,
         isReadOnlyMode = isReadOnlyMode,
+        allowCopy = allowCopy,
         onTextChange = { updatedText -> onUpdateCodeBlock(block.id, updatedText) },
         onDelete = { onDeleteCodeBlock(block.id) }
       )

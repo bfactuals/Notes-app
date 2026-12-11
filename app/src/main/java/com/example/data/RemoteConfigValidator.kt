@@ -36,6 +36,29 @@ object RemoteConfigValidator {
     return if (isValidHttpsUrl(trimmed)) trimmed else ""
   }
 
+  /**
+   * Normalizes a copied GitHub Gist raw URL:
+   * - Ensures strict https://gist.githubusercontent.com scheme/host when copied without scheme
+   * - Automatically strips any commit-hash segment between `/raw/` and the filename
+   *   so the endpoint always resolves to the latest Gist revision.
+   */
+  private val GIST_COMMIT_HASH_REGEX = Regex("(/raw)/[0-9a-fA-F]{7,64}/([^/?#]+)")
+
+  fun normalizeGistRawUrl(raw: String?): String {
+    val trimmed = raw?.trim().orEmpty()
+    if (trimmed.isEmpty()) return ""
+    val withScheme = when {
+      trimmed.startsWith("https://", ignoreCase = true) -> trimmed
+      trimmed.startsWith("gist.githubusercontent.com/", ignoreCase = true) -> "https://$trimmed"
+      trimmed.startsWith("githubusercontent.com/", ignoreCase = true) -> "https://gist.$trimmed"
+      else -> return ""
+    }
+    val cleaned = withScheme
+      .replace(Regex("^https://githubusercontent\\.com/", RegexOption.IGNORE_CASE), "https://gist.githubusercontent.com/")
+      .replace(GIST_COMMIT_HASH_REGEX, "$1/$2")
+    return sanitizeHttpsUrl(cleaned)
+  }
+
   fun isValidEmail(raw: String?): Boolean {
     val trimmed = raw?.trim().orEmpty()
     return trimmed.isNotEmpty() && EMAIL_REGEX.matches(trimmed)

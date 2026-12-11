@@ -2,6 +2,8 @@ package com.example.ui.theme
 
 import androidx.compose.runtime.Immutable
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.graphics.luminance
 
 // Light Theme Tokens
 val VeilLightBg = Color(0xFFF7F7FB)
@@ -76,14 +78,41 @@ val DoodleWhite = Color(0xFFF8F8FC)
 val DoodleCharcoal = Color(0xFF222233)
 val FabShadowColor = Color(0x665B5BD6) // rgba(91,91,214,.4)
 
-val NoteColorOrder = listOf(
+val NoteTintedColorOrder = listOf(
   "plain", "yellow", "lavender", "mint", "peach",
   "blue", "pink", "teal", "coral", "stone"
 )
 
-val NotePatternOrder = listOf(
-  "none", "dots", "grid", "lines", "waves", "stars", "botanical"
+val NoteColorOrder = NoteTintedColorOrder
+
+val NoteSolidColorOrder = listOf(
+  "solid_sand", "solid_sage", "solid_sky", "solid_rose",
+  "solid_lavender", "solid_cream", "solid_clay", "solid_slate"
 )
+
+val NotePatternOrder = listOf(
+  "none",
+  // Featured Keep-Style Vector Illustrations
+  "curled_cat", "rose", "tulip", "cherry_blossom", "botanical", "mountains", "moon_stars", "waves",
+  // Geometric & Ruled full-page patterns
+  "dots", "grid", "lines", "stars", "iso_dots", "cornell", "honeycomb",
+  // Additional Single Large Corner Focal Illustrations
+  "lotus", "sunflower", "lavender", "monstera", "fern",
+  "hearts", "butterflies", "feathers", "sparkles",
+  "cloudscape", "raindrops", "origami", "fireworks", "confetti"
+)
+
+fun parseCustomNoteHex(raw: String): Color? {
+  val clean = raw.trim().removePrefix("#")
+  if (clean.length != 6 && clean.length != 8) return null
+  val parsed = clean.toLongOrNull(16) ?: return null
+  return if (clean.length == 6) Color(0xFF000000L or parsed) else Color(parsed)
+}
+
+fun isSolidNoteColorKey(colorKey: String): Boolean {
+  val lower = colorKey.trim().lowercase()
+  return lower.startsWith("solid_") || lower.startsWith("solid:")
+}
 
 @Immutable
 data class VeilColors(
@@ -122,17 +151,53 @@ data class VeilColors(
   val doodleMint: Color,
   val fabShadow: Color
 ) {
-  fun noteCardColor(colorKey: String): Color = when (colorKey.lowercase()) {
-    "yellow" -> cardYellow
-    "lavender" -> cardLavender
-    "mint" -> cardMint
-    "peach" -> cardPeach
-    "blue" -> cardBlue
-    "pink" -> cardPink
-    "teal" -> cardTeal
-    "coral" -> cardCoral
-    "stone" -> cardStone
-    else -> cardPlain
+  fun noteCardColor(colorKey: String): Color {
+    val key = colorKey.trim().lowercase()
+    if (key.startsWith("tint:")) {
+      val base = parseCustomNoteHex(key.removePrefix("tint:")) ?: return cardPlain
+      val targetBase = if (isDark) surface else Color.White
+      return lerp(targetBase, base, if (isDark) 0.28f else 0.24f)
+    }
+    if (key.startsWith("solid:")) {
+      val base = parseCustomNoteHex(key.removePrefix("solid:")) ?: return cardPlain
+      return if (isDark) lerp(base, Color(0xFF0E1018), 0.24f) else base
+    }
+    return when (key) {
+      "yellow" -> cardYellow
+      "lavender" -> cardLavender
+      "mint" -> cardMint
+      "peach" -> cardPeach
+      "blue" -> cardBlue
+      "pink" -> cardPink
+      "teal" -> cardTeal
+      "coral" -> cardCoral
+      "stone" -> cardStone
+      "solid_sand" -> if (isDark) Color(0xFF252019) else Color(0xFFF7F1E3)
+      "solid_sage", "solid_emerald" -> if (isDark) Color(0xFF18261E) else Color(0xFFE3EFE6)
+      "solid_sky", "solid_teal" -> if (isDark) Color(0xFF17212E) else Color(0xFFE3EEF8)
+      "solid_rose" -> if (isDark) Color(0xFF261A20) else Color(0xFFF8E5E8)
+      "solid_lavender", "solid_indigo", "solid_violet" -> if (isDark) Color(0xFF1E1B2E) else Color(0xFFECE6F8)
+      "solid_cream", "solid_amber" -> if (isDark) Color(0xFF262116) else Color(0xFFFBF3D5)
+      "solid_clay" -> if (isDark) Color(0xFF281B18) else Color(0xFFF5E2D8)
+      "solid_slate" -> if (isDark) Color(0xFF1E2124) else Color(0xFFE8ECF0)
+      else -> cardPlain
+    }
+  }
+
+  /**
+   * Automatic high-contrast text/icon ink for any Tinted or Solid note color.
+   */
+  fun noteOnSurfaceColor(colorKey: String): Color {
+    val key = colorKey.trim().lowercase()
+    if (key.isEmpty() || key == "plain" || key == "white") return text
+    val bgColor = noteCardColor(colorKey)
+    return if (bgColor.luminance() > 0.42f) Color(0xFF171726) else Color(0xFFF7F7FC)
+  }
+
+  fun noteMutedOnSurfaceColor(colorKey: String): Color {
+    val key = colorKey.trim().lowercase()
+    if (key.isEmpty() || key == "plain" || key == "white") return muted
+    return noteOnSurfaceColor(colorKey).copy(alpha = 0.74f)
   }
 
   /**
@@ -140,31 +205,42 @@ data class VeilColors(
    * - Light Mode: slightly deeper/richer shade of the note hue (cool-gray on plain)
    * - Dark Mode: slightly lighter/elevated tint of the note hue (elevated charcoal on plain)
    */
-  fun noteTonalColor(colorKey: String): Color = if (isDark) {
-    when (colorKey.lowercase()) {
-      "yellow" -> Color(0xFF5A5029)
-      "lavender" -> Color(0xFF3F3B6B)
-      "mint" -> Color(0xFF2B5243)
-      "peach" -> Color(0xFF5E3D31)
-      "blue" -> Color(0xFF2A4361)
-      "pink" -> Color(0xFF5A314A)
-      "teal" -> Color(0xFF265057)
-      "coral" -> Color(0xFF633535)
-      "stone" -> Color(0xFF3A3A4B)
-      else -> if (isOled) Color(0xFF14171F) else Color(0xFF232336)
+  fun noteTonalColor(colorKey: String): Color {
+    val key = colorKey.trim().lowercase()
+    if (key.startsWith("solid_") || key.startsWith("solid:") || key.startsWith("tint:")) {
+      val card = noteCardColor(key)
+      return if (card.luminance() > 0.42f) {
+        lerp(card, Color.Black, 0.10f)
+      } else {
+        lerp(card, Color.White, 0.14f)
+      }
     }
-  } else {
-    when (colorKey.lowercase()) {
-      "yellow" -> Color(0xFFF3E298)
-      "lavender" -> Color(0xFFD5D1FC)
-      "mint" -> Color(0xFFBBEAD2)
-      "peach" -> Color(0xFFF9CDB9)
-      "blue" -> Color(0xFFC1DBFC)
-      "pink" -> Color(0xFFF6C6DB)
-      "teal" -> Color(0xFFB6E5E7)
-      "coral" -> Color(0xFFFAC6BC)
-      "stone" -> Color(0xFFDBD9D1)
-      else -> Color(0xFFE7E7F1)
+    return if (isDark) {
+      when (key) {
+        "yellow" -> Color(0xFF5A5029)
+        "lavender" -> Color(0xFF3F3B6B)
+        "mint" -> Color(0xFF2B5243)
+        "peach" -> Color(0xFF5E3D31)
+        "blue" -> Color(0xFF2A4361)
+        "pink" -> Color(0xFF5A314A)
+        "teal" -> Color(0xFF265057)
+        "coral" -> Color(0xFF633535)
+        "stone" -> Color(0xFF3A3A4B)
+        else -> if (isOled) Color(0xFF14171F) else Color(0xFF232336)
+      }
+    } else {
+      when (key) {
+        "yellow" -> Color(0xFFF3E298)
+        "lavender" -> Color(0xFFD5D1FC)
+        "mint" -> Color(0xFFBBEAD2)
+        "peach" -> Color(0xFFF9CDB9)
+        "blue" -> Color(0xFFC1DBFC)
+        "pink" -> Color(0xFFF6C6DB)
+        "teal" -> Color(0xFFB6E5E7)
+        "coral" -> Color(0xFFFAC6BC)
+        "stone" -> Color(0xFFDBD9D1)
+        else -> Color(0xFFE7E7F1)
+      }
     }
   }
 
@@ -172,38 +248,50 @@ data class VeilColors(
    * 100% opaque tonal surface for seamless docked sheets (Color/Background picker, Insert, Timer, Menu)
    * matching the active note hue so zero text bleeds through from behind.
    */
-  fun noteSheetColor(colorKey: String): Color = if (isDark) {
-    when (colorKey.lowercase()) {
-      "yellow" -> Color(0xFF4E4523)
-      "lavender" -> Color(0xFF35325C)
-      "mint" -> Color(0xFF244539)
-      "peach" -> Color(0xFF523429)
-      "blue" -> Color(0xFF233952)
-      "pink" -> Color(0xFF4E2A40)
-      "teal" -> Color(0xFF20444A)
-      "coral" -> Color(0xFF562D2D)
-      "stone" -> Color(0xFF313140)
-      else -> if (isOled) VeilOledSurface else Color(0xFF19192A)
+  fun noteSheetColor(colorKey: String): Color {
+    val key = colorKey.trim().lowercase()
+    if (key.startsWith("solid_") || key.startsWith("solid:") || key.startsWith("tint:")) {
+      val card = noteCardColor(key)
+      return if (card.luminance() > 0.42f) {
+        lerp(card, Color.Black, 0.06f)
+      } else {
+        lerp(card, Color.White, 0.09f)
+      }
     }
-  } else {
-    when (colorKey.lowercase()) {
-      "yellow" -> Color(0xFFFAECAE)
-      "lavender" -> Color(0xFFDFDCFF)
-      "mint" -> Color(0xFFC9F0DC)
-      "peach" -> Color(0xFFFCD8C7)
-      "blue" -> Color(0xFFCFE3FF)
-      "pink" -> Color(0xFFF9D3E4)
-      "teal" -> Color(0xFFC5ECEE)
-      "coral" -> Color(0xFFFDD3CA)
-      "stone" -> Color(0xFFE3E1DA)
-      else -> Color(0xFFEEEEF6)
+    return if (isDark) {
+      when (key) {
+        "yellow" -> Color(0xFF4E4523)
+        "lavender" -> Color(0xFF35325C)
+        "mint" -> Color(0xFF244539)
+        "peach" -> Color(0xFF523429)
+        "blue" -> Color(0xFF233952)
+        "pink" -> Color(0xFF4E2A40)
+        "teal" -> Color(0xFF20444A)
+        "coral" -> Color(0xFF562D2D)
+        "stone" -> Color(0xFF313140)
+        else -> if (isOled) VeilOledSurface else Color(0xFF19192A)
+      }
+    } else {
+      when (key) {
+        "yellow" -> Color(0xFFFAECAE)
+        "lavender" -> Color(0xFFDFDCFF)
+        "mint" -> Color(0xFFC9F0DC)
+        "peach" -> Color(0xFFFCD8C7)
+        "blue" -> Color(0xFFCFE3FF)
+        "pink" -> Color(0xFFF9D3E4)
+        "teal" -> Color(0xFFC5ECEE)
+        "coral" -> Color(0xFFFDD3CA)
+        "stone" -> Color(0xFFE3E1DA)
+        else -> Color(0xFFEEEEF6)
+      }
     }
   }
 
   fun noteCardBorderColor(colorKey: String): Color {
     if (isOled) return VeilOledCardBorder
     if (isDark) return cardBorder
-    return if (colorKey.lowercase() == "plain" || colorKey.lowercase() == "white") {
+    val key = colorKey.lowercase()
+    return if (key == "plain" || key == "white") {
       cardBorder
     } else {
       Color(0x171B1B2F)

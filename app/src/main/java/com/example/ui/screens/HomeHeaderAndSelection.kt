@@ -272,6 +272,8 @@ fun HomeSelectionDialogs(
   onDismissLabel: () -> Unit,
   onUpdateReminder: (List<NoteEntity>, Long) -> Unit,
   onUpdateStyle: (List<NoteEntity>, String?, String?) -> Unit,
+  recentNoteTintColors: List<Int> = emptyList(),
+  onRecordRecentNoteTintColor: (Int) -> Unit = {},
   onToggleLabel: (List<NoteEntity>, String) -> Unit,
   onClearSelection: () -> Unit,
   onShowToast: (String) -> Unit
@@ -320,6 +322,8 @@ fun HomeSelectionDialogs(
         NoteColorAndPatternPickerContent(
           selectedColor = currentColor,
           selectedPattern = currentPattern,
+          recentNoteTintColors = recentNoteTintColors,
+          onRecordRecentNoteTintColor = onRecordRecentNoteTintColor,
           onSelectColor = { col -> onUpdateStyle(selectedNotes, col, null) },
           onSelectPattern = { pat -> onUpdateStyle(selectedNotes, null, pat) }
         )

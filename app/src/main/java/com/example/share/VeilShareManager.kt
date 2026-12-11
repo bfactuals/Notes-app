@@ -37,9 +37,11 @@ import com.google.zxing.qrcode.QRCodeWriter
 import com.google.zxing.qrcode.decoder.ErrorCorrectionLevel
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.File
-import java.util.zip.Deflater
+import java.util.zip.GZIPInputStream
+import java.util.zip.GZIPOutputStream
 import java.util.zip.Inflater
 
 sealed class QrEncodeResult {
@@ -56,7 +58,7 @@ sealed class QrEncodeResult {
 object VeilShareManager {
   const val QR_PREFIX = "VEIL1:"
   private const val SHORT_QR_SIGNATURE = "\n\n— Shared via Veil Notes\nOffline-first • Encrypted Stealth Vault"
-  private const val MAX_QR_ENCODED_CHARS = 2900
+  private const val MAX_QR_ENCODED_CHARS = 2950
   private const val MAX_INFLATED_BYTES = 256 * 1024
   private const val SHORT_PLAIN_QR_LIMIT = 200
   private const val TEASER_BODY_LIMIT = 150
@@ -157,13 +159,8 @@ object VeilShareManager {
       return encodeTeaserForQr(note, downloadUrl)
     }
 
-    if (extras.images.isNotEmpty() || extras.doodle != null || extras.overlayStrokes.isNotEmpty()) {
-      return QrEncodeResult.TooLarge(rawCharCount = rawCount)
-    }
-
     val compactJson = buildCompactNoteJson(note, extras)
-    val rawBytes = compactJson.toByteArray(Charsets.UTF_8)
-    val compressed = deflateBytes(rawBytes)
+    val compressed = gzipBytes(compactJson.toByteArray(Charsets.UTF_8))
     val encoded = QR_PREFIX + Base64.encodeToString(compressed, Base64.NO_WRAP)
     return if (encoded.length <= MAX_QR_ENCODED_CHARS) {
       QrEncodeResult.Ready(payload = encoded, rawCharCount = rawCount)
@@ -345,7 +342,11 @@ object VeilShareManager {
     }
   }
 
-  fun exportNoteAsVeilFileAndShare(context: Context, note: NoteEntity): Result<Unit> {
+  fun exportNoteAsVeilFileAndShare(
+    context: Context,
+    note: NoteEntity,
+    viewOnce: Boolean = false
+  ): Result<Unit> {
     return runCatching {
       val shareDir = File(context.cacheDir, "shared_veil")
       if (!shareDir.exists()) shareDir.mkdirs()
@@ -359,7 +360,7 @@ object VeilShareManager {
         .ifBlank { "veil_note" }
       val outFile = File(shareDir, "${safeBase}_${System.currentTimeMillis() % 10000}.veil")
 
-      val pkgBytes = VeilPackageCodec.encodeNotePackage(note)
+      val pkgBytes = VeilPackageCodec.encodeNotePackage(note, viewOnce = viewOnce)
       require(pkgBytes.size <= VeilPackageCodec.MAX_VEIL_FILE_BYTES) {
         "Note attachments exceed 16 MB .veil export limit"
       }
@@ -498,25 +499,32 @@ object VeilShareManager {
     )
   }
 
-  private fun deflateBytes(input: ByteArray): ByteArray {
-    val deflater = Deflater(Deflater.BEST_COMPRESSION)
-    deflater.setInput(input)
-    deflater.finish()
+  private fun gzipBytes(input: ByteArray): ByteArray {
     val out = ByteArrayOutputStream(input.size)
-    val buf = ByteArray(1024)
-    try {
-      while (!deflater.finished()) {
-        val count = deflater.deflate(buf)
-        if (count <= 0) break
-        out.write(buf, 0, count)
-      }
-    } finally {
-      deflater.end()
+    GZIPOutputStream(out).use { gz ->
+      gz.write(input)
     }
     return out.toByteArray()
   }
 
   private fun inflateBytesSafely(input: ByteArray): ByteArray {
+    val isGzip = input.size >= 2 && input[0] == 0x1F.toByte() && input[1] == 0x8B.toByte()
+    if (isGzip) {
+      val out = ByteArrayOutputStream()
+      val buf = ByteArray(2048)
+      var total = 0
+      GZIPInputStream(ByteArrayInputStream(input)).use { gz ->
+        while (true) {
+          val n = gz.read(buf)
+          if (n < 0) break
+          total += n
+          if (total > MAX_INFLATED_BYTES) error("QR payload exceeds safe size limit")
+          out.write(buf, 0, n)
+        }
+      }
+      return out.toByteArray()
+    }
+
     val inflater = Inflater()
     inflater.setInput(input)
     val out = ByteArrayOutputStream()
