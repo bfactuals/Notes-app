@@ -22,6 +22,6 @@ dependencyResolutionManagement {
   }
 }
 
-rootProject.name = "Notes"
+rootProject.name = "Veil"
 
 include(":app")

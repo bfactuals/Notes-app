@@ -180,21 +180,11 @@ fun PcWorkspaceScreen(
               color = colors.text
             )
           }
-          if (wsState.isRunning) {
-            Text(
-              text = "${wsState.serverUrl}  ·  ${wsState.sessionPassword}",
-              style = VeilTextStyles.meta.copy(fontSize = 11.5.sp, fontFamily = FontFamily.Monospace),
-              color = colors.accent,
-              maxLines = 1,
-              overflow = TextOverflow.Ellipsis
-            )
-          } else {
-            Text(
-              text = "Offline · Session wiped",
-              style = VeilTextStyles.meta.copy(fontSize = 11.5.sp),
-              color = colors.muted
-            )
-          }
+          Text(
+            text = if (wsState.isRunning) "Connected" else "Off",
+            style = VeilTextStyles.meta.copy(fontSize = 11.5.sp),
+            color = if (wsState.isRunning) colors.accent else colors.muted
+          )
         }
 
         if (wsState.messages.isNotEmpty()) {
@@ -206,7 +196,7 @@ fun PcWorkspaceScreen(
               .border(1.dp, cardBorder, RoundedCornerShape(12.dp))
               .tactilePress(scaleDown = 0.94f, hapticOnClick = true, role = Role.Button) {
                 PcWorkspaceServer.clearActiveStream()
-                showToast("Stream cleared")
+                showToast("Messages cleared")
               }
               .padding(horizontal = 11.dp)
               .semantics { contentDescription = "Clear all workspace messages" }
@@ -214,7 +204,7 @@ fun PcWorkspaceScreen(
             contentAlignment = Alignment.Center
           ) {
             Text(
-              text = "Clear All",
+              text = "Clear",
               style = VeilTextStyles.labelChip.copy(fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold),
               color = Color(0xFFEF4444)
             )
@@ -224,88 +214,153 @@ fun PcWorkspaceScreen(
         if (wsState.isRunning) {
           Box(
             modifier = Modifier
-              .height(34.dp)
+              .height(36.dp)
               .clip(RoundedCornerShape(12.dp))
               .background(Color(0xFFEF4444).copy(alpha = 0.14f))
               .tactilePress(scaleDown = 0.94f, hapticOnClick = true, role = Role.Button) {
                 viewModel.stopPcWorkspace()
-                showToast("Stopped & wiped session")
+                showToast("PC Workspace stopped")
               }
-              .padding(horizontal = 12.dp)
+              .padding(horizontal = 14.dp)
               .testTag("pc_ws_stop_button"),
             contentAlignment = Alignment.Center
           ) {
             Text(
               text = "Stop",
-              style = VeilTextStyles.labelChip.copy(fontSize = 12.sp, fontWeight = FontWeight.SemiBold),
+              style = VeilTextStyles.labelChip.copy(fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold),
               color = Color(0xFFEF4444)
             )
           }
         } else {
           Box(
             modifier = Modifier
-              .height(34.dp)
+              .height(36.dp)
               .clip(RoundedCornerShape(12.dp))
               .background(colors.accent)
               .tactilePress(scaleDown = 0.94f, hapticOnClick = true, role = Role.Button) {
                 viewModel.startPcWorkspace()
               }
-              .padding(horizontal = 12.dp)
+              .padding(horizontal = 14.dp)
               .testTag("pc_ws_start_button"),
             contentAlignment = Alignment.Center
           ) {
             Text(
               text = "Start",
-              style = VeilTextStyles.labelChip.copy(fontSize = 12.sp, fontWeight = FontWeight.SemiBold),
+              style = VeilTextStyles.labelChip.copy(fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold),
               color = colors.onAccent
             )
           }
         }
       }
 
-      // Ephemeral info banner
-      Row(
+      // Simple Connection Card: Address + Copy, Passcode + Copy, and one plain instruction line
+      Column(
         modifier = Modifier
           .fillMaxWidth()
-          .padding(horizontal = 16.dp, vertical = 2.dp)
-          .clip(RoundedCornerShape(12.dp))
+          .padding(horizontal = 16.dp, vertical = 4.dp)
+          .clip(RoundedCornerShape(16.dp))
           .background(colors.surface)
-          .border(1.dp, cardBorder, RoundedCornerShape(12.dp))
-          .padding(horizontal = 12.dp, vertical = 8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.SpaceBetween
+          .border(1.dp, cardBorder, RoundedCornerShape(16.dp))
+          .padding(horizontal = 14.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
       ) {
-        Text(
-          text = "Temporary RAM stream · Stays active in background · Auto-wipes in 30m",
-          style = VeilTextStyles.meta.copy(fontSize = 11.5.sp),
-          color = colors.muted,
-          modifier = Modifier.weight(1f)
-        )
         if (wsState.isRunning) {
-          Box(
-            modifier = Modifier
-              .clip(RoundedCornerShape(8.dp))
-              .background(colors.accentContainer)
-              .tactilePress(scaleDown = 0.94f, hapticOnClick = true, role = Role.Button) {
-                val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-                cm?.setPrimaryClip(
-                  ClipData.newPlainText(
-                    "PC Workspace",
-                    "${wsState.serverUrl}\nPassword: ${wsState.sessionPassword}"
-                  )
-                )
-                showToast("URL & password copied")
-              }
-              .padding(horizontal = 8.dp, vertical = 4.dp)
-              .testTag("pc_ws_copy_credentials")
+          Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
           ) {
-            Text(
-              text = "Copy Info",
-              style = VeilTextStyles.labelChip.copy(fontSize = 11.sp, fontWeight = FontWeight.SemiBold),
-              color = colors.onAccentContainer
-            )
+            Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+              Text(
+                text = "Address",
+                style = VeilTextStyles.meta.copy(fontSize = 11.sp),
+                color = colors.muted
+              )
+              Text(
+                text = wsState.serverUrl,
+                style = VeilTextStyles.cardTitle.copy(
+                  fontSize = 14.sp,
+                  fontFamily = FontFamily.Monospace,
+                  fontWeight = FontWeight.SemiBold
+                ),
+                color = colors.text,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+              )
+            }
+            Box(
+              modifier = Modifier
+                .height(36.dp)
+                .clip(RoundedCornerShape(10.dp))
+                .background(colors.accentContainer)
+                .tactilePress(scaleDown = 0.94f, hapticOnClick = true, role = Role.Button) {
+                  val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                  cm?.setPrimaryClip(ClipData.newPlainText("Address", wsState.serverUrl))
+                  showToast("Address copied")
+                }
+                .padding(horizontal = 12.dp)
+                .testTag("pc_ws_copy_address"),
+              contentAlignment = Alignment.Center
+            ) {
+              Text(
+                text = "Copy",
+                style = VeilTextStyles.labelChip.copy(fontSize = 12.sp, fontWeight = FontWeight.SemiBold),
+                color = colors.onAccentContainer
+              )
+            }
+          }
+
+          Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+          ) {
+            Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+              Text(
+                text = "Passcode",
+                style = VeilTextStyles.meta.copy(fontSize = 11.sp),
+                color = colors.muted
+              )
+              Text(
+                text = wsState.sessionPassword,
+                style = VeilTextStyles.cardTitle.copy(
+                  fontSize = 15.sp,
+                  fontFamily = FontFamily.Monospace,
+                  fontWeight = FontWeight.Bold
+                ),
+                color = colors.accent,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+              )
+            }
+            Box(
+              modifier = Modifier
+                .height(36.dp)
+                .clip(RoundedCornerShape(10.dp))
+                .background(colors.accentContainer)
+                .tactilePress(scaleDown = 0.94f, hapticOnClick = true, role = Role.Button) {
+                  val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                  cm?.setPrimaryClip(ClipData.newPlainText("Passcode", wsState.sessionPassword))
+                  showToast("Passcode copied")
+                }
+                .padding(horizontal = 12.dp)
+                .testTag("pc_ws_copy_passcode"),
+              contentAlignment = Alignment.Center
+            ) {
+              Text(
+                text = "Copy",
+                style = VeilTextStyles.labelChip.copy(fontSize = 12.sp, fontWeight = FontWeight.SemiBold),
+                color = colors.onAccentContainer
+              )
+            }
           }
         }
+
+        Text(
+          text = "Open this address in your PC browser & enter the passcode.",
+          style = VeilTextStyles.meta.copy(fontSize = 12.sp),
+          color = colors.muted
+        )
       }
 
       Spacer(modifier = Modifier.height(6.dp))
@@ -321,22 +376,33 @@ fun PcWorkspaceScreen(
         ) {
           Column(
             horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(8.dp)
+            verticalArrangement = Arrangement.spacedBy(10.dp)
           ) {
             Text(
-              text = if (wsState.isRunning) "Workspace is live" else "Workspace is offline",
+              text = if (wsState.isRunning) "Ready to send" else "PC Workspace is off",
               style = VeilTextStyles.cardTitle.copy(fontSize = 16.sp),
               color = colors.text
             )
-            Text(
-              text = if (wsState.isRunning) {
-                "Open ${wsState.serverUrl} in your PC browser and enter ${wsState.sessionPassword}. Send text or images up to 8 MB below."
-              } else {
-                "Tap Start above to spin up a fresh password-protected local workspace."
-              },
-              style = VeilTextStyles.cardBody.copy(fontSize = 13.sp),
-              color = colors.muted
-            )
+            if (!wsState.isRunning) {
+              Box(
+                modifier = Modifier
+                  .height(44.dp)
+                  .clip(RoundedCornerShape(14.dp))
+                  .background(colors.accent)
+                  .tactilePress(scaleDown = 0.95f, hapticOnClick = true, role = Role.Button) {
+                    viewModel.startPcWorkspace()
+                  }
+                  .padding(horizontal = 22.dp)
+                  .testTag("pc_ws_start_center_button"),
+                contentAlignment = Alignment.Center
+              ) {
+                Text(
+                  text = "Start",
+                  style = VeilTextStyles.cardTitle.copy(fontSize = 14.sp, fontWeight = FontWeight.SemiBold),
+                  color = colors.onAccent
+                )
+              }
+            }
           }
         }
       } else {
@@ -640,9 +706,9 @@ private fun WorkspaceBubbleCard(
         val kb = (message.imageSizeBytes / 1024L).coerceAtLeast(1L)
         Text(
           text = if (kb >= 1024L) {
-            String.format(Locale.US, "%.1f MB · Temp RAM/Cache", kb / 1024f)
+            String.format(Locale.US, "%.1f MB", kb / 1024f)
           } else {
-            "$kb KB · Temp RAM/Cache"
+            "$kb KB"
           },
           style = VeilTextStyles.meta.copy(fontSize = 11.sp),
           color = colors.muted

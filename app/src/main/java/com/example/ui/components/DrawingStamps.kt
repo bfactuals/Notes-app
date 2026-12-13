@@ -45,16 +45,22 @@ import kotlin.math.sin
 
 enum class DrawingStampType(val id: String, val label: String) {
   CAKE("cake", "Cake"),
-  GIFT("gift", "Gift"),
-  BALLOONS("balloons", "Balloons"),
-  CONFETTI("confetti", "Popper"),
-  FIREWORKS("fireworks", "Fireworks"),
   CROWN("crown", "Crown"),
-  HEART_RIBBON("heart_ribbon", "Ribbon");
+  SPARKLE_STAR("sparkle_star", "Sparkle"),
+  GIFT("gift", "Gift"),
+  COFFEE_CUP("coffee_cup", "Coffee"),
+  CRESCENT_MOON("crescent_moon", "Moon");
 
   companion object {
-    fun fromId(id: String): DrawingStampType? =
-      entries.firstOrNull { it.id.equals(id, ignoreCase = true) }
+    fun fromId(id: String): DrawingStampType? = when (id.lowercase()) {
+      "cake" -> CAKE
+      "crown" -> CROWN
+      "sparkle_star", "fireworks", "confetti" -> SPARKLE_STAR
+      "gift", "heart_ribbon" -> GIFT
+      "coffee_cup" -> COFFEE_CUP
+      "crescent_moon", "balloons" -> CRESCENT_MOON
+      else -> entries.firstOrNull { it.id.equals(id, ignoreCase = true) }
+    }
   }
 }
 
@@ -161,96 +167,79 @@ private fun DrawScope.drawStampGeometry(
         drawCircle(color, r * 0.10f, Offset(0f, -r * 0.36f), style = stroke)
       }
 
-      DrawingStampType.BALLOONS -> {
-        val balloons = listOf(
-          Triple(Offset(-r * 0.40f, -r * 0.20f), r * 0.33f, -11f),
-          Triple(Offset(r * 0.40f, -r * 0.16f), r * 0.31f, 11f),
-          Triple(Offset(0f, -r * 0.40f), r * 0.37f, 0f)
-        )
-        balloons.forEach { (pos, br, tilt) ->
-          withTransform({ translate(pos.x, pos.y); rotate(tilt) }) {
-            val oval = Path().apply {
-              moveTo(0f, -br * 1.12f)
-              cubicTo(br * 0.96f, -br * 1.12f, br * 0.96f, br * 0.82f, 0f, br * 1.05f)
-              cubicTo(-br * 0.96f, br * 0.82f, -br * 0.96f, -br * 1.12f, 0f, -br * 1.12f)
-              close()
-            }
-            drawPath(oval, softFill)
-            drawPath(oval, color, style = stroke)
-            // Delicate specular highlight arc inside balloon
-            val shine = Path().apply {
-              moveTo(-br * 0.42f, -br * 0.54f)
-              quadraticTo(-br * 0.52f, -br * 0.18f, -br * 0.34f, br * 0.06f)
-            }
-            drawPath(shine, color.copy(alpha = color.alpha * 0.65f), style = stroke)
-          }
-          val stringPath = Path().apply {
-            moveTo(pos.x, pos.y + br * 1.06f)
-            quadraticTo(pos.x * 0.42f, r * 0.50f, 0f, r * 0.92f)
-          }
-          drawPath(stringPath, color, style = stroke)
-        }
+      DrawingStampType.SPARKLE_STAR -> {
+        // Minimal editorial 4-point sparkle star trio
+        val mainStar = fourPointStarPath(0f, -r * 0.02f, r * 0.72f)
+        drawPath(mainStar, softFill)
+        drawPath(mainStar, color, style = stroke)
+        // Delicate inner halo diamond
+        val innerStar = fourPointStarPath(0f, -r * 0.02f, r * 0.24f)
+        drawPath(innerStar, color.copy(alpha = color.alpha * 0.7f), style = stroke)
+        // Secondary accent sparkles
+        val topRight = fourPointStarPath(r * 0.64f, -r * 0.56f, r * 0.22f)
+        drawPath(topRight, softFill)
+        drawPath(topRight, color, style = stroke)
+        val bottomLeft = fourPointStarPath(-r * 0.60f, r * 0.52f, r * 0.16f)
+        drawPath(bottomLeft, color, style = stroke)
+        drawCircle(color, r * 0.055f, Offset(-r * 0.58f, -r * 0.44f))
+        drawCircle(color, r * 0.05f, Offset(r * 0.58f, r * 0.48f))
       }
 
-      DrawingStampType.CONFETTI -> {
-        // Balanced rounded party popper cone pointing up-right
-        val cone = Path().apply {
-          moveTo(-r * 0.76f, r * 0.74f)
-          lineTo(-r * 0.36f, -r * 0.16f)
-          quadraticTo(-r * 0.06f, r * 0.02f, r * 0.18f, r * 0.36f)
+      DrawingStampType.COFFEE_CUP -> {
+        // Clean minimal steaming coffee cup & saucer
+        // Saucer line
+        drawLine(color, Offset(-r * 0.80f, r * 0.68f), Offset(r * 0.68f, r * 0.68f), sw, StrokeCap.Round)
+        // Cup body
+        val cup = Path().apply {
+          moveTo(-r * 0.60f, -r * 0.14f)
+          lineTo(r * 0.46f, -r * 0.14f)
+          lineTo(r * 0.36f, r * 0.42f)
+          quadraticTo(r * 0.28f, r * 0.66f, -r * 0.07f, r * 0.66f)
+          quadraticTo(-r * 0.42f, r * 0.66f, -r * 0.50f, r * 0.42f)
           close()
         }
-        drawPath(cone, softFill)
-        drawPath(cone, color, style = stroke)
-        // Decorative diagonal cone stripes
-        drawLine(color, Offset(-r * 0.54f, r * 0.24f), Offset(-r * 0.16f, r * 0.56f), sw * 0.9f, StrokeCap.Round)
-        drawLine(color, Offset(-r * 0.44f, r * 0.04f), Offset(r * 0.02f, r * 0.44f), sw * 0.85f, StrokeCap.Round)
-        // Graceful S-curve ribbons
-        val s1 = Path().apply {
-          moveTo(-r * 0.06f, r * 0.02f)
-          cubicTo(r * 0.04f, -r * 0.38f, r * 0.34f, -r * 0.32f, r * 0.52f, -r * 0.68f)
+        drawPath(cup, softFill)
+        drawPath(cup, color, style = stroke)
+        // Cup rim highlight
+        drawLine(color, Offset(-r * 0.64f, -r * 0.14f), Offset(r * 0.50f, -r * 0.14f), sw, StrokeCap.Round)
+        // Minimal rounded handle
+        val handle = Path().apply {
+          moveTo(r * 0.44f, 0f)
+          cubicTo(r * 0.84f, -r * 0.02f, r * 0.84f, r * 0.44f, r * 0.38f, r * 0.42f)
         }
-        val s2 = Path().apply {
-          moveTo(r * 0.12f, r * 0.16f)
-          cubicTo(r * 0.42f, r * 0.16f, r * 0.54f, -r * 0.08f, r * 0.82f, -r * 0.16f)
+        drawPath(handle, color, style = stroke)
+        // Two gentle rising steam curls
+        val steam1 = Path().apply {
+          moveTo(-r * 0.24f, -r * 0.30f)
+          cubicTo(-r * 0.36f, -r * 0.48f, -r * 0.10f, -r * 0.60f, -r * 0.22f, -r * 0.80f)
         }
-        val s3 = Path().apply {
-          moveTo(-r * 0.20f, -r * 0.18f)
-          cubicTo(-r * 0.28f, -r * 0.50f, -r * 0.04f, -r * 0.62f, -r * 0.08f, -r * 0.88f)
+        val steam2 = Path().apply {
+          moveTo(r * 0.10f, -r * 0.30f)
+          cubicTo(-r * 0.02f, -r * 0.48f, r * 0.24f, -r * 0.60f, r * 0.12f, -r * 0.80f)
         }
-        drawPath(s1, color, style = stroke)
-        drawPath(s2, color, style = stroke)
-        drawPath(s3, color, style = stroke)
-        val star = fourPointStarPath(r * 0.66f, -r * 0.56f, r * 0.18f)
-        drawPath(star, softFill)
-        drawPath(star, color, style = stroke)
-        drawCircle(softFill, r * 0.08f, Offset(r * 0.32f, -r * 0.24f))
-        drawCircle(color, r * 0.08f, Offset(r * 0.32f, -r * 0.24f), style = stroke)
-        drawCircle(color, r * 0.055f, Offset(r * 0.76f, r * 0.20f))
-        drawCircle(color, r * 0.055f, Offset(r * 0.18f, -r * 0.74f))
+        drawPath(steam1, color, style = stroke)
+        drawPath(steam2, color, style = stroke)
       }
 
-      DrawingStampType.FIREWORKS -> {
-        // Editorial double-ring starburst with soft glowing core
-        drawCircle(softFill, r * 0.28f, Offset.Zero)
-        drawCircle(color, r * 0.16f, Offset.Zero, style = stroke)
-        val rays = 12
-        for (i in 0 until rays) {
-          val a = (i * (360.0 / rays)) * PI / 180.0
-          val isMajor = i % 2 == 0
-          val inner = if (isMajor) r * 0.24f else r * 0.34f
-          val outer = if (isMajor) r * 0.80f else r * 0.56f
-          val p0 = Offset((cos(a) * inner).toFloat(), (sin(a) * inner).toFloat())
-          val p1 = Offset((cos(a) * outer).toFloat(), (sin(a) * outer).toFloat())
-          drawLine(color, p0, p1, if (isMajor) sw else sw * 0.85f, StrokeCap.Round)
-          if (isMajor) {
-            val tipDist = outer + r * 0.14f
-            val tip = Offset((cos(a) * tipDist).toFloat(), (sin(a) * tipDist).toFloat())
-            val star = fourPointStarPath(tip.x, tip.y, r * 0.085f)
-            drawPath(star, softFill)
-            drawPath(star, color, style = stroke)
-          }
+      DrawingStampType.CRESCENT_MOON -> {
+        // Minimal geometric crescent moon with delicate star cluster
+        val moon = Path().apply {
+          moveTo(r * 0.22f, -r * 0.76f)
+          cubicTo(-r * 0.58f, -r * 0.72f, -r * 0.86f, r * 0.14f, -r * 0.32f, r * 0.64f)
+          cubicTo(r * 0.12f, r * 0.96f, r * 0.74f, r * 0.64f, r * 0.80f, r * 0.22f)
+          cubicTo(r * 0.34f, r * 0.46f, -r * 0.18f, r * 0.22f, -r * 0.20f, -r * 0.22f)
+          cubicTo(-r * 0.22f, -r * 0.52f, -r * 0.02f, -r * 0.70f, r * 0.22f, -r * 0.76f)
+          close()
         }
+        drawPath(moon, softFill)
+        drawPath(moon, color, style = stroke)
+        // Delicate companion stars
+        val s1 = fourPointStarPath(r * 0.48f, -r * 0.38f, r * 0.22f)
+        drawPath(s1, softFill)
+        drawPath(s1, color, style = stroke)
+        val s2 = fourPointStarPath(r * 0.18f, -r * 0.06f, r * 0.12f)
+        drawPath(s2, color, style = stroke)
+        drawCircle(color, r * 0.05f, Offset(r * 0.66f, -r * 0.08f))
       }
 
       DrawingStampType.CROWN -> {
@@ -282,34 +271,6 @@ private fun DrawScope.drawStampGeometry(
           drawCircle(softFill, pr, Offset(px, py))
           drawCircle(color, pr, Offset(px, py), style = stroke)
         }
-      }
-
-      DrawingStampType.HEART_RIBBON -> {
-        val heart = Path().apply {
-          moveTo(0f, r * 0.76f)
-          cubicTo(-r * 1.04f, r * 0.20f, -r * 0.94f, -r * 0.74f, 0f, -r * 0.22f)
-          cubicTo(r * 0.94f, -r * 0.74f, r * 1.04f, r * 0.20f, 0f, r * 0.76f)
-          close()
-        }
-        drawPath(heart, softFill)
-        drawPath(heart, color, style = stroke)
-        // Diagonal ribbon sash + neat bow
-        drawLine(color, Offset(-r * 0.60f, r * 0.24f), Offset(r * 0.60f, -r * 0.30f), sw * 1.15f, StrokeCap.Round)
-        val bowL = Path().apply {
-          moveTo(r * 0.12f, -r * 0.08f)
-          cubicTo(-r * 0.14f, -r * 0.44f, -r * 0.36f, -r * 0.14f, r * 0.12f, -r * 0.08f)
-          close()
-        }
-        val bowR = Path().apply {
-          moveTo(r * 0.12f, -r * 0.08f)
-          cubicTo(r * 0.26f, -r * 0.50f, r * 0.56f, -r * 0.32f, r * 0.12f, -r * 0.08f)
-          close()
-        }
-        drawPath(bowL, softFill)
-        drawPath(bowR, softFill)
-        drawPath(bowL, color, style = stroke)
-        drawPath(bowR, color, style = stroke)
-        drawCircle(color, r * 0.075f, Offset(r * 0.12f, -r * 0.08f))
       }
     }
   }

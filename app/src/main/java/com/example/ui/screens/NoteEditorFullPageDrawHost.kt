@@ -130,6 +130,13 @@ fun NoteEditorFullPageDrawHost(
           state.strokes = state.strokes.toMutableList().apply { this[index] = updated }
         }
       },
+      onDeleteStrokeAt = { index ->
+        if (index in state.strokes.indices) {
+          val removed = state.strokes[index]
+          state.strokes = state.strokes.toMutableList().apply { removeAt(index) }
+          state.undoneStrokes = state.undoneStrokes + removed
+        }
+      },
       onPersistStrokes = {
         state.persistNote()
       },

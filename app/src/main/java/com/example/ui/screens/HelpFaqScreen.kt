@@ -83,7 +83,7 @@ private val VEIL_FAQ_ITEMS = listOf(
     id = "offline_qr_veil_share",
     category = "SHARING",
     question = "How do offline QR Codes & .veil files work?",
-    answer = "Inside any note's Share menu, you can generate an offline QR code for quick phone-to-phone transfer or export a .veil file to send via WhatsApp, Telegram, Nearby Share, or email. On another phone with Veil installed, open Transfer (⇄) → Scan QR Note or Import .veil File—no internet, cloud account, or login required."
+    answer = "Inside any note's Share menu, you can generate a QR code or export a .veil file to send via WhatsApp, Telegram, Nearby Share, or email. On another phone with Veil installed, open Transfer (⇄) → Import .veil File—no internet, cloud account, or login required."
   ),
   FaqItem(
     id = "insert_quick_gestures",

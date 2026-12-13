@@ -28,9 +28,30 @@ sealed class NoteBodyBlock {
     val aspectRatio: Float = 0f,
     val isFrameless: Boolean = false
   ) : NoteBodyBlock()
+
+  data class VoiceBlock(
+    override val id: Long,
+    val voiceNote: VoiceNoteData
+  ) : NoteBodyBlock()
+
+  data class CodeBlock(
+    override val id: Long,
+    val codeBlock: CodeBlockData
+  ) : NoteBodyBlock()
+
+  data class ScratchBlock(
+    override val id: Long,
+    val scratchCard: ScratchCardData
+  ) : NoteBodyBlock()
 }
 
 object NoteBodyBlockOps {
+
+  fun paragraphEndOffset(text: String, cursor: Int): Int {
+    val safeCursor = cursor.coerceIn(0, text.length)
+    val nextNewline = text.indexOf('\n', startIndex = safeCursor)
+    return if (nextNewline >= 0) nextNewline else text.length
+  }
 
   fun splitTextBlockAtCursor(
     block: NoteBodyBlock.TextBlock,

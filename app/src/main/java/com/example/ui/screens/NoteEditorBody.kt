@@ -1,5 +1,13 @@
 package com.example.ui.screens
 
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
@@ -8,6 +16,7 @@ import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -50,6 +59,7 @@ import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextRange
@@ -60,6 +70,8 @@ import com.example.data.ChecklistItemData
 import com.example.data.CodeBlockData
 import com.example.data.DoodleStrokeData
 import com.example.data.NoteBodyBlock
+import com.example.data.NoteMusicData
+import com.example.data.ScratchCardData
 import com.example.data.VoiceNoteData
 import com.example.ui.components.DetectedUrl
 import com.example.ui.components.DrawingStampType
@@ -68,7 +80,9 @@ import com.example.ui.components.EditorStrokeStyle
 import com.example.ui.components.InlineNoteImageCard
 import com.example.ui.components.InlineVoiceNotesSection
 import com.example.ui.components.NoteAnnotationOverlay
+import com.example.ui.components.NoteMusicCard
 import com.example.ui.components.ResizableInlineDrawBox
+import com.example.ui.components.ScratchCardBlock
 import com.example.ui.components.VeilIcons
 import com.example.ui.components.VeilProIcons
 import com.example.ui.components.WysiwygVisualTransformation
@@ -140,6 +154,7 @@ fun NoteEditorBody(
   onAddInlineStroke: (Long, DoodleStrokeData) -> Unit,
   onReplaceLastInlineStroke: (Long, DoodleStrokeData) -> Unit = { _, _ -> },
   onUpdateInlineStrokeAt: (Long, Int, DoodleStrokeData) -> Unit = { _, _, _ -> },
+  onDeleteInlineStrokeAt: (Long, Int) -> Unit = { _, _ -> },
   onAddOverlayStroke: (DoodleStrokeData) -> Unit = {},
   isChecklistMode: Boolean,
   checklistItems: List<ChecklistItemData>,
@@ -151,8 +166,17 @@ fun NoteEditorBody(
   codeBlocks: List<CodeBlockData>,
   onUpdateCodeBlock: (Long, String) -> Unit,
   onDeleteCodeBlock: (Long) -> Unit,
+  onUpdateScratchCard: (ScratchCardData) -> Unit = {},
+  onDeleteScratchCard: (Long) -> Unit = {},
+  onExpiredScratchCard: (ScratchCardData) -> Unit = {},
   voiceNotes: List<VoiceNoteData> = emptyList(),
   onDeleteVoiceNote: (VoiceNoteData) -> Unit = {},
+  attachedMusic: NoteMusicData? = null,
+  isMusicCardDismissed: Boolean = false,
+  isMusicPlaying: Boolean = false,
+  onToggleMusicPlay: () -> Unit = {},
+  onOpenMusicPicker: () -> Unit = {},
+  onDismissMusicCard: () -> Unit = {},
   detectedUrls: List<DetectedUrl>,
   onOpenUrl: (String) -> Unit,
   onCopyUrl: (String) -> Unit,
@@ -163,9 +187,12 @@ fun NoteEditorBody(
   isColoredNote: Boolean = false,
   scrollState: ScrollState,
   isInlineGestureLocked: Boolean,
+  isNoteReady: Boolean = true,
+  isExistingOrImportedNote: Boolean = false,
   modifier: Modifier = Modifier
 ) {
   val colors = VeilThemeTokens.colors
+  val reduceMotion = VeilThemeTokens.reduceMotion
   val density = LocalDensity.current
   val imeBottomPx = WindowInsets.ime.getBottom(density)
   val activeFontFamily = LocalVeilFontFamily.current
@@ -180,11 +207,12 @@ fun NoteEditorBody(
   var lastImeBottomPx by remember { mutableIntStateOf(0) }
   val extraImeClearancePx = with(density) { 48.dp.toPx() }
 
-  // Safe, crash-proof scroll adjustment when IME opens/grows (zero BringIntoViewRequester)
+  // Safe, crash-proof scroll adjustment when IME opens/grows (disabled while dragging selection handles)
   LaunchedEffect(imeBottomPx) {
     val grew = imeBottomPx > lastImeBottomPx
     lastImeBottomPx = imeBottomPx
-    if (!grew || imeBottomPx <= 0) return@LaunchedEffect
+    val hasActiveSelection = textFieldValues.values.any { !it.selection.collapsed }
+    if (!grew || imeBottomPx <= 0 || hasActiveSelection) return@LaunchedEffect
     try {
       val vp = viewportCoords ?: return@LaunchedEffect
       val focused = focusedBlockCoords ?: return@LaunchedEffect
@@ -206,11 +234,67 @@ fun NoteEditorBody(
     }
   }
 
-  Box(
+  val showInlineMusicCard = attachedMusic != null && !isMusicCardDismissed
+  val hasAnyBodyText = remember(bodyBlocks) {
+    bodyBlocks.filterIsInstance<NoteBodyBlock.TextBlock>().any { it.text.isNotBlank() }
+  }
+  val hasRichNonAudioBlocks = remember(bodyBlocks, showChecklist) {
+    showChecklist || bodyBlocks.any {
+      it is NoteBodyBlock.ImageBlock || it is NoteBodyBlock.DrawBlock ||
+        it is NoteBodyBlock.CodeBlock || it is NoteBodyBlock.ScratchBlock
+    }
+  }
+  val hasAnyVoiceBlocks = remember(bodyBlocks) {
+    bodyBlocks.any { it is NoteBodyBlock.VoiceBlock }
+  }
+  val isAudioOnlyEmptyNote = !hasAnyBodyText && !hasRichNonAudioBlocks && (hasAnyVoiceBlocks || showInlineMusicCard)
+
+  val shouldStaggerReveal = isExistingOrImportedNote && !reduceMotion
+  var titleRevealStarted by remember { mutableStateOf(!shouldStaggerReveal) }
+  var bodyRevealStarted by remember { mutableStateOf(!shouldStaggerReveal) }
+  var mediaRevealStarted by remember { mutableStateOf(!shouldStaggerReveal) }
+
+  LaunchedEffect(isNoteReady, shouldStaggerReveal) {
+    if (!shouldStaggerReveal) {
+      titleRevealStarted = true
+      bodyRevealStarted = true
+      mediaRevealStarted = true
+    } else if (isNoteReady) {
+      titleRevealStarted = true
+      kotlinx.coroutines.delay(55L)
+      bodyRevealStarted = true
+      kotlinx.coroutines.delay(55L)
+      mediaRevealStarted = true
+    }
+  }
+
+  val revealSpring = remember {
+    spring<Float>(dampingRatio = 0.82f, stiffness = 380f)
+  }
+  val titleRevealProgress by animateFloatAsState(
+    targetValue = if (titleRevealStarted) 1f else 0f,
+    animationSpec = revealSpring,
+    label = "editor_title_reveal"
+  )
+  val bodyRevealProgress by animateFloatAsState(
+    targetValue = if (bodyRevealStarted) 1f else 0f,
+    animationSpec = revealSpring,
+    label = "editor_body_reveal"
+  )
+  val mediaRevealProgress by animateFloatAsState(
+    targetValue = if (mediaRevealStarted) 1f else 0f,
+    animationSpec = revealSpring,
+    label = "editor_media_reveal"
+  )
+
+  BoxWithConstraints(
     modifier = modifier
       .fillMaxWidth()
       .onGloballyPositioned { viewportCoords = it }
   ) {
+    val viewportHeight = maxHeight
+    val centeredAudioMinHeight = (viewportHeight - 160.dp).coerceAtLeast(220.dp)
+
     Box(
       modifier = Modifier
         .fillMaxSize()
@@ -222,9 +306,22 @@ fun NoteEditorBody(
       Column(
         modifier = Modifier
           .fillMaxWidth()
+          .animateContentSize(animationSpec = tween(220, easing = FastOutSlowInEasing))
           .padding(horizontal = 20.dp, vertical = 10.dp)
       ) {
-        if (isReadOnlyMode) {
+        Box(
+          modifier = Modifier
+            .fillMaxWidth()
+            .graphicsLayer {
+              val p = titleRevealProgress.coerceIn(0f, 1f)
+              alpha = p
+              val s = 0.94f + (0.06f * p)
+              scaleX = s
+              scaleY = s
+              translationY = (1f - p) * 14f
+            }
+        ) {
+          if (isReadOnlyMode) {
           if (title.isNotBlank()) {
             Text(
               text = title,
@@ -264,6 +361,7 @@ fun NoteEditorBody(
               .onFocusChanged { if (it.isFocused) latestDismissOverlays() }
               .testTag("note_title_input")
           )
+        }
         }
 
       Spacer(modifier = Modifier.height(14.dp))
@@ -338,6 +436,21 @@ fun NoteEditorBody(
         }
       }
 
+      if (showInlineMusicCard && !isAudioOnlyEmptyNote && attachedMusic != null) {
+        NoteMusicCard(
+          attachedMusic = attachedMusic,
+          isPlaying = isMusicPlaying,
+          tonalSurfaceColor = tonalSurfaceColor,
+          contentInk = noteContentInk,
+          mutedInk = noteMutedInk,
+          isColoredNote = isColoredNote,
+          onTogglePlay = onToggleMusicPlay,
+          onOpenPicker = onOpenMusicPicker,
+          onDismissCard = onDismissMusicCard
+        )
+        Spacer(modifier = Modifier.height(12.dp))
+      }
+
       if (showChecklist) {
         NoteEditorChecklistSection(
           checklistItems = checklistItems,
@@ -352,8 +465,41 @@ fun NoteEditorBody(
         Spacer(modifier = Modifier.height(14.dp))
       }
 
-      // True interleaved inline block flow (TextBlock, ImageBlock, DrawBlock)
-      bodyBlocks.forEachIndexed { index, block ->
+      // Centered empty-note audio viewport (smoothly transitions to normal flow once text is typed)
+      val blocksContainerModifier = if (isAudioOnlyEmptyNote) {
+        Modifier
+          .fillMaxWidth()
+          .defaultMinSize(minHeight = centeredAudioMinHeight)
+          .animateContentSize(animationSpec = tween(220, easing = FastOutSlowInEasing))
+      } else {
+        Modifier.fillMaxWidth()
+      }
+
+      Column(
+        modifier = blocksContainerModifier.graphicsLayer {
+          val p = bodyRevealProgress.coerceIn(0f, 1f)
+          alpha = p
+          translationY = (1f - p) * 18f
+        },
+        verticalArrangement = if (isAudioOnlyEmptyNote) Arrangement.Center else Arrangement.Top
+      ) {
+        if (showInlineMusicCard && isAudioOnlyEmptyNote && attachedMusic != null) {
+          NoteMusicCard(
+            attachedMusic = attachedMusic,
+            isPlaying = isMusicPlaying,
+            tonalSurfaceColor = tonalSurfaceColor,
+            contentInk = noteContentInk,
+            mutedInk = noteMutedInk,
+            isColoredNote = isColoredNote,
+            onTogglePlay = onToggleMusicPlay,
+            onOpenPicker = onOpenMusicPicker,
+            onDismissCard = onDismissMusicCard
+          )
+          Spacer(modifier = Modifier.height(12.dp))
+        }
+
+        // True interleaved inline block flow (TextBlock, ImageBlock, DrawBlock, VoiceBlock, CodeBlock)
+        bodyBlocks.forEachIndexed { index, block ->
         key(block.id) {
           when (block) {
             is NoteBodyBlock.TextBlock -> {
@@ -364,11 +510,13 @@ fun NoteEditorBody(
                   ?: TextFieldValue(block.text, TextRange(block.text.length))
                 val isLastBlock = index == bodyBlocks.lastIndex
                 val placeholderText = when {
+                  isAudioOnlyEmptyNote -> "Tap to write a note..."
                   index == 0 && !hasNonTextBlocks -> "Write a note..."
                   isLastBlock -> "Continue writing..."
                   else -> ""
                 }
                 val minHeightDp = when {
+                  isAudioOnlyEmptyNote -> 44.dp
                   isOnlyBlock && codeBlocks.isEmpty() -> 220.dp
                   isLastBlock -> 110.dp
                   else -> 32.dp
@@ -391,7 +539,8 @@ fun NoteEditorBody(
                         findQuery = if (showFindBar) findQuery else "",
                         activeMatchIndex = if (showFindBar) activeFindIndex else -1,
                         clickableLinks = !isViewOnce,
-                        onLinkClick = if (isViewOnce) null else onOpenUrl
+                        onLinkClick = if (isViewOnce) null else onOpenUrl,
+                        isDarkTheme = colors.isDark
                       )
                     }
                     Text(
@@ -417,6 +566,7 @@ fun NoteEditorBody(
                 } else {
                   val focusRequester = remember(block.id) { FocusRequester() }
                   val bringIntoViewRequester = remember(block.id) { BringIntoViewRequester() }
+                  val keyboardController = LocalSoftwareKeyboardController.current
                   var isThisBlockFocused by remember(block.id) { mutableStateOf(false) }
                   var lastTextLayout by remember(block.id) { mutableStateOf<TextLayoutResult?>(null) }
                   val cursorExtraBottomPx = with(density) { 88.dp.toPx() }
@@ -424,14 +574,25 @@ fun NoteEditorBody(
 
                   LaunchedEffect(pendingFocusTextBlockId) {
                     if (pendingFocusTextBlockId == block.id) {
-                      runCatching { focusRequester.requestFocus() }
+                      runCatching {
+                        focusRequester.requestFocus()
+                        keyboardController?.show()
+                      }
                       onConsumePendingFocus()
                     }
                   }
 
-                  // Safe cursor auto-scroll above keyboard & bottom toolbar (never called inside onTextLayout)
-                  LaunchedEffect(isThisBlockFocused, fieldVal.selection, fieldVal.text.length, imeBottomPx) {
-                    if (!isThisBlockFocused || imeBottomPx <= 0) return@LaunchedEffect
+                  var prevTextLength by remember(block.id) { mutableIntStateOf(fieldVal.text.length) }
+
+                  // Auto-scroll cursor above keyboard ONLY when cursor is collapsed AND typing grew text length.
+                  // Never triggers while dragging text selection handles (!selection.collapsed).
+                  LaunchedEffect(isThisBlockFocused, fieldVal.text.length, imeBottomPx) {
+                    val currentLen = fieldVal.text.length
+                    val grewByTyping = currentLen > prevTextLength
+                    prevTextLength = currentLen
+                    if (!isThisBlockFocused || imeBottomPx <= 0 || !fieldVal.selection.collapsed || !grewByTyping) {
+                      return@LaunchedEffect
+                    }
                     val layout = lastTextLayout ?: return@LaunchedEffect
                     runCatching {
                       val maxOffset = layout.layoutInput.text.length
@@ -448,7 +609,7 @@ fun NoteEditorBody(
                   }
 
                   val blockTransform = remember(
-                    block.richSpans, block.lineHeadings, colors.highlight, noteMutedInk,
+                    block.richSpans, block.lineHeadings, colors.highlight, colors.isDark, noteMutedInk,
                     noteContentInk, colors.accent, isColoredNote, fontScale, findQuery, activeFindIndex, showFindBar
                   ) {
                     WysiwygVisualTransformation(
@@ -459,7 +620,8 @@ fun NoteEditorBody(
                       accentColor = if (isColoredNote) noteContentInk else colors.accent,
                       fontScale = fontScale,
                       findQuery = if (showFindBar) findQuery else "",
-                      activeMatchIndex = if (showFindBar) activeFindIndex else -1
+                      activeMatchIndex = if (showFindBar) activeFindIndex else -1,
+                      isDarkTheme = colors.isDark
                     )
                   }
 
@@ -521,87 +683,166 @@ fun NoteEditorBody(
               val imgIndex = orderedImagePaths.indexOf(block.imagePath).coerceAtLeast(0)
               val isSelected = selectedImagePath == block.imagePath
               Spacer(modifier = Modifier.height(10.dp))
-              InlineNoteImageCard(
-                imagePath = block.imagePath,
-                imageIndex = imgIndex,
-                heightDp = block.heightDp,
-                cropBias = imageCropBiases[block.imagePath] ?: 0f,
-                isSelected = isSelected,
-                isCropPanActive = isSelected && isCropPanActive,
-                isEditable = !isReadOnlyMode,
-                onSelectImage = onSelectImage,
-                onToggleCropPan = onToggleCropPan,
-                onCropBiasChange = { bias -> onImageCropBiasChange(block.imagePath, bias) },
-                onResizeHeight = { h -> onImageResizeHeight(block.imagePath, h) },
-                onGestureLockChanged = onInlineGestureLockChanged,
-                onOpenFullScreen = { onImageClick(imgIndex) },
-                onOpenMenu = { onOpenImageMenu(block.imagePath) }
-              )
+              Box(
+                modifier = Modifier.graphicsLayer {
+                  val p = mediaRevealProgress.coerceIn(0f, 1f)
+                  alpha = p
+                  val s = 0.94f + (0.06f * p)
+                  scaleX = s
+                  scaleY = s
+                  translationY = (1f - p) * 20f
+                }
+              ) {
+                InlineNoteImageCard(
+                  imagePath = block.imagePath,
+                  imageIndex = imgIndex,
+                  heightDp = block.heightDp,
+                  cropBias = imageCropBiases[block.imagePath] ?: 0f,
+                  isSelected = isSelected,
+                  isCropPanActive = isSelected && isCropPanActive,
+                  isEditable = !isReadOnlyMode,
+                  onSelectImage = onSelectImage,
+                  onToggleCropPan = onToggleCropPan,
+                  onCropBiasChange = { bias -> onImageCropBiasChange(block.imagePath, bias) },
+                  onResizeHeight = { h -> onImageResizeHeight(block.imagePath, h) },
+                  onGestureLockChanged = onInlineGestureLockChanged,
+                  onOpenFullScreen = { onImageClick(imgIndex) },
+                  onOpenMenu = { onOpenImageMenu(block.imagePath) }
+                )
+              }
               Spacer(modifier = Modifier.height(12.dp))
             }
 
             is NoteBodyBlock.DrawBlock -> {
               Spacer(modifier = Modifier.height(10.dp))
-              ResizableInlineDrawBox(
-                strokes = block.strokes,
-                heightDp = block.heightDp,
-                widthFraction = block.widthFraction,
-                sourceAspectRatio = block.aspectRatio,
-                isFrameless = block.isFrameless,
-                isSelected = selectedDrawBlockId == block.id && !isReadOnlyMode,
-                isDrawActive = activeDrawBlockId == block.id && !isReadOnlyMode,
-                isResizeMode = activeResizeDrawBlockId == block.id && !isReadOnlyMode,
-                isEditable = !isReadOnlyMode,
-                surfaceBgColor = tonalSurfaceColor,
-                selectedTool = selectedTool,
-                selectedStrokeStyle = selectedStrokeStyle,
-                selectedColorIndex = selectedColorIndex,
-                customColorArgb = customColorArgb,
-                strokeSizeDp = toolStrokeSizes[selectedTool] ?: selectedTool.defaultSize,
-                activeStamp = activeStamp,
-                stampSizeNorm = stampSizeNorm,
-                onGestureLockChanged = onInlineGestureLockChanged,
-                onDrawStart = onInlineDrawStart,
-                onSelectBlock = {
-                  onSelectDrawBlock(if (selectedDrawBlockId == block.id) null else block.id)
-                },
-                onOpenMenu = { onOpenDrawMenu(block.id) },
-                onEnterDrawMode = { onEnterInlineDrawMode(block.id) },
-                onEnterResizeMode = { onEnterInlineResizeMode(block.id) },
-                onResize = { h, w -> onInlineResize(block.id, h, w) },
-                onResizeEnd = onInlineResizeEnd,
-                onAddStroke = { s -> onAddInlineStroke(block.id, s) },
-                onReplaceLastStroke = { s -> onReplaceLastInlineStroke(block.id, s) },
-                onUpdateStrokeAt = { idx, s -> onUpdateInlineStrokeAt(block.id, idx, s) }
-              )
+              Box(
+                modifier = Modifier.graphicsLayer {
+                  val p = mediaRevealProgress.coerceIn(0f, 1f)
+                  alpha = p
+                  val s = 0.94f + (0.06f * p)
+                  scaleX = s
+                  scaleY = s
+                  translationY = (1f - p) * 20f
+                }
+              ) {
+                ResizableInlineDrawBox(
+                  strokes = block.strokes,
+                  heightDp = block.heightDp,
+                  widthFraction = block.widthFraction,
+                  sourceAspectRatio = block.aspectRatio,
+                  isFrameless = block.isFrameless,
+                  isSelected = selectedDrawBlockId == block.id && !isReadOnlyMode,
+                  isDrawActive = activeDrawBlockId == block.id && !isReadOnlyMode,
+                  isResizeMode = activeResizeDrawBlockId == block.id && !isReadOnlyMode,
+                  isEditable = !isReadOnlyMode,
+                  surfaceBgColor = tonalSurfaceColor,
+                  selectedTool = selectedTool,
+                  selectedStrokeStyle = selectedStrokeStyle,
+                  selectedColorIndex = selectedColorIndex,
+                  customColorArgb = customColorArgb,
+                  strokeSizeDp = toolStrokeSizes[selectedTool] ?: selectedTool.defaultSize,
+                  activeStamp = activeStamp,
+                  stampSizeNorm = stampSizeNorm,
+                  onGestureLockChanged = onInlineGestureLockChanged,
+                  onDrawStart = onInlineDrawStart,
+                  onSelectBlock = {
+                    onSelectDrawBlock(if (selectedDrawBlockId == block.id) null else block.id)
+                  },
+                  onOpenMenu = { onOpenDrawMenu(block.id) },
+                  onEnterDrawMode = { onEnterInlineDrawMode(block.id) },
+                  onEnterResizeMode = { onEnterInlineResizeMode(block.id) },
+                  onResize = { h, w -> onInlineResize(block.id, h, w) },
+                  onResizeEnd = onInlineResizeEnd,
+                  onAddStroke = { s -> onAddInlineStroke(block.id, s) },
+                  onReplaceLastStroke = { s -> onReplaceLastInlineStroke(block.id, s) },
+                  onUpdateStrokeAt = { idx, s -> onUpdateInlineStrokeAt(block.id, idx, s) },
+                  onDeleteStrokeAt = { idx -> onDeleteInlineStrokeAt(block.id, idx) }
+                )
+              }
+              Spacer(modifier = Modifier.height(12.dp))
+            }
+
+            is NoteBodyBlock.VoiceBlock -> {
+              Spacer(modifier = Modifier.height(6.dp))
+              Box(
+                modifier = Modifier.graphicsLayer {
+                  val p = mediaRevealProgress.coerceIn(0f, 1f)
+                  alpha = p
+                  val s = 0.94f + (0.06f * p)
+                  scaleX = s
+                  scaleY = s
+                  translationY = (1f - p) * 20f
+                }
+              ) {
+                InlineVoiceNotesSection(
+                  voiceNotes = listOf(block.voiceNote),
+                  isReadOnlyMode = isReadOnlyMode,
+                  tonalSurfaceColor = tonalSurfaceColor,
+                  contentInk = noteContentInk,
+                  mutedInk = noteMutedInk,
+                  onDeleteVoiceNote = onDeleteVoiceNote
+                )
+              }
+              Spacer(modifier = Modifier.height(10.dp))
+            }
+
+            is NoteBodyBlock.CodeBlock -> {
+              Spacer(modifier = Modifier.height(8.dp))
+              Box(
+                modifier = Modifier.graphicsLayer {
+                  val p = mediaRevealProgress.coerceIn(0f, 1f)
+                  alpha = p
+                  val s = 0.94f + (0.06f * p)
+                  scaleX = s
+                  scaleY = s
+                  translationY = (1f - p) * 20f
+                }
+              ) {
+                NoteEditorCodeBlocksSection(
+                  codeBlocks = listOf(block.codeBlock),
+                  isReadOnlyMode = isReadOnlyMode,
+                  allowCopy = !isViewOnce,
+                  tonalSurfaceColor = tonalSurfaceColor,
+                  contentInk = noteContentInk,
+                  mutedInk = noteMutedInk,
+                  isColoredNote = isColoredNote,
+                  onUpdateCodeBlock = onUpdateCodeBlock,
+                  onDeleteCodeBlock = onDeleteCodeBlock,
+                  modifier = Modifier.observeTapWithoutConsuming { latestDismissOverlays() }
+                )
+              }
+              Spacer(modifier = Modifier.height(12.dp))
+            }
+
+            is NoteBodyBlock.ScratchBlock -> {
+              Spacer(modifier = Modifier.height(8.dp))
+              Box(
+                modifier = Modifier.graphicsLayer {
+                  val p = mediaRevealProgress.coerceIn(0f, 1f)
+                  alpha = p
+                  val s = 0.94f + (0.06f * p)
+                  scaleX = s
+                  scaleY = s
+                  translationY = (1f - p) * 20f
+                }
+              ) {
+                ScratchCardBlock(
+                  card = block.scratchCard,
+                  isReadOnlyMode = isReadOnlyMode,
+                  tonalSurfaceColor = tonalSurfaceColor,
+                  contentInk = noteContentInk,
+                  mutedInk = noteMutedInk,
+                  onUpdateCard = onUpdateScratchCard,
+                  onDeleteCard = { onDeleteScratchCard(block.scratchCard.id) },
+                  onExpiredVanish = onExpiredScratchCard,
+                  onGestureLockChanged = onInlineGestureLockChanged
+                )
+              }
               Spacer(modifier = Modifier.height(12.dp))
             }
           }
         }
       }
-
-      if (voiceNotes.isNotEmpty()) {
-        Spacer(modifier = Modifier.height(12.dp))
-        InlineVoiceNotesSection(
-          voiceNotes = voiceNotes,
-          isReadOnlyMode = isReadOnlyMode,
-          tonalSurfaceColor = tonalSurfaceColor,
-          contentInk = noteContentInk,
-          mutedInk = noteMutedInk,
-          onDeleteVoiceNote = onDeleteVoiceNote
-        )
-      }
-
-      if (codeBlocks.isNotEmpty()) {
-        Spacer(modifier = Modifier.height(14.dp))
-        NoteEditorCodeBlocksSection(
-          codeBlocks = codeBlocks,
-          isReadOnlyMode = isReadOnlyMode,
-          allowCopy = !isViewOnce,
-          onUpdateCodeBlock = onUpdateCodeBlock,
-          onDeleteCodeBlock = onDeleteCodeBlock,
-          modifier = Modifier.observeTapWithoutConsuming { latestDismissOverlays() }
-        )
       }
 
       if (detectedUrls.isNotEmpty()) {

@@ -145,9 +145,9 @@ object DrawingEffectsHelper {
   }
 
   /**
-   * Detects if the user scribbled inside any existing closed shape (Heart, Square, Rectangle,
-   * Circle, Oval, Triangle, or freehand closed loop) and held still (~400ms).
-   * Returns the exact boundary polygon so the interior fills cleanly with zero spill outside.
+   * Detects if the user genuinely scribbled across >=70% of the interior of an existing closed shape
+   * (Heart, Square, Rectangle, Circle, Oval, Triangle, or freehand closed loop) and held still (~400ms).
+   * Single straight lines, arrows, or small scribbles will NEVER trigger auto-fill.
    */
   fun detectEnclosingShapeForAutoFill(
     scribblePoints: List<Pair<Float, Float>>,
@@ -155,19 +155,37 @@ object DrawingEffectsHelper {
     canvasWidthPx: Float,
     canvasHeightPx: Float,
     isAbsoluteDp: Boolean = false,
-    densityPxPerDp: Float = 1f
+    densityPxPerDp: Float = 1f,
+    strokeWidthPx: Float = 18f
   ): AutoFillMatch? {
-    if (scribblePoints.size < 8 || existingStrokes.isEmpty() || canvasWidthPx <= 1f || canvasHeightPx <= 1f) {
+    if (scribblePoints.size < 14 || existingStrokes.isEmpty() || canvasWidthPx <= 1f || canvasHeightPx <= 1f) {
       return null
     }
     val scribblePx = scribblePoints.map { (x, y) ->
       if (isAbsoluteDp) Offset(x * densityPxPerDp, y * densityPxPerDp)
       else Offset(x * canvasWidthPx, y * canvasHeightPx)
     }
-    val scribbleLen = (1 until scribblePx.size).sumOf { dist(scribblePx[it - 1], scribblePx[it]).toDouble() }.toFloat()
-    if (scribbleLen < 24f) return null
 
-    // Pick the smallest (tightest) enclosing closed shape that contains >= 65% of the scribble
+    var scribbleLen = 0f
+    var sMinX = Float.MAX_VALUE
+    var sMaxX = -Float.MAX_VALUE
+    var sMinY = Float.MAX_VALUE
+    var sMaxY = -Float.MAX_VALUE
+    for (i in scribblePx.indices) {
+      val p = scribblePx[i]
+      if (p.x < sMinX) sMinX = p.x
+      if (p.x > sMaxX) sMaxX = p.x
+      if (p.y < sMinY) sMinY = p.y
+      if (p.y > sMaxY) sMaxY = p.y
+      if (i > 0) scribbleLen += dist(scribblePx[i - 1], p)
+    }
+    val sDiag = hypot((sMaxX - sMinX).toDouble(), (sMaxY - sMinY).toDouble()).toFloat()
+    val startEndDist = dist(scribblePx.first(), scribblePx.last())
+    // Reject straight lines, simple arcs, or tiny strokes immediately
+    if (scribbleLen < 64f || sDiag < 20f || scribbleLen < max(startEndDist * 2.15f, sDiag * 1.95f)) {
+      return null
+    }
+
     var bestMatch: AutoFillMatch? = null
     var bestArea = Float.MAX_VALUE
 
@@ -206,8 +224,8 @@ object DrawingEffectsHelper {
       val holdPt = scribblePx.last()
       if (!isPointInPolygon(holdPt, poly)) continue
 
-      // Majority of scribble points must lie strictly inside this enclosing shape
-      val step = (scribblePx.size / 24).coerceAtLeast(1)
+      // Majority (>=72%) of scribble points must stay inside this enclosing shape
+      val step = (scribblePx.size / 30).coerceAtLeast(1)
       var sampledCount = 0
       var insideCount = 0
       var i = 0
@@ -217,7 +235,43 @@ object DrawingEffectsHelper {
         i += step
       }
       val insideRatio = insideCount.toFloat() / sampledCount.coerceAtLeast(1)
-      if (insideRatio >= 0.65f) {
+      if (insideRatio < 0.72f) continue
+
+      // 10x10 interior grid coverage check: require >= 70% of shape's interior covered by scribble strokes
+      val gridN = 10
+      val cellW = bw / gridN
+      val cellH = bh / gridN
+      val brushRadius = max(strokeWidthPx * 1.35f, max(cellW, cellH) * 0.92f)
+      val brushRadiusSq = brushRadius * brushRadius
+
+      var interiorCells = 0
+      var coveredCells = 0
+      val decimatedScribble = if (scribblePx.size > 96) {
+        val dStep = (scribblePx.size / 96).coerceAtLeast(1)
+        scribblePx.filterIndexed { pIdx, _ -> pIdx % dStep == 0 || pIdx == scribblePx.lastIndex }
+      } else scribblePx
+
+      for (gy in 0 until gridN) {
+        val cy = minY + (gy + 0.5f) * cellH
+        for (gx in 0 until gridN) {
+          val cx = minX + (gx + 0.5f) * cellW
+          val cellPt = Offset(cx, cy)
+          if (!isPointInPolygon(cellPt, poly)) continue
+          interiorCells++
+          var touched = false
+          for (segIdx in 1 until decimatedScribble.size) {
+            if (pointToSegmentDistSq(cellPt, decimatedScribble[segIdx - 1], decimatedScribble[segIdx]) <= brushRadiusSq) {
+              touched = true
+              break
+            }
+          }
+          if (touched) coveredCells++
+        }
+      }
+
+      if (interiorCells < 4) continue
+      val coverageRatio = coveredCells.toFloat() / interiorCells.toFloat()
+      if (coverageRatio >= 0.70f) {
         bestArea = area
         bestMatch = AutoFillMatch(
           enclosingStrokeIndex = idx,
@@ -227,6 +281,23 @@ object DrawingEffectsHelper {
       }
     }
     return bestMatch
+  }
+
+  private fun pointToSegmentDistSq(p: Offset, a: Offset, b: Offset): Float {
+    val abx = b.x - a.x
+    val aby = b.y - a.y
+    val lenSq = abx * abx + aby * aby
+    if (lenSq < 1e-4f) {
+      val dx = p.x - a.x
+      val dy = p.y - a.y
+      return dx * dx + dy * dy
+    }
+    val t = (((p.x - a.x) * abx + (p.y - a.y) * aby) / lenSq).coerceIn(0f, 1f)
+    val projX = a.x + t * abx
+    val projY = a.y + t * aby
+    val dx = p.x - projX
+    val dy = p.y - projY
+    return dx * dx + dy * dy
   }
 
   private fun isPointInPolygon(pt: Offset, poly: List<Offset>): Boolean {

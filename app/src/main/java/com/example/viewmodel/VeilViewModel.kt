@@ -19,6 +19,7 @@ import com.example.data.NoteExtrasData
 import com.example.data.NoteImageHelper
 import com.example.data.BackupPreferences
 import com.example.data.DriveBackupConfigState
+import com.example.data.ProUnlockManager
 import com.example.data.SmartLinkUtils
 import com.example.data.VeilDatabase
 import com.example.data.VeilPreferences
@@ -79,6 +80,7 @@ class VeilViewModel(application: Application) : AndroidViewModel(application) {
   val isAppIntegrityTrusted: StateFlow<Boolean> = _isAppIntegrityTrusted
 
   init {
+    ProUnlockManager.init(application)
     val integrity = AppIntegrityGuard.verifyAppIntegrity(application)
     _isAppIntegrityTrusted.value = integrity.isTrusted
     val db = VeilDatabase.getDatabase(application)
@@ -122,7 +124,11 @@ class VeilViewModel(application: Application) : AndroidViewModel(application) {
     .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
   val themeMode: StateFlow<String> = preferences.themeMode
-    .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), "system")
+    .stateIn(
+      viewModelScope,
+      SharingStarted.WhileSubscribed(5000),
+      VeilPreferences.readThemeModeSync(application)
+    )
 
   val accentColor: StateFlow<String> = preferences.accentColor
     .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), "indigo")
@@ -165,9 +171,10 @@ class VeilViewModel(application: Application) : AndroidViewModel(application) {
 
   val proFeatures: StateFlow<ProFeaturesConfig> = combine(
     preferences.proFeatures,
-    _remoteConfig
-  ) { localPro, cfg ->
-    if (cfg.remoteControls.proFreeForAll) {
+    _remoteConfig,
+    ProUnlockManager.state
+  ) { localPro, cfg, unlock ->
+    if (unlock.isCreatorProMode || cfg.remoteControls.proFreeForAll) {
       ProFeaturesConfig(
         selfDestructEnabled = true,
         inlineCalcEnabled = true,
@@ -178,30 +185,58 @@ class VeilViewModel(application: Application) : AndroidViewModel(application) {
         smartLinkSaverEnabled = true,
         backgroundMusicEnabled = true
       )
-    } else {
+    } else if (unlock.isPromoProUnlocked) {
       localPro
+    } else {
+      ProFeaturesConfig()
     }
   }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), ProFeaturesConfig())
 
   val firstInstallTimeMs: StateFlow<Long> = preferences.firstInstallTimeMs
     .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), 0L)
 
-  val proGiftResolved: StateFlow<Boolean> = combine(
-    preferences.proGiftResolved,
-    _remoteConfig
-  ) { resolved, cfg ->
-    resolved || cfg.remoteControls.proFreeForAll
-  }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), true)
+  val proGiftResolved: StateFlow<Boolean> = MutableStateFlow(true)
 
   val proGiftClaimed: StateFlow<Boolean> = combine(
-    preferences.proGiftClaimed,
+    ProUnlockManager.state,
     _remoteConfig
-  ) { claimed, cfg ->
-    claimed || cfg.remoteControls.proFreeForAll
+  ) { unlock, cfg ->
+    unlock.isAnyProUnlocked || cfg.remoteControls.proFreeForAll
   }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
 
   internal val _proCelebrationEvent = MutableStateFlow(0)
   val proCelebrationEvent: StateFlow<Int> = _proCelebrationEvent
+
+  fun redeemPromoCode(rawCode: String): Boolean {
+    val ok = ProUnlockManager.verifyAndUnlockPromoCode(
+      context = getApplication(),
+      rawCode = rawCode,
+      controls = _remoteConfig.value.remoteControls
+    )
+    if (ok) {
+      viewModelScope.launch {
+        preferences.setAllProFeatures(true)
+        _proCelebrationEvent.update { it + 1 }
+      }
+    }
+    return ok
+  }
+
+  fun triggerProCelebrationPreview() {
+    _proCelebrationEvent.update { it + 1 }
+  }
+
+  fun restoreCreatorFadedScratches(onResult: (Int) -> Unit) {
+    viewModelScope.launch(Dispatchers.IO) {
+      val restored = com.example.data.CreatorScratchRestoreStore.restoreAllFadedScratches(
+        getApplication<Application>(),
+        repository
+      )
+      withContext(Dispatchers.Main) {
+        onResult(restored)
+      }
+    }
+  }
 
   val fontSize: StateFlow<String> = preferences.fontSize
     .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), VeilPreferences.FONT_SIZE_MEDIUM)
@@ -446,6 +481,10 @@ class VeilViewModel(application: Application) : AndroidViewModel(application) {
 
   suspend fun verifyCurrentPassword(candidate: String): Boolean {
     return preferences.verifySecretPassword(candidate)
+  }
+
+  fun unlockHiddenVaultDirectly() {
+    _areHiddenNotesRevealed.value = true
   }
 
   fun panicHide() {

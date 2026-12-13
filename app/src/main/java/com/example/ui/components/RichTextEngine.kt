@@ -23,6 +23,22 @@ object RichStyle {
   const val UNDERLINE = "u"
   const val STRIKE = "s"
   const val HIGHLIGHT = "hl"
+  const val HIGHLIGHT_MINT = "hl_mint"
+  const val HIGHLIGHT_BLUE = "hl_blue"
+  const val HIGHLIGHT_PINK = "hl_pink"
+  const val HIGHLIGHT_LAVENDER = "hl_lavender"
+  const val CUSTOM_HL_PREFIX = "hl_c_"
+
+  fun isHighlightStyle(style: String): Boolean = style == HIGHLIGHT || style.startsWith("hl_")
+
+  fun customHighlightStyle(argb: Int): String = "$CUSTOM_HL_PREFIX${"%08X".format(argb)}"
+
+  fun parseCustomHighlightArgb(style: String): Int? {
+    if (!style.startsWith(CUSTOM_HL_PREFIX)) return null
+    val hex = style.removePrefix(CUSTOM_HL_PREFIX)
+    if (hex.length != 8) return null
+    return hex.toLongOrNull(16)?.toInt()
+  }
 }
 
 data class DetectedUrl(
@@ -76,7 +92,8 @@ fun buildWysiwygAnnotatedString(
   findQuery: String = "",
   activeMatchIndex: Int = -1,
   clickableLinks: Boolean = false,
-  onLinkClick: ((String) -> Unit)? = null
+  onLinkClick: ((String) -> Unit)? = null,
+  isDarkTheme: Boolean = false
 ): AnnotatedString = buildAnnotatedString {
   append(text)
   val len = text.length
@@ -124,12 +141,15 @@ fun buildWysiwygAnnotatedString(
     val s = sp.start.coerceIn(0, len)
     val e = sp.end.coerceIn(0, len)
     if (e <= s) continue
-    when (sp.style) {
-      RichStyle.BOLD -> addStyle(SpanStyle(fontWeight = FontWeight.Bold), s, e)
-      RichStyle.ITALIC -> addStyle(SpanStyle(fontStyle = FontStyle.Italic), s, e)
-      RichStyle.UNDERLINE -> addStyle(SpanStyle(textDecoration = TextDecoration.Underline), s, e)
-      RichStyle.STRIKE -> addStyle(SpanStyle(textDecoration = TextDecoration.LineThrough, color = mutedColor), s, e)
-      RichStyle.HIGHLIGHT -> addStyle(SpanStyle(background = highlightBg), s, e)
+    when {
+      sp.style == RichStyle.BOLD -> addStyle(SpanStyle(fontWeight = FontWeight.Bold), s, e)
+      sp.style == RichStyle.ITALIC -> addStyle(SpanStyle(fontStyle = FontStyle.Italic), s, e)
+      sp.style == RichStyle.UNDERLINE -> addStyle(SpanStyle(textDecoration = TextDecoration.Underline), s, e)
+      sp.style == RichStyle.STRIKE -> addStyle(SpanStyle(textDecoration = TextDecoration.LineThrough, color = mutedColor), s, e)
+      RichStyle.isHighlightStyle(sp.style) -> {
+        val fill = HighlightColorOption.resolveFillColor(sp.style, isDarkTheme, highlightBg)
+        addStyle(SpanStyle(background = fill), s, e)
+      }
     }
   }
 
@@ -183,7 +203,8 @@ data class WysiwygVisualTransformation(
   val accentColor: Color,
   val fontScale: Float = 1f,
   val findQuery: String = "",
-  val activeMatchIndex: Int = -1
+  val activeMatchIndex: Int = -1,
+  val isDarkTheme: Boolean = false
 ) : VisualTransformation {
   override fun filter(text: AnnotatedString): TransformedText {
     val styled = buildWysiwygAnnotatedString(
@@ -196,7 +217,8 @@ data class WysiwygVisualTransformation(
       fontScale = fontScale,
       findQuery = findQuery,
       activeMatchIndex = activeMatchIndex,
-      clickableLinks = false
+      clickableLinks = false,
+      isDarkTheme = isDarkTheme
     )
     return TransformedText(styled, OffsetMapping.Identity)
   }
@@ -263,11 +285,22 @@ fun adjustRichFormatOnTextChange(
   val insertedLen = newText.length - prefix - suffix
   val delta = insertedLen - (removedEnd - removedStart)
 
+  val insertedSlice = if (insertedLen > 0) newText.substring(removedStart, removedStart + insertedLen) else ""
+  val isPureSeparatorOrPunct = insertedSlice.isNotEmpty() && insertedSlice.all { ch ->
+    ch.isWhitespace() || ch in ",.;:!?'\"()[]{}<>-–—/"
+  }
+  val isPureWhitespace = insertedSlice.isNotEmpty() && insertedSlice.all { it.isWhitespace() || it == '\n' }
+
   val updatedSpans = mutableListOf<RichSpanData>()
   for (sp in oldSpans) {
     when {
       sp.end <= removedStart -> {
-        if (sp.end == removedStart && insertedLen > 0 && sp.style in activeStyles) {
+        val allowEdgeExtend = if (RichStyle.isHighlightStyle(sp.style) || sp.style == RichStyle.STRIKE) {
+          !isPureSeparatorOrPunct
+        } else {
+          !isPureWhitespace
+        }
+        if (sp.end == removedStart && insertedLen > 0 && sp.style in activeStyles && allowEdgeExtend) {
           updatedSpans.add(sp.copy(end = sp.end + insertedLen))
         } else {
           updatedSpans.add(sp)
@@ -286,11 +319,16 @@ fun adjustRichFormatOnTextChange(
     }
   }
 
-  // Apply active styles to newly inserted text
+  // Apply active styles to newly inserted text (avoiding trailing separator bleed on highlight/strike)
   if (insertedLen > 0 && activeStyles.isNotEmpty()) {
     val insEnd = removedStart + insertedLen
     for (style in activeStyles) {
-      updatedSpans.add(RichSpanData(removedStart, insEnd, style))
+      val skipTrailingBleed = isPureSeparatorOrPunct &&
+        (RichStyle.isHighlightStyle(style) || style == RichStyle.STRIKE) &&
+        oldSpans.any { it.style == style && it.end == removedStart }
+      if (!skipTrailingBleed) {
+        updatedSpans.add(RichSpanData(removedStart, insEnd, style))
+      }
     }
   }
 
@@ -367,19 +405,71 @@ fun isRangeFullyStyled(spans: List<RichSpanData>, start: Int, end: Int, style: S
   return cursor >= end
 }
 
+fun removeHighlightOverRange(
+  spans: List<RichSpanData>,
+  range: TextRange,
+  textLength: Int
+): List<RichSpanData> {
+  val start = range.min.coerceIn(0, textLength)
+  val end = range.max.coerceIn(0, textLength)
+  if (end <= start) return spans
+  val normalized = normalizeSpans(spans, textLength)
+  val next = mutableListOf<RichSpanData>()
+  for (sp in normalized) {
+    if (!RichStyle.isHighlightStyle(sp.style) || sp.end <= start || sp.start >= end) {
+      next.add(sp)
+    } else {
+      if (sp.start < start) next.add(sp.copy(end = start))
+      if (sp.end > end) next.add(sp.copy(start = end))
+    }
+  }
+  return normalizeSpans(next, textLength)
+}
+
+fun toggleHighlightColorOverRange(
+  spans: List<RichSpanData>,
+  range: TextRange,
+  highlightStyle: String,
+  textLength: Int,
+  forceApply: Boolean = false
+): List<RichSpanData> {
+  val start = range.min.coerceIn(0, textLength)
+  val end = range.max.coerceIn(0, textLength)
+  if (end <= start) return spans
+  val normalized = normalizeSpans(spans, textLength)
+  val alreadySame = !forceApply && isRangeFullyStyled(normalized, start, end, highlightStyle)
+  val stripped = removeHighlightOverRange(normalized, range, textLength)
+  return if (alreadySame) {
+    stripped
+  } else {
+    normalizeSpans(stripped + RichSpanData(start, end, highlightStyle), textLength)
+  }
+}
+
 fun stylesActiveAtCursor(spans: List<RichSpanData>, selection: TextRange, textLength: Int): Set<String> {
   val styles = mutableSetOf<String>()
   if (selection.collapsed) {
-    val probe = (selection.start - 1).coerceIn(0, (textLength - 1).coerceAtLeast(0))
-    for (sp in spans) {
-      if (textLength > 0 && probe >= sp.start && probe < sp.end) {
-        styles.add(sp.style)
+    val pos = selection.start.coerceIn(0, textLength)
+    if (textLength > 0 && pos > 0) {
+      for (sp in spans) {
+        // Strictly inside a span carries its active formatting; sitting at the right boundary
+        // after a styled word does not bleed Highlight/Strike/etc. onto subsequent punctuation.
+        if (pos > sp.start && pos < sp.end) {
+          styles.add(sp.style)
+        }
       }
     }
   } else {
     val s = selection.min.coerceIn(0, textLength)
     val e = selection.max.coerceIn(0, textLength)
-    for (st in listOf(RichStyle.BOLD, RichStyle.ITALIC, RichStyle.UNDERLINE, RichStyle.STRIKE, RichStyle.HIGHLIGHT)) {
+    val dynamicHighlights = spans.asSequence()
+      .filter { RichStyle.isHighlightStyle(it.style) }
+      .map { it.style }
+      .distinct()
+      .toList()
+    val checkStyles = (listOf(RichStyle.BOLD, RichStyle.ITALIC, RichStyle.UNDERLINE, RichStyle.STRIKE) +
+      HighlightColorOption.allStyleKeys + dynamicHighlights).distinct()
+    for (st in checkStyles) {
       if (isRangeFullyStyled(spans, s, e, st)) styles.add(st)
     }
   }

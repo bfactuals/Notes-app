@@ -1,5 +1,8 @@
 package com.example.ui.components
 
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -9,13 +12,21 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -214,6 +225,7 @@ fun RichTextFormattingBar(
   isColoredNote: Boolean = false,
   activeHeadingLevel: Int,
   activeInlineStyles: Set<String>,
+  activeHighlightStyle: String = RichStyle.HIGHLIGHT,
   onHeading1: () -> Unit,
   onHeading2: () -> Unit,
   onNormalText: () -> Unit,
@@ -222,11 +234,17 @@ fun RichTextFormattingBar(
   onUnderline: () -> Unit,
   onStrikethrough: () -> Unit,
   onHighlight: () -> Unit,
+  onSelectHighlightColor: (String) -> Unit = {},
+  onOpenHighlightColorWheel: () -> Unit = {},
+  onRemoveHighlight: () -> Unit = {},
   modifier: Modifier = Modifier
 ) {
   val colors = VeilThemeTokens.colors
   val shape = RoundedCornerShape(18.dp)
   val borderColor = if (colors.isDark) Color.White.copy(alpha = 0.10f) else Color.Black.copy(alpha = 0.09f)
+  var showHighlightPalette by remember { mutableStateOf(false) }
+  val activeHighlightInSelection = activeInlineStyles.firstOrNull { RichStyle.isHighlightStyle(it) }
+  val displayedHighlightStyle = activeHighlightInSelection ?: activeHighlightStyle
 
   LazyRow(
     modifier = modifier
@@ -327,14 +345,111 @@ fun RichTextFormattingBar(
       )
     }
     item {
-      FormatChip(
-        label = "HL",
-        active = RichStyle.HIGHLIGHT in activeInlineStyles,
+      HighlightFormatChip(
+        active = activeHighlightInSelection != null,
+        highlightStyleKey = displayedHighlightStyle,
         tonalColor = tonalColor,
-        weight = FontWeight.SemiBold,
-        highlightBadge = true,
-        onClick = onHighlight,
-        tag = "fmt_highlight"
+        popupSurfaceBg = sheetBg,
+        showPalette = showHighlightPalette,
+        onTap = {
+          showHighlightPalette = false
+          onHighlight()
+        },
+        onLongPress = { showHighlightPalette = true },
+        onSelectColor = { styleKey ->
+          showHighlightPalette = false
+          onSelectHighlightColor(styleKey)
+        },
+        onOpenColorWheel = {
+          showHighlightPalette = false
+          onOpenHighlightColorWheel()
+        },
+        onRemoveHighlight = {
+          showHighlightPalette = false
+          onRemoveHighlight()
+        },
+        onDismissPalette = { showHighlightPalette = false }
+      )
+    }
+  }
+}
+
+@Composable
+private fun HighlightFormatChip(
+  active: Boolean,
+  highlightStyleKey: String,
+  tonalColor: Color,
+  popupSurfaceBg: Color,
+  showPalette: Boolean,
+  onTap: () -> Unit,
+  onLongPress: () -> Unit,
+  onSelectColor: (String) -> Unit,
+  onOpenColorWheel: () -> Unit,
+  onRemoveHighlight: () -> Unit,
+  onDismissPalette: () -> Unit
+) {
+  val colors = VeilThemeTokens.colors
+  val haptic = LocalHapticFeedback.current
+  val indicatorColor = HighlightColorOption.resolveIndicatorColor(highlightStyleKey, colors.isDark)
+  val activeFill = HighlightColorOption.resolveFillColor(highlightStyleKey, colors.isDark, colors.highlight)
+  val bg = if (active) activeFill else tonalColor
+  val fg = colors.text
+
+  Box(
+    modifier = Modifier
+      .focusProperties { canFocus = false }
+      .height(36.dp)
+      .defaultMinSize(minWidth = 42.dp)
+      .clip(RoundedCornerShape(12.dp))
+      .background(bg)
+      .pointerInput(onTap, onLongPress) {
+        detectTapGestures(
+          onTap = {
+            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+            onTap()
+          },
+          onLongPress = {
+            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+            onLongPress()
+          }
+        )
+      }
+      .padding(horizontal = 11.dp)
+      .semantics { contentDescription = "Highlight" }
+      .testTag("fmt_highlight"),
+    contentAlignment = Alignment.Center
+  ) {
+    Column(
+      horizontalAlignment = Alignment.CenterHorizontally,
+      verticalArrangement = Arrangement.Center
+    ) {
+      Text(
+        text = "HL",
+        style = VeilTextStyles.cardTitle.copy(
+          fontSize = 13.5.sp,
+          fontWeight = FontWeight.SemiBold,
+          lineHeight = 15.sp
+        ),
+        color = fg
+      )
+      Spacer(modifier = Modifier.height(2.dp))
+      Box(
+        modifier = Modifier
+          .width(18.dp)
+          .height(3.dp)
+          .clip(RoundedCornerShape(2.dp))
+          .background(indicatorColor)
+      )
+    }
+
+    if (showPalette) {
+      FloatingHighlightSwatchPopup(
+        activeHighlightStyle = highlightStyleKey,
+        surfaceBg = popupSurfaceBg,
+        onSelectColor = onSelectColor,
+        onOpenColorWheel = onOpenColorWheel,
+        onRemoveHighlight = onRemoveHighlight,
+        onDismiss = onDismissPalette
       )
     }
   }
@@ -348,29 +463,45 @@ private fun FormatChip(
   weight: FontWeight = FontWeight.Medium,
   style: FontStyle = FontStyle.Normal,
   decoration: TextDecoration = TextDecoration.None,
-  highlightBadge: Boolean = false,
   onClick: () -> Unit,
   tag: String
 ) {
   val colors = VeilThemeTokens.colors
-  val bg = when {
-    active && highlightBadge -> colors.highlight.copy(alpha = 0.85f)
-    active -> colors.accent
-    else -> tonalColor
-  }
-  val fg = when {
-    active && highlightBadge -> colors.text
-    active -> colors.onAccent
-    else -> colors.text
-  }
+  val haptic = LocalHapticFeedback.current
+  val reduceMotion = VeilThemeTokens.reduceMotion
+  val bg = if (active) colors.accent else tonalColor
+  val fg = if (active) colors.onAccent else colors.text
+  var isPressed by remember { mutableStateOf(false) }
+  val chipScale by animateFloatAsState(
+    targetValue = if (isPressed && !reduceMotion) 0.90f else 1f,
+    animationSpec = spring(dampingRatio = 0.72f, stiffness = Spring.StiffnessMedium),
+    label = "format_chip_scale"
+  )
 
   Box(
     modifier = Modifier
+      .focusProperties { canFocus = false }
+      .graphicsLayer {
+        scaleX = chipScale
+        scaleY = chipScale
+      }
       .height(36.dp)
       .defaultMinSize(minWidth = 38.dp)
       .clip(RoundedCornerShape(12.dp))
       .background(bg)
-      .tactilePress(scaleDown = 0.90f, hapticOnClick = true, onClick = onClick)
+      .pointerInput(onClick) {
+        detectTapGestures(
+          onPress = {
+            isPressed = true
+            tryAwaitRelease()
+            isPressed = false
+          },
+          onTap = {
+            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+            onClick()
+          }
+        )
+      }
       .padding(horizontal = 12.dp)
       .testTag(tag),
     contentAlignment = Alignment.Center

@@ -51,6 +51,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.zIndex
 import com.example.data.DoodleStrokeData
 import com.example.ui.theme.VeilEasing
 import com.example.ui.theme.VeilTextStyles
@@ -110,6 +111,7 @@ fun FullPageDrawingCanvas(
   onAddStroke: (DoodleStrokeData) -> Unit,
   onReplaceLastStroke: (DoodleStrokeData) -> Unit = {},
   onUpdateStrokeAt: (Int, DoodleStrokeData) -> Unit = { _, _ -> },
+  onDeleteStrokeAt: (Int) -> Unit = {},
   onPersistStrokes: () -> Unit = {},
   onSelectTool: (EditorDrawTool) -> Unit,
   onSelectColor: (Int) -> Unit,
@@ -183,6 +185,7 @@ fun FullPageDrawingCanvas(
   val latestStrokes by rememberUpdatedState(strokes)
   val latestOnAddStroke by rememberUpdatedState(onAddStroke)
   val latestOnUpdateStrokeAt by rememberUpdatedState(onUpdateStrokeAt)
+  val latestOnDeleteStrokeAt by rememberUpdatedState(onDeleteStrokeAt)
   val latestZoom by rememberUpdatedState(zoomScale)
   val latestPan by rememberUpdatedState(panOffset)
 
@@ -240,35 +243,42 @@ fun FullPageDrawingCanvas(
               return (c.x / w).coerceIn(0f, 1f) to (c.y / h).coerceIn(0f, 1f)
             }
 
-            fun stampCenterAndRadius(st: DoodleStrokeData): Triple<Offset, Float, Float> {
-              val p0 = st.points.firstOrNull() ?: (0.5f to 0.5f)
-              val c = Offset(p0.first * w, p0.second * h)
-              val sizeNorm = st.points.getOrNull(1)?.first ?: 0.16f
-              val rotDeg = st.points.getOrNull(1)?.second ?: 0f
-              val rad = (sizeNorm * minOf(w, h)).coerceAtLeast(16f)
-              return Triple(c, rad, rotDeg)
-            }
-
-            fun stampRotateHandlePos(c: Offset, rad: Float, rotDeg: Float): Offset {
-              val handleDist = rad + with(density) { 26.dp.toPx() } / latestZoom.coerceAtLeast(1f)
-              val radAngle = (rotDeg - 90f) * (PI / 180.0)
-              return Offset(
-                c.x + (cos(radAngle) * handleDist).toFloat(),
-                c.y + (sin(radAngle) * handleDist).toFloat()
-              )
-            }
-
             val downCanvas = screenToCanvas(firstDown.position)
-            val handleHitPx = with(density) { 28.dp.toPx() } / latestZoom.coerceAtLeast(1f)
+            val invZoom = 1f / latestZoom.coerceAtLeast(1f)
+            val handleHitPx = with(density) { 28.dp.toPx() } * invZoom
+            val stampHitPadPx = with(density) { 10.dp.toPx() } * invZoom
+            val minStampRadPx = 16f
 
-            // 1. Check if user grabbed the selected stamp's rotation handle or body
+            // 1. Check if user grabbed the selected stamp's delete badge, rotation handle, or body
             val activeSelIdx = selectedStampIndex?.takeIf { it in latestStrokes.indices && latestStrokes[it].stampType.isNotEmpty() }
             if (activeSelIdx != null) {
               val selStroke = latestStrokes[activeSelIdx]
-              val (c, rad, initialRot) = stampCenterAndRadius(selStroke)
-              val handlePos = stampRotateHandlePos(c, rad, initialRot)
+              val (c, rad, initialRot) = DrawingStampOverlayHelper.stampCenterAndRadius(
+                selStroke, w, h, minStampRadPx
+              )
+              val delPos = DrawingStampOverlayHelper.stampDeleteHandlePos(
+                c, rad, initialRot, with(density) { 10.dp.toPx() } * invZoom
+              )
+              val handlePos = DrawingStampOverlayHelper.stampRotateHandlePos(
+                c, rad, initialRot, with(density) { 24.dp.toPx() } * invZoom
+              )
+              val distToDel = hypot((downCanvas.x - delPos.x).toDouble(), (downCanvas.y - delPos.y).toDouble()).toFloat()
               val distToHandle = hypot((downCanvas.x - handlePos.x).toDouble(), (downCanvas.y - handlePos.y).toDouble()).toFloat()
               val distToBody = hypot((downCanvas.x - c.x).toDouble(), (downCanvas.y - c.y).toDouble()).toFloat()
+
+              if (distToDel <= handleHitPx) {
+                firstDown.consume()
+                while (true) {
+                  val event = awaitPointerEvent()
+                  val change = event.changes.firstOrNull { it.id == firstDown.id } ?: break
+                  change.consume()
+                  if (!change.pressed) break
+                }
+                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                selectedStampIndex = null
+                latestOnDeleteStrokeAt(activeSelIdx)
+                return@awaitEachGesture
+              }
 
               if (distToHandle <= handleHitPx) {
                 firstDown.consume()
@@ -287,7 +297,7 @@ fun FullPageDrawingCanvas(
                 return@awaitEachGesture
               }
 
-              if (distToBody <= rad * 1.15f) {
+              if (distToBody <= rad * 1.18f + stampHitPadPx) {
                 firstDown.consume()
                 var centerX = selStroke.points.first().first
                 var centerY = selStroke.points.first().second
@@ -333,17 +343,17 @@ fun FullPageDrawingCanvas(
               }
             }
 
-            // 2. Check if tapping an existing stamp while stamp mode is active -> select & transform it
+            // 2. Check if touching an existing stamp while stamp mode is active -> select & transform it (never duplicate!)
             val stamp = latestActiveStamp
             if (stamp != null) {
-              val hitExistingIdx = latestStrokes.indices.reversed().firstOrNull { idx ->
-                val st = latestStrokes[idx]
-                if (st.stampType.isEmpty() || st.points.isEmpty()) false
-                else {
-                  val (c, rad, _) = stampCenterAndRadius(st)
-                  hypot((downCanvas.x - c.x).toDouble(), (downCanvas.y - c.y).toDouble()).toFloat() <= rad * 0.95f
-                }
-              }
+              val hitExistingIdx = DrawingStampOverlayHelper.findHitStampIndex(
+                downCanvas = downCanvas,
+                strokes = latestStrokes,
+                widthPx = w,
+                heightPx = h,
+                minRadiusPx = minStampRadPx,
+                hitPadPx = stampHitPadPx
+              )
               if (hitExistingIdx != null) {
                 selectedStampIndex = hitExistingIdx
                 firstDown.consume()
@@ -387,7 +397,8 @@ fun FullPageDrawingCanvas(
                 return@awaitEachGesture
               }
 
-              val centerNorm = screenToNorm(firstDown.position)
+              val rawCenter = screenToNorm(firstDown.position)
+              val centerNorm = rawCenter.first.coerceIn(0.04f, 0.96f) to rawCenter.second.coerceIn(0.04f, 0.96f)
               var currentSize = latestStampSize
               var currentRot = 0f
               previewStamp = DoodleStrokeData(
@@ -442,6 +453,18 @@ fun FullPageDrawingCanvas(
               selectedStampIndex = null
             }
 
+            val tappedStampIdx = if (latestColorIndex >= 0) {
+              DrawingStampOverlayHelper.findHitStampIndex(
+                downCanvas = downCanvas,
+                strokes = latestStrokes,
+                widthPx = w,
+                heightPx = h,
+                minRadiusPx = minStampRadPx,
+                hitPadPx = stampHitPadPx
+              )
+            } else null
+            var maxDragScreenPx = 0f
+
             var isMultiTouch = false
             val magneticStart = if (latestColorIndex >= 0) {
               ShapeRecognizer.findMagneticVertexSnap(
@@ -477,7 +500,8 @@ fun FullPageDrawingCanvas(
                     canvasWidthPx = w,
                     canvasHeightPx = h,
                     isAbsoluteDp = false,
-                    densityPxPerDp = density.density
+                    densityPxPerDp = density.density,
+                    strokeWidthPx = (latestWidthDp * density.density).coerceAtLeast(8f)
                   )
                   if (fillMatch != null) {
                     delay(50L)
@@ -573,6 +597,11 @@ fun FullPageDrawingCanvas(
                     snappedShape = updated
                     activePoints = updated.snappedPoints
                   } else {
+                    val screenDist = hypot(
+                      (change.position.x - firstDown.position.x).toDouble(),
+                      (change.position.y - firstDown.position.y).toDouble()
+                    ).toFloat()
+                    if (screenDist > maxDragScreenPx) maxDragScreenPx = screenDist
                     val moveFromAnchor = hypot(
                       (change.position.x - holdAnchorScreen.x).toDouble(),
                       (change.position.y - holdAnchorScreen.y).toDouble()
@@ -600,6 +629,9 @@ fun FullPageDrawingCanvas(
                 val filled = autoFilledStroke
                 if (filled != null) {
                   latestOnAddStroke(filled)
+                } else if (tappedStampIdx != null && maxDragScreenPx < 14f) {
+                  selectedStampIndex = tappedStampIdx
+                  haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                 } else if (pts.isNotEmpty()) {
                   val snapped = snappedShape
                   val rawStroke = DoodleStrokeData(
@@ -655,6 +687,7 @@ fun FullPageDrawingCanvas(
         }
       }
 
+      val stampDeleteRed = androidx.compose.material3.MaterialTheme.colorScheme.error
       Canvas(
         modifier = Modifier
           .fillMaxSize()
@@ -702,29 +735,19 @@ fun FullPageDrawingCanvas(
             isDarkCanvas = isDarkCanvas
           )
         }
-        // Selection halo & rotation handle for selected stamp
+        // Selection halo, rotation knob, and '×' delete badge for selected stamp
         val selIdx = selectedStampIndex
         if (selIdx != null && selIdx in strokes.indices) {
-          val st = strokes[selIdx]
-          if (st.stampType.isNotEmpty() && st.points.isNotEmpty()) {
-            val c = Offset(st.points.first().first * size.width, st.points.first().second * size.height)
-            val sizeNorm = st.points.getOrNull(1)?.first ?: 0.16f
-            val rotDeg = st.points.getOrNull(1)?.second ?: 0f
-            val rad = (sizeNorm * minOf(size.width, size.height)).coerceAtLeast(16f)
-            val ringStroke = Stroke(
-              width = 1.6.dp.toPx(),
-              pathEffect = PathEffect.dashPathEffect(floatArrayOf(10f, 8f), 0f)
-            )
-            drawCircle(colors.accent.copy(alpha = 0.72f), radius = rad + 6.dp.toPx(), center = c, style = ringStroke)
-            val handleDist = rad + 26.dp.toPx()
-            val radAngle = (rotDeg - 90f) * (PI / 180.0)
-            val stemStart = Offset(c.x + (cos(radAngle) * (rad + 6.dp.toPx())).toFloat(), c.y + (sin(radAngle) * (rad + 6.dp.toPx())).toFloat())
-            val handleCenter = Offset(c.x + (cos(radAngle) * handleDist).toFloat(), c.y + (sin(radAngle) * handleDist).toFloat())
-            drawLine(colors.accent.copy(alpha = 0.72f), stemStart, handleCenter, strokeWidth = 1.6.dp.toPx())
-            drawCircle(colors.surface, radius = 11.dp.toPx(), center = handleCenter)
-            drawCircle(colors.accent, radius = 11.dp.toPx(), center = handleCenter, style = Stroke(width = 2.dp.toPx()))
-            drawCircle(colors.accent, radius = 3.2.dp.toPx(), center = handleCenter)
-          }
+          drawStampSelectionOverlay(
+            stroke = strokes[selIdx],
+            widthPx = size.width,
+            heightPx = size.height,
+            minRadiusPx = 16f,
+            zoomScale = zoomScale,
+            accentColor = colors.accent,
+            surfaceColor = colors.surface,
+            dangerColor = stampDeleteRed
+          )
         }
       }
     }
@@ -872,6 +895,7 @@ fun FullPageDrawingCanvas(
       ) + fadeOut(tween(if (reduceMotion) 0 else 160)),
       modifier = Modifier
         .align(Alignment.BottomCenter)
+        .zIndex(12f)
         .navigationBarsPadding()
         .padding(start = 16.dp, end = 16.dp, bottom = 18.dp)
     ) {
@@ -933,6 +957,7 @@ fun FullPageDrawingCanvas(
       exit = scaleOut(tween(if (reduceMotion) 0 else 140)) + fadeOut(tween(if (reduceMotion) 0 else 140)),
       modifier = Modifier
         .align(Alignment.BottomEnd)
+        .zIndex(12f)
         .navigationBarsPadding()
         .padding(end = 18.dp, bottom = 22.dp)
     ) {
@@ -1021,19 +1046,27 @@ fun DrawScope.drawNormalizedStrokes(
       }
     } else if (s.points.size > 1) {
       if (s.brushType == EditorDrawTool.FOUNTAIN_PEN.brushTypeId && !isEraser && s.strokeStyle == EditorStrokeStyle.SOLID.id && s.points.size > 8) {
+        var smoothWidth = basePx
+        var prevPt = toOffset(s.points[0])
+        var prevMid = prevPt
         for (i in 1 until s.points.size) {
-          val p0 = toOffset(s.points[i - 1])
-          val p1 = toOffset(s.points[i])
-          val dist = hypot((p1.x - p0.x).toDouble(), (p1.y - p0.y).toDouble()).toFloat()
-          val speedFactor = (1.18f - (dist / 42f).coerceIn(0f, 0.58f))
-          drawLine(
+          val curr = toOffset(s.points[i])
+          val mid = if (i == s.points.lastIndex) curr else Offset((prevPt.x + curr.x) * 0.5f, (prevPt.y + curr.y) * 0.5f)
+          val segDist = hypot((curr.x - prevPt.x).toDouble(), (curr.y - prevPt.y).toDouble()).toFloat()
+          val targetWidth = (basePx * (1.20f - (segDist / 40f).coerceIn(0f, 0.56f))).coerceAtLeast(1f)
+          smoothWidth = smoothWidth * 0.65f + targetWidth * 0.35f
+          val curve = androidx.compose.ui.graphics.Path().apply {
+            moveTo(prevMid.x, prevMid.y)
+            quadraticTo(prevPt.x, prevPt.y, mid.x, mid.y)
+          }
+          drawPath(
+            path = curve,
             color = strokeColor,
-            start = p0,
-            end = p1,
-            strokeWidth = (basePx * speedFactor).coerceAtLeast(1f),
-            cap = StrokeCap.Round,
+            style = Stroke(width = smoothWidth, cap = StrokeCap.Round, join = StrokeJoin.Round),
             blendMode = blendMode
           )
+          prevPt = curr
+          prevMid = mid
         }
       } else {
         val path = DrawingEffectsHelper.buildVectorStrokePath(s.points, ::toOffset)

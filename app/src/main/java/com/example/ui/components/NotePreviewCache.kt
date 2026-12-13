@@ -68,9 +68,10 @@ object NotePreviewCache {
     showSelfDestructBadge: Boolean,
     smartLinkSaverEnabled: Boolean
   ): HomeCardPreviewData {
-    val key = buildString(96) {
+    val key = buildString(112) {
       append(note.id).append('_')
       append(note.updatedAt).append('_')
+      append(note.checklistJson.hashCode()).append('_')
       append(note.labels.hashCode()).append('_')
       append(note.reminderTime).append('_')
       append(note.intentTag.hashCode()).append('_')
@@ -104,9 +105,14 @@ object NotePreviewCache {
       )
     } else {
       val resolvedLink = resolveSavedLinkForCard(note, extras.savedLink, smartLinkSaverEnabled)
-      val validImages = extras.images.take(2).filter { path ->
-        path.isNotBlank() && File(path).let { f -> f.exists() && f.isFile && f.length() > 0L }
-      }
+      val blockImages = extras.bodyBlocks.filterIsInstance<NoteBodyBlock.ImageBlock>().map { it.imagePath }
+      val candidateImages = if (blockImages.isNotEmpty()) blockImages else extras.images
+      val validImages = candidateImages
+        .asSequence()
+        .filter { path -> path.isNotBlank() && File(path).let { f -> f.exists() && f.isFile && f.length() > 0L } }
+        .distinct()
+        .take(2)
+        .toList()
       val firstDrawBlock = extras.bodyBlocks.filterIsInstance<NoteBodyBlock.DrawBlock>()
         .firstOrNull { it.strokes.isNotEmpty() }
       val doodleStrokes = when {

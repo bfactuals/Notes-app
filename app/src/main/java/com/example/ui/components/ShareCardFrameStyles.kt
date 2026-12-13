@@ -117,7 +117,8 @@ fun buildShareCardAnnotatedString(
   spans: List<RichSpanData>,
   showClosingQuote: Boolean,
   highlightBg: Color,
-  mutedColor: Color
+  mutedColor: Color,
+  isDarkTheme: Boolean = false
 ): AnnotatedString = buildAnnotatedString {
   val base = text.ifBlank { "Empty note" }
   append(base)
@@ -127,12 +128,15 @@ fun buildShareCardAnnotatedString(
       val s = sp.start.coerceIn(0, len)
       val e = sp.end.coerceIn(0, len)
       if (e <= s) continue
-      when (sp.style) {
-        RichStyle.BOLD -> addStyle(SpanStyle(fontWeight = FontWeight.Bold), s, e)
-        RichStyle.ITALIC -> addStyle(SpanStyle(fontStyle = FontStyle.Italic), s, e)
-        RichStyle.UNDERLINE -> addStyle(SpanStyle(textDecoration = TextDecoration.Underline), s, e)
-        RichStyle.STRIKE -> addStyle(SpanStyle(textDecoration = TextDecoration.LineThrough, color = mutedColor), s, e)
-        RichStyle.HIGHLIGHT -> addStyle(SpanStyle(background = highlightBg), s, e)
+      when {
+        sp.style == RichStyle.BOLD -> addStyle(SpanStyle(fontWeight = FontWeight.Bold), s, e)
+        sp.style == RichStyle.ITALIC -> addStyle(SpanStyle(fontStyle = FontStyle.Italic), s, e)
+        sp.style == RichStyle.UNDERLINE -> addStyle(SpanStyle(textDecoration = TextDecoration.Underline), s, e)
+        sp.style == RichStyle.STRIKE -> addStyle(SpanStyle(textDecoration = TextDecoration.LineThrough, color = mutedColor), s, e)
+        RichStyle.isHighlightStyle(sp.style) -> {
+          val fill = HighlightColorOption.resolveFillColor(sp.style, isDarkTheme, highlightBg)
+          addStyle(SpanStyle(background = fill), s, e)
+        }
       }
     }
     if (showClosingQuote) {
@@ -146,7 +150,8 @@ fun buildShareCardSpannable(
   spans: List<RichSpanData>,
   showClosingQuote: Boolean,
   highlightBgArgb: Int,
-  mutedArgb: Int
+  mutedArgb: Int,
+  isDarkTheme: Boolean = false
 ): SpannableStringBuilder {
   val clean = text.trim()
   val builder = SpannableStringBuilder(clean)
@@ -155,15 +160,18 @@ fun buildShareCardSpannable(
     val s = sp.start.coerceIn(0, len)
     val e = sp.end.coerceIn(0, len)
     if (e <= s) continue
-    when (sp.style) {
-      RichStyle.BOLD -> builder.setSpan(StyleSpan(Typeface.BOLD), s, e, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
-      RichStyle.ITALIC -> builder.setSpan(StyleSpan(Typeface.ITALIC), s, e, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
-      RichStyle.UNDERLINE -> builder.setSpan(UnderlineSpan(), s, e, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
-      RichStyle.STRIKE -> {
+    when {
+      sp.style == RichStyle.BOLD -> builder.setSpan(StyleSpan(Typeface.BOLD), s, e, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+      sp.style == RichStyle.ITALIC -> builder.setSpan(StyleSpan(Typeface.ITALIC), s, e, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+      sp.style == RichStyle.UNDERLINE -> builder.setSpan(UnderlineSpan(), s, e, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+      sp.style == RichStyle.STRIKE -> {
         builder.setSpan(StrikethroughSpan(), s, e, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
         builder.setSpan(ForegroundColorSpan(mutedArgb), s, e, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
       }
-      RichStyle.HIGHLIGHT -> builder.setSpan(BackgroundColorSpan(highlightBgArgb), s, e, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+      RichStyle.isHighlightStyle(sp.style) -> {
+        val fillArgb = HighlightColorOption.resolveArgb(sp.style, isDarkTheme, highlightBgArgb)
+        builder.setSpan(BackgroundColorSpan(fillArgb), s, e, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+      }
     }
   }
   if (showClosingQuote && clean.isNotEmpty()) {

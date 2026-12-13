@@ -779,22 +779,24 @@ object VeilIcons {
   fun SortOutline(tint: Color, modifier: Modifier = Modifier, size: Dp = 22.dp) {
     Canvas(modifier = modifier.size(size)) {
       val s = this.size.width / 24f
-      val strokePx = 2.dp.toPx()
+      val strokePx = 1.95.dp.toPx()
       val stroke = Stroke(width = strokePx, cap = StrokeCap.Round, join = StrokeJoin.Round)
-      drawLine(tint, Offset(7.5f * s, 5.5f * s), Offset(7.5f * s, 18.5f * s), strokeWidth = strokePx, cap = StrokeCap.Round)
-      val up = Path().apply {
-        moveTo(4.5f * s, 8.5f * s)
-        lineTo(7.5f * s, 5.5f * s)
-        lineTo(10.5f * s, 8.5f * s)
-      }
-      drawPath(up, tint, style = stroke)
-      drawLine(tint, Offset(16.5f * s, 18.5f * s), Offset(16.5f * s, 5.5f * s), strokeWidth = strokePx, cap = StrokeCap.Round)
-      val down = Path().apply {
-        moveTo(13.5f * s, 15.5f * s)
-        lineTo(16.5f * s, 18.5f * s)
-        lineTo(19.5f * s, 15.5f * s)
-      }
-      drawPath(down, tint, style = stroke)
+      val bgKnobRadius = 2.2f * s
+
+      // Top slider: left-aligned knob at x=8
+      drawLine(tint, Offset(4f * s, 6.5f * s), Offset(5.8f * s, 6.5f * s), strokeWidth = strokePx, cap = StrokeCap.Round)
+      drawLine(tint, Offset(10.2f * s, 6.5f * s), Offset(20f * s, 6.5f * s), strokeWidth = strokePx, cap = StrokeCap.Round)
+      drawCircle(tint, radius = bgKnobRadius, center = Offset(8f * s, 6.5f * s), style = stroke)
+
+      // Middle slider: right-aligned knob at x=16
+      drawLine(tint, Offset(4f * s, 12f * s), Offset(13.8f * s, 12f * s), strokeWidth = strokePx, cap = StrokeCap.Round)
+      drawLine(tint, Offset(18.2f * s, 12f * s), Offset(20f * s, 12f * s), strokeWidth = strokePx, cap = StrokeCap.Round)
+      drawCircle(tint, radius = bgKnobRadius, center = Offset(16f * s, 12f * s), style = stroke)
+
+      // Bottom slider: center-left knob at x=10
+      drawLine(tint, Offset(4f * s, 17.5f * s), Offset(7.8f * s, 17.5f * s), strokeWidth = strokePx, cap = StrokeCap.Round)
+      drawLine(tint, Offset(12.2f * s, 17.5f * s), Offset(20f * s, 17.5f * s), strokeWidth = strokePx, cap = StrokeCap.Round)
+      drawCircle(tint, radius = bgKnobRadius, center = Offset(10f * s, 17.5f * s), style = stroke)
     }
   }
 
@@ -1433,6 +1435,39 @@ object VeilIcons {
       val stroke = Stroke(width = 1.9.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
       drawRoundRect(tint, Offset(4f * s, 5f * s), Size(16f * s, 11f * s), CornerRadius(2f * s), style = stroke)
       drawLine(tint, Offset(2f * s, 19f * s), Offset(22f * s, 19f * s), strokeWidth = stroke.width, cap = StrokeCap.Round)
+    }
+  }
+
+  @Composable
+  fun PlayFill(tint: Color, modifier: Modifier = Modifier, size: Dp = 20.dp) {
+    Canvas(modifier = modifier.size(size)) {
+      val s = this.size.width / 24f
+      val path = Path().apply {
+        moveTo(7.5f * s, 4.8f * s)
+        lineTo(19.2f * s, 12f * s)
+        lineTo(7.5f * s, 19.2f * s)
+        close()
+      }
+      drawPath(path, tint)
+    }
+  }
+
+  @Composable
+  fun PauseFill(tint: Color, modifier: Modifier = Modifier, size: Dp = 20.dp) {
+    Canvas(modifier = modifier.size(size)) {
+      val s = this.size.width / 24f
+      drawRoundRect(
+        color = tint,
+        topLeft = Offset(6f * s, 4.8f * s),
+        size = Size(4.2f * s, 14.4f * s),
+        cornerRadius = CornerRadius(1.6f * s, 1.6f * s)
+      )
+      drawRoundRect(
+        color = tint,
+        topLeft = Offset(13.8f * s, 4.8f * s),
+        size = Size(4.2f * s, 14.4f * s),
+        cornerRadius = CornerRadius(1.6f * s, 1.6f * s)
+      )
     }
   }
 }

@@ -105,19 +105,27 @@ fun NoteShareSheet(
         .testTag("note_share_sheet"),
       verticalArrangement = Arrangement.spacedBy(11.dp)
     ) {
-      Text(
-        text = "Share Note",
-        style = VeilTextStyles.cardTitle.copy(fontSize = 17.sp, fontWeight = FontWeight.Bold),
-        color = colors.text
-      )
-      if (note.title.isNotBlank()) {
-        Text(
-          text = note.title,
-          style = VeilTextStyles.meta.copy(fontSize = 12.5.sp),
-          color = colors.muted,
-          maxLines = 1,
-          overflow = TextOverflow.Ellipsis
-        )
+      Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+      ) {
+        Column(modifier = Modifier.weight(1f)) {
+          Text(
+            text = "Share Note",
+            style = VeilTextStyles.cardTitle.copy(fontSize = 17.sp, fontWeight = FontWeight.Bold),
+            color = colors.text
+          )
+          if (note.title.isNotBlank()) {
+            Text(
+              text = note.title,
+              style = VeilTextStyles.meta.copy(fontSize = 12.5.sp),
+              color = colors.muted,
+              maxLines = 1,
+              overflow = TextOverflow.Ellipsis
+            )
+          }
+        }
       }
 
       // 1. Share Text
@@ -327,7 +335,7 @@ fun NoteShareSheet(
                       qrResult.isTeaserMode ->
                         "Camera scans preview a safe teaser."
                       else ->
-                        "Scan in Veil → Scan QR Note."
+                        "Offline Veil QR payload."
                     },
                     style = VeilTextStyles.meta.copy(fontSize = 11.5.sp),
                     color = colors.muted,

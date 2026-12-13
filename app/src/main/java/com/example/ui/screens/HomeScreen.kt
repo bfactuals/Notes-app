@@ -6,6 +6,8 @@ import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.spring
@@ -136,6 +138,7 @@ fun HomeScreen(
 
   var contextualNoteId by remember { mutableStateOf<Long?>(null) }
   var showTransferHub by remember { mutableStateOf(false) }
+  var showQrScanner by remember { mutableStateOf(false) }
   var showSaveLinkSheet by remember { mutableStateOf(false) }
   var shareSheetNote by remember { mutableStateOf<NoteEntity?>(null) }
   var pendingLockedImportNote by remember { mutableStateOf<Pair<NoteEntity, String>?>(null) }
@@ -301,17 +304,12 @@ fun HomeScreen(
   ) { uri ->
     if (uri != null) {
       scope.launch {
-        val scanResult = withContext(Dispatchers.Default) {
-          VeilShareManager.decodeQrFromImageUri(context, uri)
-        }
-        scanResult.onSuccess { raw ->
-          VeilShareManager.decodeQrPayload(raw).onSuccess { imported ->
-            handleDecodedImport(imported, "Imported note from QR image")
-          }.onFailure { err ->
-            toastController.showToast(err.message ?: "Could not decode QR note", emptyList(), 2800L)
-          }
+        val result = VeilShareManager.decodeQrFromImageUri(context, uri)
+        result.onSuccess { imported ->
+          showQrScanner = false
+          handleDecodedImport(imported, "Scanned QR note")
         }.onFailure { err ->
-          toastController.showToast(err.message ?: "No QR code found in selected image", emptyList(), 2800L)
+          toastController.showToast(err.message ?: "No QR code found in image", emptyList(), 2600L)
         }
       }
     }
@@ -434,21 +432,7 @@ fun HomeScreen(
         if (enabled) viewModel.startPcWorkspace() else viewModel.stopPcWorkspace()
       },
       onOpenWorkspaceStream = onOpenPcWorkspaceStream,
-      onScanQrNote = {
-        VeilShareManager.scanQrCode(
-          context = context,
-          onSuccess = { raw ->
-            VeilShareManager.decodeQrPayload(raw).onSuccess { imported ->
-              handleDecodedImport(imported, "Imported note from QR")
-            }.onFailure { err ->
-              toastController.showToast(err.message ?: "Could not decode QR note", emptyList(), 2800L)
-            }
-          },
-          onError = { err ->
-            toastController.showToast(err, emptyList(), 2800L)
-          }
-        )
-      },
+      onOpenCameraScanner = { showQrScanner = true },
       onPickQrFromGallery = {
         galleryQrPickerLauncher.launch(
           PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
@@ -489,6 +473,18 @@ fun HomeScreen(
     )
   }
 
+  val drawerTelegramUrl = remoteConfig.remoteControls.telegramUrl.ifBlank {
+    remoteConfig.socialLinks.telegram.ifBlank { remoteConfig.telegramPopup.telegramUrl }
+  }
+  val drawerInstagramUrl = remoteConfig.remoteControls.instagramUrl.ifBlank {
+    remoteConfig.socialLinks.instagram.ifBlank {
+      drawerPinnedLinks.firstOrNull { it.url.contains("instagram", ignoreCase = true) }?.url.orEmpty()
+    }
+  }
+  val drawerGithubUrl = remoteConfig.remoteControls.githubUrl.ifBlank {
+    remoteConfig.socialLinks.githubRepo.ifBlank { com.example.data.SocialLinksConfig.DEFAULT_GITHUB_REPO }
+  }
+
   HomeNavigationDrawer(
     drawerState = drawerState,
     currentDrawerScreen = currentDrawerScreen,
@@ -496,8 +492,9 @@ fun HomeScreen(
     allLabels = allLabels,
     linksCount = linksCount,
     isLinksSelected = currentDrawerScreen == "links" || selectedCategory == NoteSmartCategory.LINKS,
-    promoCard = remoteConfig.promoCard,
-    drawerPinnedLinks = drawerPinnedLinks,
+    telegramUrl = drawerTelegramUrl,
+    instagramUrl = drawerInstagramUrl,
+    githubUrl = drawerGithubUrl,
     pcWorkspaceEnabled = pcWorkspaceEnabled,
     onSelectNotes = {
       selectedCategory = NoteSmartCategory.ALL
@@ -543,13 +540,10 @@ fun HomeScreen(
       scope.launch { drawerState.close() }
       openSafeExternalUrl(context, url)
     },
-    onDismissPinnedLink = { linkId ->
-      viewModel.dismissPinnedLink(linkId)
-    },
     isPcWorkspaceActive = pcWorkspaceEnabled && pcWorkspaceState.isRunning,
     onOpenPcWorkspace = {
       scope.launch { drawerState.close() }
-      showTransferHub = true
+      onOpenPcWorkspaceStream()
     }
   ) {
     Box(
@@ -616,7 +610,15 @@ fun HomeScreen(
           onToggleTheme = onToggleTheme,
           isPcWorkspaceActive = pcWorkspaceState.isRunning,
           showTransferIcon = showTransferIconOnHome,
-          onOpenTransferHub = { showTransferHub = true }
+          onOpenTransferHub = { showTransferHub = true },
+          onDoubleTapImportVeil = { veilFilePickerLauncher.launch(arrayOf("*/*")) },
+          onHoldOpenQrScanner = {
+            if (remoteConfig.remoteControls.qrScannerEnabled) {
+              showQrScanner = true
+            } else {
+              showTransferHub = true
+            }
+          }
         )
 
         AnimatedVisibility(
@@ -695,10 +697,16 @@ fun HomeScreen(
         AnimatedContent(
           targetState = tabStateKey,
           transitionSpec = {
-            val dur = if (reduceMotion) 0 else 180
-            (fadeIn(tween(dur, easing = FastOutSlowInEasing)) +
-              scaleIn(initialScale = 0.985f, animationSpec = tween(dur, easing = FastOutSlowInEasing)))
-              .togetherWith(fadeOut(tween(if (reduceMotion) 0 else 120, easing = FastOutSlowInEasing)))
+            if (reduceMotion) {
+              EnterTransition.None.togetherWith(ExitTransition.None)
+            } else {
+              (fadeIn(tween(170, easing = FastOutSlowInEasing)) +
+                scaleIn(
+                  initialScale = 0.96f,
+                  animationSpec = spring(dampingRatio = 0.84f, stiffness = 400f)
+                ))
+                .togetherWith(fadeOut(tween(120, easing = FastOutSlowInEasing)))
+            }
           },
           modifier = Modifier.weight(1f),
           label = "home_tab_transition"
@@ -857,6 +865,7 @@ fun HomeScreen(
           onChecklistClick = { onCreateNoteWithMode("checklist") },
           onDrawClick = { onCreateNoteWithMode("draw") },
           onVoiceClick = { onCreateNoteWithMode("voice") },
+          onCameraClick = { onCreateNoteWithMode("camera") },
           onCreateNote = {
             if (isLinksViewActive) {
               showSaveLinkSheet = true
@@ -889,6 +898,39 @@ fun HomeScreen(
               }
             }
           }
+        )
+      }
+
+      AnimatedVisibility(
+        visible = showQrScanner,
+        enter = fadeIn(tween(if (reduceMotion) 0 else 180)) +
+          scaleIn(initialScale = 0.96f, animationSpec = spring(dampingRatio = 0.85f, stiffness = 400f)),
+        exit = fadeOut(tween(if (reduceMotion) 0 else 150))
+      ) {
+        QrScannerScreen(
+          onQrScanned = { raw ->
+            showQrScanner = false
+            VeilShareManager.decodeQrPayload(raw)
+              .onSuccess { imported ->
+                handleDecodedImport(imported, "Scanned QR note")
+              }
+              .onFailure { err ->
+                toastController.showToast(err.message ?: "Unrecognized QR code", emptyList(), 2600L)
+              }
+          },
+          onPickGalleryImage = { uri ->
+            scope.launch {
+              VeilShareManager.decodeQrFromImageUri(context, uri)
+                .onSuccess { imported ->
+                  showQrScanner = false
+                  handleDecodedImport(imported, "Scanned QR note")
+                }
+                .onFailure { err ->
+                  toastController.showToast(err.message ?: "No QR code found in image", emptyList(), 2600L)
+                }
+            }
+          },
+          onClose = { showQrScanner = false }
         )
       }
     }

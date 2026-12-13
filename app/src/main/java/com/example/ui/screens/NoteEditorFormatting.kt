@@ -9,11 +9,14 @@ import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.TextFieldValue
 import com.example.data.ProFeaturesConfig
 import com.example.data.RichSpanData
+import com.example.ui.components.RichStyle
 import com.example.ui.components.adjustRichFormatOnTextChange
 import com.example.ui.components.applyHeadingToSelection
 import com.example.ui.components.evaluateInlineMathIfTriggered
 import com.example.ui.components.lineIndicesForSelection
+import com.example.ui.components.removeHighlightOverRange
 import com.example.ui.components.stylesActiveAtCursor
+import com.example.ui.components.toggleHighlightColorOverRange
 import com.example.ui.components.toggleStyleOverRange
 import kotlin.math.abs
 
@@ -145,7 +148,7 @@ class NoteEditorFormattingController(
     val cur = getContentField().selection
     if (!cur.collapsed) return cur
     val recent = getLastNonEmptySelection()
-    val withinWindow = (System.currentTimeMillis() - getLastNonEmptySelectionMs()) < 900L
+    val withinWindow = (System.currentTimeMillis() - getLastNonEmptySelectionMs()) < 8000L
     return if (!recent.collapsed && withinWindow && recent.max <= getContentField().text.length) {
       recent
     } else {
@@ -187,6 +190,17 @@ class NoteEditorFormattingController(
     setPendingInlineStyles(stylesActiveAtCursor(next.spans, next.selection, next.text.length))
   }
 
+  private fun preserveSelection(targetSel: TextRange) {
+    val curField = getContentField()
+    if (!targetSel.collapsed && targetSel.max <= curField.text.length) {
+      if (curField.selection != targetSel) {
+        setContentField(curField.copy(selection = targetSel))
+      }
+      setLastNonEmptySelection(targetSel)
+      setLastNonEmptySelectionMs(System.currentTimeMillis())
+    }
+  }
+
   fun applyHeadingLevel(level: Int) {
     val targetSel = resolveEffectiveSelection()
     val lines = lineIndicesForSelection(getContentField().text, targetSel)
@@ -201,6 +215,7 @@ class NoteEditorFormattingController(
         level = resolvedLevel
       )
     )
+    preserveSelection(targetSel)
     setTextRedoStack(emptyList())
   }
 
@@ -215,6 +230,7 @@ class NoteEditorFormattingController(
         textLength = getContentField().text.length
       )
       setRichSpans(nextSpans)
+      preserveSelection(targetSel)
       setPendingInlineStyles(stylesActiveAtCursor(nextSpans, targetSel, getContentField().text.length))
       setTextRedoStack(emptyList())
     } else {
@@ -225,6 +241,74 @@ class NoteEditorFormattingController(
           getPendingInlineStyles() + style
         }
       )
+    }
+  }
+
+  fun toggleHighlightStyle(highlightStyle: String) {
+    val targetSel = resolveEffectiveSelection()
+    if (!targetSel.collapsed) {
+      pushTextUndoSnapshot(force = true)
+      val nextSpans = toggleHighlightColorOverRange(
+        spans = getRichSpans(),
+        range = targetSel,
+        highlightStyle = highlightStyle,
+        textLength = getContentField().text.length,
+        forceApply = false
+      )
+      setRichSpans(nextSpans)
+      preserveSelection(targetSel)
+      setPendingInlineStyles(stylesActiveAtCursor(nextSpans, targetSel, getContentField().text.length))
+      setTextRedoStack(emptyList())
+    } else {
+      val currentPending = getPendingInlineStyles()
+      val withoutHl = currentPending.filterNot { RichStyle.isHighlightStyle(it) }.toSet()
+      setPendingInlineStyles(
+        if (highlightStyle in currentPending) withoutHl else withoutHl + highlightStyle
+      )
+    }
+  }
+
+  fun applyHighlightColor(highlightStyle: String, explicitSelection: TextRange? = null) {
+    val textLen = getContentField().text.length
+    val targetSel = if (explicitSelection != null && !explicitSelection.collapsed && explicitSelection.max <= textLen) {
+      explicitSelection
+    } else {
+      resolveEffectiveSelection()
+    }
+    if (!targetSel.collapsed) {
+      pushTextUndoSnapshot(force = true)
+      val nextSpans = toggleHighlightColorOverRange(
+        spans = getRichSpans(),
+        range = targetSel,
+        highlightStyle = highlightStyle,
+        textLength = textLen,
+        forceApply = true
+      )
+      setRichSpans(nextSpans)
+      preserveSelection(targetSel)
+      setPendingInlineStyles(stylesActiveAtCursor(nextSpans, targetSel, textLen))
+      setTextRedoStack(emptyList())
+    } else {
+      val withoutHl = getPendingInlineStyles().filterNot { RichStyle.isHighlightStyle(it) }.toSet()
+      setPendingInlineStyles(withoutHl + highlightStyle)
+    }
+  }
+
+  fun removeHighlight() {
+    val targetSel = resolveEffectiveSelection()
+    if (!targetSel.collapsed) {
+      pushTextUndoSnapshot(force = true)
+      val nextSpans = removeHighlightOverRange(
+        spans = getRichSpans(),
+        range = targetSel,
+        textLength = getContentField().text.length
+      )
+      setRichSpans(nextSpans)
+      preserveSelection(targetSel)
+      setPendingInlineStyles(stylesActiveAtCursor(nextSpans, targetSel, getContentField().text.length))
+      setTextRedoStack(emptyList())
+    } else {
+      setPendingInlineStyles(getPendingInlineStyles().filterNot { RichStyle.isHighlightStyle(it) }.toSet())
     }
   }
 }

@@ -6,12 +6,16 @@ import android.content.pm.PackageManager
 import android.os.Build
 import androidx.activity.compose.ManagedActivityResultLauncher
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
@@ -38,8 +42,12 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInRoot
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -94,9 +102,12 @@ fun HomeTopHeader(
   onToggleTheme: (Offset) -> Unit,
   isPcWorkspaceActive: Boolean = false,
   showTransferIcon: Boolean = true,
-  onOpenTransferHub: () -> Unit = {}
+  onOpenTransferHub: () -> Unit = {},
+  onDoubleTapImportVeil: () -> Unit = {},
+  onHoldOpenQrScanner: () -> Unit = {}
 ) {
   val colors = VeilThemeTokens.colors
+  val haptic = LocalHapticFeedback.current
   val inSelectionMode = selectedIds.isNotEmpty()
   var themeToggleOrigin by remember { mutableStateOf(Offset.Unspecified) }
 
@@ -209,12 +220,45 @@ fun HomeTopHeader(
         }
 
         if (showTransferIcon) {
+          var isTransferPressed by remember { mutableStateOf(false) }
+          val transferScale by animateFloatAsState(
+            targetValue = if (isTransferPressed && !reduceMotion) 0.86f else 1f,
+            animationSpec = spring(dampingRatio = 0.72f, stiffness = Spring.StiffnessMedium),
+            label = "transfer_icon_press_scale"
+          )
           Box(
             modifier = Modifier
-              .size(40.dp)
+              .size(44.dp)
+              .graphicsLayer {
+                scaleX = transferScale
+                scaleY = transferScale
+              }
               .clip(CircleShape)
-              .tactilePress(scaleDown = 0.88f, hapticOnClick = true, onClick = onOpenTransferHub)
-              .semantics { contentDescription = "Transfer and PC Workspace" }
+              .pointerInput(Unit) {
+                detectTapGestures(
+                  onPress = {
+                    isTransferPressed = true
+                    try {
+                      tryAwaitRelease()
+                    } finally {
+                      isTransferPressed = false
+                    }
+                  },
+                  onTap = {
+                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    onOpenTransferHub()
+                  },
+                  onDoubleTap = {
+                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    onDoubleTapImportVeil()
+                  },
+                  onLongPress = {
+                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                    onHoldOpenQrScanner()
+                  }
+                )
+              }
+              .semantics { contentDescription = "Transfer, double-tap to import .veil, hold to scan QR" }
               .testTag("home_transfer_hub_button"),
             contentAlignment = Alignment.Center
           ) {
@@ -223,7 +267,7 @@ fun HomeTopHeader(
               Box(
                 modifier = Modifier
                   .align(Alignment.TopEnd)
-                  .padding(top = 7.dp, end = 7.dp)
+                  .padding(top = 8.dp, end = 8.dp)
                   .size(7.dp)
                   .clip(CircleShape)
                   .background(androidx.compose.ui.graphics.Color(0xFF22C55E))

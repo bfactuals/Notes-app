@@ -9,21 +9,20 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.hapticfeedback.HapticFeedbackType
-import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import com.example.BuildConfig
-import com.example.data.RemoteConfigValidator
-import com.example.data.SocialLinksConfig
 import com.example.data.VeilPreferences
-import com.example.ui.components.ProGiftModalDialog
+import com.example.ui.components.CreatorOptionsSheet
+import com.example.ui.components.PromoCodeUnlockDialog
+import com.example.ui.components.SecretDoorDialog
 import com.example.ui.components.VeilIcons
 import com.example.ui.theme.VeilAccentOption
 import com.example.ui.theme.VeilThemeTokens
 import com.example.viewmodel.*
+import kotlinx.coroutines.launch
 
 @Composable
 fun SettingsScreen(
@@ -46,45 +45,75 @@ fun SettingsScreen(
   val fontSize by viewModel.fontSize.collectAsState()
   val fontStyle by viewModel.fontStyle.collectAsState()
   val hasExistingPassword = secretPasswordHash.isNotEmpty()
-  val downloadUrl = remember(remoteConfig.appDownloadUrl, remoteConfig.socialLinks.githubRepo) {
-    remoteConfig.resolvedDownloadUrl()
-  }
+  val scope = rememberCoroutineScope()
 
-  var showSecretModal by remember { mutableStateOf(false) }
-  var showProGiftModal by remember { mutableStateOf(false) }
+  var showSecretDoorDialog by remember { mutableStateOf(false) }
+  var showPromoUnlockDialog by remember { mutableStateOf(false) }
+  var showCreatorOptionsSheet by remember { mutableStateOf(false) }
   var showAppearanceSheet by remember { mutableStateOf(false) }
   var showTypographySheet by remember { mutableStateOf(false) }
 
-  // Stealth Version tap counter (100% intact):
-  // - No password yet: 5 rapid taps -> Create Secret Code
-  // - Password already set: 5 taps does NOTHING -> 7 rapid taps -> Change Secret Code (verifies old first)
+  // Unified 5-tap detector on Version row -> SecretDoorDialog (Vault PIN + Creator PIN)
   var versionTapCount by remember { mutableIntStateOf(0) }
   var lastVersionTapMs by remember { mutableLongStateOf(0L) }
 
-  if (showProGiftModal) {
-    ProGiftModalDialog(
-      downloadUrl = downloadUrl,
-      onClaim = {
-        viewModel.claimFreeProGift(emitOverlayCelebration = false)
-      },
-      onDismiss = { wasClaimed ->
-        showProGiftModal = false
-        if (wasClaimed) {
+  if (showPromoUnlockDialog) {
+    PromoCodeUnlockDialog(
+      onVerifyCode = { entered ->
+        val unlocked = viewModel.redeemPromoCode(entered)
+        if (unlocked) {
+          scope.launch { snackbarHostState.showSnackbar("Pro Unlocked · Early Supporter") }
           onOpenProFeatures()
         }
-      }
+        unlocked
+      },
+      onSyncRemote = { viewModel.refreshRemoteData(force = true) },
+      onDismiss = { showPromoUnlockDialog = false }
     )
   }
 
-  if (showSecretModal) {
-    SecretPasswordDialog(
-      hasExistingPassword = hasExistingPassword,
-      onVerifyOldPassword = { candidate -> viewModel.verifyCurrentPassword(candidate) },
-      onDismiss = { showSecretModal = false },
-      onSave = { newPwd ->
+  if (showSecretDoorDialog) {
+    SecretDoorDialog(
+      hasVaultPassword = hasExistingPassword,
+      onVerifyVaultPassword = { candidate -> viewModel.verifyCurrentPassword(candidate) },
+      onSaveVaultPassword = { newPwd ->
         viewModel.setSecretPassword(newPwd)
-        showSecretModal = false
-      }
+        showSecretDoorDialog = false
+        scope.launch {
+          snackbarHostState.showSnackbar(
+            if (hasExistingPassword) "Vault PIN updated." else "Vault PIN saved."
+          )
+        }
+      },
+      onVaultUnlocked = {
+        showSecretDoorDialog = false
+        viewModel.unlockHiddenVaultDirectly()
+        onBack()
+      },
+      onCreatorUnlocked = {
+        showSecretDoorDialog = false
+        showCreatorOptionsSheet = true
+      },
+      onDismiss = { showSecretDoorDialog = false }
+    )
+  }
+
+  if (showCreatorOptionsSheet) {
+    CreatorOptionsSheet(
+      onPreviewCelebration = { viewModel.triggerProCelebrationPreview() },
+      onSyncGistNow = { viewModel.refreshRemoteData(force = true) },
+      onRestoreFadedScratches = {
+        viewModel.restoreCreatorFadedScratches { count ->
+          scope.launch {
+            snackbarHostState.showSnackbar(
+              if (count > 0) "Restored $count scratch card(s) under foil."
+              else "No faded scratch cards to restore."
+            )
+          }
+        }
+      },
+      onMessage = { msg -> scope.launch { snackbarHostState.showSnackbar(msg) } },
+      onDismiss = { showCreatorOptionsSheet = false }
     )
   }
 
@@ -189,7 +218,7 @@ fun SettingsScreen(
             proGiftClaimed = proGiftClaimed,
             onClick = {
               if (!proGiftClaimed) {
-                showProGiftModal = true
+                showPromoUnlockDialog = true
               } else {
                 onOpenProFeatures()
               }
@@ -264,32 +293,30 @@ fun SettingsScreen(
           }
         }
 
-        // Stealth Version row (5 rapid taps when unset, 7 rapid taps when already set — zero hint)
+        // Version row: 5 rapid taps -> Unified Secret Door (Vault PIN & Creator PIN)
         item {
           Spacer(modifier = Modifier.height(2.dp))
+          val brandAppName = remoteConfig.appBranding.appName.ifBlank { "Veil Notes" }
           SettingsCardGroup {
             Row(
               modifier = Modifier
                 .fillMaxWidth()
                 .clickable(
                   interactionSource = remember { MutableInteractionSource() },
-                  indication = null,
-                  onClick = {
-                    val now = System.currentTimeMillis()
-                    if (now - lastVersionTapMs > 1200L) {
-                      versionTapCount = 1
-                    } else {
-                      versionTapCount += 1
-                    }
-                    lastVersionTapMs = now
-
-                    val requiredTaps = if (hasExistingPassword) 7 else 5
-                    if (versionTapCount >= requiredTaps) {
-                      versionTapCount = 0
-                      showSecretModal = true
-                    }
+                  indication = null
+                ) {
+                  val now = System.currentTimeMillis()
+                  if (now - lastVersionTapMs > 1200L) {
+                    versionTapCount = 1
+                  } else {
+                    versionTapCount += 1
                   }
-                )
+                  lastVersionTapMs = now
+                  if (versionTapCount >= 5) {
+                    versionTapCount = 0
+                    showSecretDoorDialog = true
+                  }
+                }
                 .padding(horizontal = 14.dp, vertical = 14.dp)
                 .testTag("about_version_item"),
               verticalAlignment = Alignment.CenterVertically,
@@ -298,13 +325,13 @@ fun SettingsScreen(
               VeilIcons.InfoOutline(tint = colors.text, size = 22.dp)
               Column(modifier = Modifier.weight(1f)) {
                 Text(
-                  text = "Version ${BuildConfig.VERSION_NAME}",
+                  text = "Version v${BuildConfig.VERSION_NAME}",
                   style = VeilThemeTokens.cardTitleStyle.copy(fontWeight = androidx.compose.ui.text.font.FontWeight.Medium),
                   color = colors.text
                 )
                 Spacer(modifier = Modifier.height(2.dp))
                 Text(
-                  "Veil Notes · Offline-first",
+                  "$brandAppName · Offline-first",
                   style = VeilThemeTokens.metaStyle.copy(fontWeight = androidx.compose.ui.text.font.FontWeight.Normal),
                   color = colors.muted
                 )

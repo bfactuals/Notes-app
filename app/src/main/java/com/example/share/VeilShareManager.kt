@@ -3,8 +3,6 @@ package com.example.share
 import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
-import android.graphics.BitmapFactory
-import android.graphics.Canvas
 import android.graphics.Color
 import android.net.Uri
 import android.util.Base64
@@ -18,23 +16,18 @@ import com.example.data.SavedLinkData
 import com.example.data.SocialLinksConfig
 import com.example.data.isEffectiveLinkCard
 import com.example.data.toSavedLinkData
-import com.google.android.gms.common.api.ApiException
-import com.google.android.gms.common.api.CommonStatusCodes
-import com.google.mlkit.common.MlKitException
+import com.google.mlkit.vision.barcode.BarcodeScannerOptions
+import com.google.mlkit.vision.barcode.BarcodeScanning
 import com.google.mlkit.vision.barcode.common.Barcode
-import com.google.mlkit.vision.codescanner.GmsBarcodeScannerOptions
-import com.google.mlkit.vision.codescanner.GmsBarcodeScanning
+import com.google.mlkit.vision.common.InputImage
 import com.google.zxing.BarcodeFormat
-import com.google.zxing.BinaryBitmap
-import com.google.zxing.DecodeHintType
 import com.google.zxing.EncodeHintType
-import com.google.zxing.InvertedLuminanceSource
-import com.google.zxing.MultiFormatReader
-import com.google.zxing.RGBLuminanceSource
-import com.google.zxing.common.GlobalHistogramBinarizer
-import com.google.zxing.common.HybridBinarizer
 import com.google.zxing.qrcode.QRCodeWriter
 import com.google.zxing.qrcode.decoder.ErrorCorrectionLevel
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withContext
+import kotlin.coroutines.resume
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.ByteArrayInputStream
@@ -62,8 +55,6 @@ object VeilShareManager {
   private const val MAX_INFLATED_BYTES = 256 * 1024
   private const val SHORT_PLAIN_QR_LIMIT = 200
   private const val TEASER_BODY_LIMIT = 150
-  private const val MAX_GALLERY_DECODE_DIM = 1024
-  private const val GALLERY_QUIET_ZONE_PX = 24
 
   fun isShortPlainNote(note: NoteEntity): Boolean {
     val extras = NoteExtrasCodec.decode(note.checklistJson)
@@ -228,120 +219,6 @@ object VeilShareManager {
     }
   }
 
-  fun decodeQrFromImageUri(context: Context, uri: Uri): Result<String> {
-    return runCatching {
-      val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-      context.contentResolver.openInputStream(uri)?.use {
-        BitmapFactory.decodeStream(it, null, bounds)
-      } ?: error("Could not read selected image")
-      if (bounds.outWidth <= 0 || bounds.outHeight <= 0) error("Invalid image file")
-
-      var sample = 1
-      while ((bounds.outWidth / sample) > MAX_GALLERY_DECODE_DIM ||
-        (bounds.outHeight / sample) > MAX_GALLERY_DECODE_DIM
-      ) {
-        sample *= 2
-      }
-      val opts = BitmapFactory.Options().apply {
-        inSampleSize = sample
-        inPreferredConfig = Bitmap.Config.ARGB_8888
-      }
-      var decodedBmp = context.contentResolver.openInputStream(uri)?.use {
-        BitmapFactory.decodeStream(it, null, opts)
-      } ?: error("Could not decode image")
-
-      var borderedBmp: Bitmap? = null
-      try {
-        // Exact cap to max 1024px if power-of-two inSampleSize left image slightly larger
-        val maxDim = maxOf(decodedBmp.width, decodedBmp.height)
-        if (maxDim > MAX_GALLERY_DECODE_DIM) {
-          val scale = MAX_GALLERY_DECODE_DIM.toFloat() / maxDim.toFloat()
-          val scaledW = (decodedBmp.width * scale).toInt().coerceAtLeast(1)
-          val scaledH = (decodedBmp.height * scale).toInt().coerceAtLeast(1)
-          val scaled = Bitmap.createScaledBitmap(decodedBmp, scaledW, scaledH, true)
-          if (scaled != decodedBmp) {
-            decodedBmp.recycle()
-            decodedBmp = scaled
-          }
-        }
-
-        // Add a 24px white quiet-zone border so tight-cropped & dark-mode screenshots decode cleanly
-        val pad = GALLERY_QUIET_ZONE_PX
-        val bw = decodedBmp.width + pad * 2
-        val bh = decodedBmp.height + pad * 2
-        borderedBmp = Bitmap.createBitmap(bw, bh, Bitmap.Config.ARGB_8888).also { canvasBmp ->
-          val canvas = Canvas(canvasBmp)
-          canvas.drawColor(Color.WHITE)
-          canvas.drawBitmap(decodedBmp, pad.toFloat(), pad.toFloat(), null)
-        }
-
-        val pixels = IntArray(bw * bh)
-        borderedBmp.getPixels(pixels, 0, bw, 0, 0, bw, bh)
-        val standardSource = RGBLuminanceSource(bw, bh, pixels)
-        val invertedSource = InvertedLuminanceSource(standardSource)
-        val hints = mapOf(
-          DecodeHintType.TRY_HARDER to true,
-          DecodeHintType.POSSIBLE_FORMATS to listOf(BarcodeFormat.QR_CODE),
-          DecodeHintType.CHARACTER_SET to "UTF-8"
-        )
-        val reader = MultiFormatReader()
-        val candidates = listOf(
-          BinaryBitmap(HybridBinarizer(standardSource)),
-          BinaryBitmap(GlobalHistogramBinarizer(standardSource)),
-          BinaryBitmap(HybridBinarizer(invertedSource)),
-          BinaryBitmap(GlobalHistogramBinarizer(invertedSource))
-        )
-        var text = ""
-        for (candidate in candidates) {
-          reader.reset()
-          val attempt = runCatching { reader.decode(candidate, hints) }.getOrNull()
-          val raw = attempt?.text?.trim().orEmpty()
-          if (raw.isNotEmpty()) {
-            text = raw
-            break
-          }
-        }
-        if (text.isEmpty()) error("No QR code found in selected image")
-        text
-      } finally {
-        if (!decodedBmp.isRecycled) decodedBmp.recycle()
-        if (borderedBmp != null && !borderedBmp.isRecycled) borderedBmp.recycle()
-      }
-    }
-  }
-
-  fun scanQrCode(
-    context: Context,
-    onSuccess: (String) -> Unit,
-    onError: (String) -> Unit
-  ) {
-    runCatching {
-      val options = GmsBarcodeScannerOptions.Builder()
-        .setBarcodeFormats(Barcode.FORMAT_QR_CODE)
-        .enableAutoZoom()
-        .build()
-      val scanner = GmsBarcodeScanning.getClient(context, options)
-      scanner.startScan()
-        .addOnSuccessListener { barcode ->
-          val value = barcode.rawValue.orEmpty()
-          if (value.isNotBlank()) onSuccess(value) else onError("No readable data in QR code")
-        }
-        .addOnCanceledListener {
-          // User canceled scanning — suppress error toast cleanly
-        }
-        .addOnFailureListener { err ->
-          val isCancelled = (err as? ApiException)?.statusCode == CommonStatusCodes.CANCELED ||
-            (err as? MlKitException)?.errorCode == MlKitException.ABORTED ||
-            err.message?.contains("cancel", ignoreCase = true) == true
-          if (!isCancelled) {
-            onError(err.localizedMessage ?: "QR scanner unavailable on this device")
-          }
-        }
-    }.onFailure { err ->
-      onError(err.localizedMessage ?: "Could not launch QR scanner")
-    }
-  }
-
   fun exportNoteAsVeilFileAndShare(
     context: Context,
     note: NoteEntity,
@@ -385,6 +262,37 @@ object VeilShareManager {
         runCatching { stagedFile.delete() }
       }
     }
+  }
+
+  suspend fun decodeQrFromImageUri(context: Context, uri: Uri): Result<NoteEntity> {
+    val scanResult = withContext(Dispatchers.IO) {
+      runCatching {
+        val image = InputImage.fromFilePath(context, uri)
+        val options = BarcodeScannerOptions.Builder()
+          .setBarcodeFormats(Barcode.FORMAT_QR_CODE)
+          .build()
+        val scanner = BarcodeScanning.getClient(options)
+        try {
+          suspendCancellableCoroutine<String?> { cont ->
+            scanner.process(image)
+              .addOnSuccessListener { barcodes ->
+                if (cont.isActive) {
+                  val raw = barcodes.firstNotNullOfOrNull { it.rawValue?.takeIf(String::isNotBlank) }
+                  cont.resume(raw)
+                }
+              }
+              .addOnFailureListener {
+                if (cont.isActive) cont.resume(null)
+              }
+          }
+        } finally {
+          runCatching { scanner.close() }
+        }
+      }
+    }
+    val rawPayload = scanResult.getOrNull()
+      ?: return Result.failure(IllegalArgumentException("No QR code found in the selected image"))
+    return decodeQrPayload(rawPayload)
   }
 
   private fun buildCompactNoteJson(note: NoteEntity, extras: NoteExtrasData): String {

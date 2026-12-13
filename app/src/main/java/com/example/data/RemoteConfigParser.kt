@@ -10,6 +10,21 @@ object RemoteConfigParser {
       val root = JSONObject(rawJson)
       val base = RemoteConfig()
 
+      // 0. App Branding
+      val brandingObj = root.optJSONObject("app_branding") ?: root.optJSONObject("appBranding")
+      val appBranding = AppBrandingConfig(
+        appName = RemoteConfigValidator.sanitizeText(
+          brandingObj?.optString("app_name")?.takeIf { it.isNotBlank() }
+            ?: brandingObj?.optString("appName"),
+          40
+        ).ifBlank { base.appBranding.appName },
+        studioName = RemoteConfigValidator.sanitizeText(
+          brandingObj?.optString("studio_name")?.takeIf { it.isNotBlank() }
+            ?: brandingObj?.optString("studioName"),
+          60
+        ).ifBlank { base.appBranding.studioName }
+      )
+
       // 1. About
       val aboutObj = root.optJSONObject("about")
       val rawCreator = RemoteConfigValidator.sanitizeText(
@@ -21,7 +36,7 @@ object RemoteConfigParser {
       val avatarUrl = RemoteConfigValidator.sanitizeHttpsUrl(aboutObj?.optString("avatarUrl"))
       val changelogList = parseStringListOrLines(aboutObj?.opt("changelog"))
       val about = AboutConfig(
-        creatorName = rawCreator.ifBlank { base.about.creatorName },
+        creatorName = rawCreator.ifBlank { appBranding.studioName },
         bio = rawBio.ifBlank { base.about.bio },
         avatarUrl = avatarUrl,
         changelog = if (changelogList.isNotEmpty()) changelogList else AboutConfig.DEFAULT_CHANGELOG
@@ -29,7 +44,7 @@ object RemoteConfigParser {
 
       // 2. Remote Controls (Master Gist)
       val controlsObj = root.optJSONObject("remote_controls") ?: root.optJSONObject("remoteControls")
-      val remoteControls = parseRemoteControls(controlsObj)
+      val remoteControls = parseRemoteControls(controlsObj, root)
 
       // 3. Social links
       val socialObj = root.optJSONObject("socialLinks") ?: root.optJSONObject("social_links")
@@ -58,8 +73,11 @@ object RemoteConfigParser {
       val parsedWebsite = remoteControls.websiteUrl.ifEmpty {
         parseSocialLinkField(socialObj, "website")
       }
+      val parsedInstagram = remoteControls.instagramUrl.ifEmpty {
+        parseSocialLinkField(socialObj, "instagram")
+      }
       val socialLinks = SocialLinksConfig(
-        instagram = parseSocialLinkField(socialObj, "instagram"),
+        instagram = parsedInstagram,
         telegram = parsedTelegram.ifEmpty { base.socialLinks.telegram },
         youtube = parseSocialLinkField(socialObj, "youtube"),
         website = parsedWebsite,
@@ -174,6 +192,7 @@ object RemoteConfigParser {
       )
 
       RemoteConfig(
+        appBranding = appBranding,
         about = about,
         socialLinks = socialLinks,
         contact = contact,
@@ -280,6 +299,7 @@ object RemoteConfigParser {
     ).coerceIn(1, 500)
     return TelegramPopupConfig(
       enabled = obj.optBoolean("enabled", false),
+      showOnLaunch = obj.optBoolean("show_on_launch", obj.optBoolean("showOnLaunch", true)),
       popupId = RemoteConfigValidator.sanitizeText(
         obj.optString("popup_id").takeIf { it.isNotBlank() }
           ?: obj.optString("popupId").takeIf { it.isNotBlank() }
@@ -287,12 +307,16 @@ object RemoteConfigParser {
         64
       ),
       title = RemoteConfigValidator.sanitizeText(obj.optString("title"), 100)
-        .ifBlank { "Join bfactuals on Telegram" },
+        .ifBlank { "Join Veil Studio on Telegram" },
       message = RemoteConfigValidator.sanitizeText(obj.optString("message"), 420),
       buttonText = RemoteConfigValidator.sanitizeText(
         obj.optString("button_text").takeIf { it.isNotBlank() } ?: obj.optString("buttonText"),
         40
       ).ifBlank { "Join Telegram" },
+      laterButtonText = RemoteConfigValidator.sanitizeText(
+        obj.optString("later_button_text").takeIf { it.isNotBlank() } ?: obj.optString("laterButtonText"),
+        40
+      ).ifBlank { "Maybe Later" },
       telegramUrl = url,
       remindHours = remindHours,
       milestoneNotesCount = milestoneCount,
@@ -335,8 +359,30 @@ object RemoteConfigParser {
     return out
   }
 
-  private fun parseRemoteControls(obj: JSONObject?): RemoteControlsConfig {
-    if (obj == null) return RemoteControlsConfig()
+  private fun parseRemoteControls(obj: JSONObject?, root: JSONObject? = null): RemoteControlsConfig {
+    val rootPromoCode = RemoteConfigValidator.sanitizeText(
+      root?.optString("promo_code")?.takeIf { it.isNotBlank() }
+        ?: root?.optString("promoCode"),
+      64
+    )
+    val rootPromoActive = root?.optBoolean("promo_active", root.optBoolean("promoActive", false)) ?: false
+    if (obj == null) {
+      return RemoteControlsConfig(
+        promoCode = rootPromoCode,
+        promoActive = rootPromoActive
+      )
+    }
+    val parsedPromoCode = RemoteConfigValidator.sanitizeText(
+      obj.optString("promo_code").takeIf { it.isNotBlank() }
+        ?: obj.optString("promoCode").takeIf { it.isNotBlank() }
+        ?: rootPromoCode,
+      64
+    )
+    val parsedPromoActive = if (obj.has("promo_active") || obj.has("promoActive")) {
+      obj.optBoolean("promo_active", obj.optBoolean("promoActive", false))
+    } else {
+      rootPromoActive
+    }
     return RemoteControlsConfig(
       proFreeForAll = obj.optBoolean("pro_free_for_all", obj.optBoolean("proFreeForAll", false)),
       pcWorkspaceEnabled = obj.optBoolean("pc_workspace_enabled", obj.optBoolean("pcWorkspaceEnabled", true)),
@@ -355,8 +401,17 @@ object RemoteConfigParser {
           ?: obj.optString("app_download_url").takeIf { it.isNotBlank() }
           ?: obj.optString("download_url")
       ),
+      shareAppText = RemoteConfigValidator.sanitizeText(
+        obj.optString("share_app_text").takeIf { it.isNotBlank() } ?: obj.optString("shareAppText"),
+        400
+      ),
       telegramUrl = RemoteConfigValidator.sanitizeHttpsUrl(
-        obj.optString("telegram_url").takeIf { it.isNotBlank() } ?: obj.optString("telegramUrl")
+        obj.optString("telegram_channel_url").takeIf { it.isNotBlank() }
+          ?: obj.optString("telegram_url").takeIf { it.isNotBlank() }
+          ?: obj.optString("telegramUrl")
+      ),
+      instagramUrl = RemoteConfigValidator.sanitizeHttpsUrl(
+        obj.optString("instagram_url").takeIf { it.isNotBlank() } ?: obj.optString("instagramUrl")
       ),
       githubUrl = RemoteConfigValidator.sanitizeHttpsUrl(
         obj.optString("github_url").takeIf { it.isNotBlank() }
@@ -376,7 +431,9 @@ object RemoteConfigParser {
       ),
       supportEmail = RemoteConfigValidator.sanitizeEmail(
         obj.optString("support_email").takeIf { it.isNotBlank() } ?: obj.optString("supportEmail")
-      )
+      ),
+      promoCode = parsedPromoCode,
+      promoActive = parsedPromoActive
     )
   }
 

@@ -33,7 +33,10 @@ fun rememberNoteEditorDockedBarActions(
         state.selectedImagePath = null
         state.selectedDrawBlockId = null
         val opening = state.activePanel != ActiveEditorPanel.INSERT
-        if (opening) formatting.dismissKeyboardAndSelection()
+        if (opening) {
+          state.captureCursorContextForInsert()
+          formatting.dismissKeyboardAndSelection()
+        }
         state.activePanel = if (opening) ActiveEditorPanel.INSERT else ActiveEditorPanel.NONE
       },
       onToggleTimer = {
@@ -129,10 +132,18 @@ fun rememberNoteEditorDockedBarActions(
         state.activePanel = ActiveEditorPanel.NONE
         mediaController.requestVoiceInput()
       },
+      onOpenSong = {
+        state.activePanel = ActiveEditorPanel.NONE
+        if (viewModel.proFeatures.value.backgroundMusicEnabled) {
+          state.showSongPickerScreen = true
+        } else {
+          state.pendingProEnableFeature = "song"
+        }
+      },
       onOpenMusic = {
         state.activePanel = ActiveEditorPanel.NONE
         if (viewModel.proFeatures.value.backgroundMusicEnabled) {
-          state.showAmbientMusicSheet = true
+          state.showMusicPickerScreen = true
         } else {
           state.pendingProEnableFeature = "music"
         }
@@ -140,11 +151,24 @@ fun rememberNoteEditorDockedBarActions(
       onInsertCodeBlock = {
         state.activePanel = ActiveEditorPanel.NONE
         if (viewModel.proFeatures.value.codeBlocksEnabled) {
-          val nextId = (state.codeBlocks.maxOfOrNull { it.id } ?: 0L) + 1L
-          state.codeBlocks = state.codeBlocks + CodeBlockData(nextId, "")
+          state.insertCodeBlockSmart()
         } else {
           state.pendingProEnableFeature = "code"
         }
+      },
+      onInsertScratchCard = {
+        state.activePanel = ActiveEditorPanel.NONE
+        state.showScratchCreatorSheet = true
+      },
+      onInsertDate = {
+        state.activePanel = ActiveEditorPanel.NONE
+        formatting.pushTextUndoSnapshot(force = true)
+        state.insertDateAtCursor(includeTime = false)
+      },
+      onInsertDateTime = {
+        state.activePanel = ActiveEditorPanel.NONE
+        formatting.pushTextUndoSnapshot(force = true)
+        state.insertDateAtCursor(includeTime = true)
       },
       onShareSelectedTextCard = {
         val sel = state.contentField.selection
@@ -299,6 +323,16 @@ fun rememberNoteEditorDockedBarActions(
       onHeading2 = { formatting.applyHeadingLevel(2) },
       onNormalText = { formatting.applyHeadingLevel(0) },
       onToggleInlineStyle = { formatting.toggleInlineRichStyle(it) },
+      onToggleHighlight = { formatting.toggleHighlightStyle(state.activeHighlightStyle) },
+      onSelectHighlightColor = { styleKey ->
+        state.activeHighlightStyle = styleKey
+        formatting.applyHighlightColor(styleKey)
+      },
+      onOpenHighlightColorWheel = {
+        state.pendingHighlightWheelSelection = formatting.resolveEffectiveSelection()
+        state.showHighlightColorWheelDialog = true
+      },
+      onRemoveHighlight = { formatting.removeHighlight() },
       onToggleInlinePopover = { expanded ->
         state.showInlineBrushPopover = expanded
         if (expanded) state.showInlineStampPicker = false

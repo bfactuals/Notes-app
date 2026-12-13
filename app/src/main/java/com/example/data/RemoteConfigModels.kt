@@ -2,8 +2,13 @@ package com.example.data
 
 import java.io.File
 
+data class AppBrandingConfig(
+  val appName: String = "Veil Notes",
+  val studioName: String = "Veil Studio"
+)
+
 data class AboutConfig(
-  val creatorName: String = "Bfactuals",
+  val creatorName: String = "Veil Studio",
   val bio: String = "Building fast, minimalist, privacy-first tools.",
   val avatarUrl: String = "",
   val changelog: List<String> = DEFAULT_CHANGELOG
@@ -104,10 +109,12 @@ data class AppSettingsConfig(
 
 data class TelegramPopupConfig(
   val enabled: Boolean = false,
+  val showOnLaunch: Boolean = true,
   val popupId: String = "tg_bfactuals_v1",
-  val title: String = "Join bfactuals on Telegram",
+  val title: String = "Join Veil Studio on Telegram",
   val message: String = "Get updates, tips & new release alerts directly.",
   val buttonText: String = "Join Telegram",
+  val laterButtonText: String = "Maybe Later",
   val telegramUrl: String = "https://t.me/bfactuals",
   val remindHours: Int = 24,
   val milestoneNotesCount: Int = 10,
@@ -219,15 +226,20 @@ data class RemoteControlsConfig(
   val maintenanceMode: Boolean = false,
   val maintenanceMessage: String = AppSettingsConfig().maintenanceMessage,
   val shareAppUrl: String = "",
+  val shareAppText: String = "",
   val telegramUrl: String = "",
+  val instagramUrl: String = "",
   val githubUrl: String = "",
   val websiteUrl: String = "",
   val privacyPolicyUrl: String = "",
   val bugReportUrl: String = "",
-  val supportEmail: String = ""
+  val supportEmail: String = "",
+  val promoCode: String = "",
+  val promoActive: Boolean = false
 )
 
 data class RemoteConfig(
+  val appBranding: AppBrandingConfig = AppBrandingConfig(),
   val about: AboutConfig = AboutConfig(),
   val socialLinks: SocialLinksConfig = SocialLinksConfig(),
   val contact: ContactConfig = ContactConfig(),

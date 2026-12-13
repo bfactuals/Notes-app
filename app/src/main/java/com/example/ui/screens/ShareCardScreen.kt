@@ -24,6 +24,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
@@ -258,8 +259,9 @@ fun ShareCardScreen(
 
           val textAlign = if (selectedAlign == ShareCardAlign.CENTER) TextAlign.Center else TextAlign.Start
           val colAlign = if (selectedAlign == ShareCardAlign.CENTER) Alignment.CenterHorizontally else Alignment.Start
-          val richAnnotated = remember(excerpt.text, excerpt.spans, showQuoteMarks, highlightBg, activeCardMuted) {
-            buildShareCardAnnotatedString(excerpt.text, excerpt.spans, showQuoteMarks, highlightBg, activeCardMuted)
+          val isDarkCardSurface = activeCardBg.luminance() < 0.45f
+          val richAnnotated = remember(excerpt.text, excerpt.spans, showQuoteMarks, highlightBg, activeCardMuted, isDarkCardSurface) {
+            buildShareCardAnnotatedString(excerpt.text, excerpt.spans, showQuoteMarks, highlightBg, activeCardMuted, isDarkCardSurface)
           }
           val displayHandle = ShareCardRenderer.formatHandleInput(igHandleInput)
 

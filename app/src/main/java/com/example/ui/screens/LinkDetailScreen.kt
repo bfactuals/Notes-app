@@ -7,7 +7,10 @@ import android.content.Intent
 import android.net.Uri
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -369,10 +372,22 @@ fun LinkDetailScreen(
         }
       }
 
+      val contentReveal by animateFloatAsState(
+        targetValue = if (isLoaded) 1f else 0f,
+        animationSpec = spring(dampingRatio = 0.82f, stiffness = 380f),
+        label = "link_detail_spring_reveal"
+      )
       Column(
         modifier = Modifier
           .weight(1f)
           .fillMaxWidth()
+          .graphicsLayer {
+            val p = contentReveal.coerceIn(0f, 1f)
+            alpha = p
+            val s = 0.94f + (0.06f * p)
+            scaleX = s
+            scaleY = s
+          }
           .verticalScroll(rememberScrollState())
           .padding(horizontal = 18.dp),
         horizontalAlignment = Alignment.CenterHorizontally

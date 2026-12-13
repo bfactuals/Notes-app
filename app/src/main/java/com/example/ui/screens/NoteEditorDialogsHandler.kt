@@ -18,14 +18,17 @@ import com.example.data.NoteEntity
 import com.example.data.NoteImageHelper
 import com.example.data.NoteVersionSnapshot
 import com.example.ui.NoteShareSheet
+import com.example.ui.components.ExistingImageCropDialog
 import com.example.ui.components.FullScreenDrawingViewer
 import com.example.ui.components.FullScreenImageViewer
-import com.example.ui.components.ImageHdPreviewDialog
+import com.example.ui.components.ImagePreviewCropScreen
 import com.example.ui.components.LabelManagerDialog
 import com.example.ui.components.MediaMenuActionItem
+import com.example.ui.components.MusicPickerScreen
 import com.example.ui.components.NoteMediaMenuSheet
 import com.example.ui.components.OcrTextViewSheet
 import com.example.ui.components.ReminderPickerDialog
+import com.example.ui.components.SongPickerScreen
 import com.example.ui.components.VeilIcons
 import com.example.ui.components.VersionHistoryDialog
 import com.example.ui.theme.VeilThemeTokens
@@ -74,15 +77,19 @@ fun NoteEditorDialogsHandler(
   imageCardShareEnabled: Boolean = true,
   qrScannerEnabled: Boolean = true,
   appDownloadUrl: String = "",
+  screenBgColor: Color = VeilThemeTokens.colors.bg,
   surfaceBgColor: Color = VeilThemeTokens.colors.surface,
   sheetBgColor: Color = VeilThemeTokens.colors.surface,
   contentInkColor: Color = VeilThemeTokens.colors.text,
+  mutedInkColor: Color = VeilThemeTokens.colors.muted,
+  isColoredNote: Boolean = false,
   context: Context,
   scope: CoroutineScope,
   snackbarHostState: SnackbarHostState
 ) {
   val colors = VeilThemeTokens.colors
   var isInsertingPreviewImages by remember { mutableStateOf(false) }
+  var isSavingExistingCrop by remember { mutableStateOf(false) }
 
   NoteEditorDialogsHandler(
     showReminderDialog = state.showReminderDialog,
@@ -152,21 +159,26 @@ fun NoteEditorDialogsHandler(
     contentInkColor = contentInkColor
   )
 
-  // WhatsApp-style pre-insert HD preview dialog
+  // WhatsApp-style full-screen preview + 0-KB native free crop (no cutoff on 9:16 photos)
   if (state.pendingPreviewImageUris.isNotEmpty()) {
     val pendingUris = state.pendingPreviewImageUris
-    ImageHdPreviewDialog(
+    ImagePreviewCropScreen(
       uris = pendingUris,
       initialHd = viewModel.hdImageEnabled.value,
       isInserting = isInsertingPreviewImages,
-      onConfirmInsert = { isHd ->
-        if (isInsertingPreviewImages) return@ImageHdPreviewDialog
+      onConfirmInsert = { isHd, cropRects ->
+        if (isInsertingPreviewImages) return@ImagePreviewCropScreen
         isInsertingPreviewImages = true
         viewModel.setHdImageEnabled(isHd)
         scope.launch {
           val copied = withContext(Dispatchers.IO) {
-            pendingUris.mapNotNull { uri ->
-              NoteImageHelper.copyUriToInternalStorage(context, uri, isHd = isHd)
+            pendingUris.mapIndexedNotNull { idx, uri ->
+              NoteImageHelper.copyUriToInternalStorage(
+                context = context,
+                sourceUri = uri,
+                isHd = isHd,
+                cropRect = cropRects[idx]
+              )
             }
           }
           isInsertingPreviewImages = false
@@ -181,6 +193,43 @@ fun NoteEditorDialogsHandler(
       onDismiss = {
         if (!isInsertingPreviewImages) {
           state.pendingPreviewImageUris = emptyList()
+        }
+      }
+    )
+  }
+
+  // Full-screen native free crop for an already-attached image (via ⋮ -> Crop)
+  val cropTargetImg = state.croppingExistingImagePath
+  if (cropTargetImg != null) {
+    ExistingImageCropDialog(
+      imagePath = cropTargetImg,
+      isSaving = isSavingExistingCrop,
+      onConfirmCrop = { rect ->
+        if (isSavingExistingCrop) return@ExistingImageCropDialog
+        isSavingExistingCrop = true
+        scope.launch {
+          val croppedPath = withContext(Dispatchers.IO) {
+            NoteImageHelper.cropExistingImageFile(
+              context = context,
+              sourcePath = cropTargetImg,
+              cropRect = rect,
+              isHd = viewModel.hdImageEnabled.value
+            )
+          }
+          isSavingExistingCrop = false
+          state.croppingExistingImagePath = null
+          if (croppedPath != null) {
+            state.replaceImagePath(cropTargetImg, croppedPath)
+            NoteImageHelper.deleteImageFile(cropTargetImg)
+            snackbarHostState.showSnackbar("Photo cropped.")
+          } else {
+            snackbarHostState.showSnackbar("Could not crop photo.")
+          }
+        }
+      },
+      onDismiss = {
+        if (!isSavingExistingCrop) {
+          state.croppingExistingImagePath = null
         }
       }
     )
@@ -230,8 +279,9 @@ fun NoteEditorDialogsHandler(
           testTag = "image_menu_crop",
           icon = { tint -> VeilIcons.GridOutline(tint = tint, size = 19.dp) },
           onClick = {
-            state.selectedImagePath = menuImgPath
-            state.isCropPanActive = true
+            state.selectedImagePath = null
+            state.isCropPanActive = false
+            state.croppingExistingImagePath = menuImgPath
           }
         )
       )
@@ -573,17 +623,68 @@ fun NoteEditorDialogsHandler(
     )
   }
 
-  if (state.showAmbientMusicSheet) {
-    com.example.ui.components.NoteMusicSheet(
-      onDismiss = { state.showAmbientMusicSheet = false },
+  if (state.showSongPickerScreen) {
+    SongPickerScreen(
+      screenBg = screenBgColor,
+      tonalSurfaceColor = surfaceBgColor,
+      contentInk = contentInkColor,
+      mutedInk = mutedInkColor,
+      isColoredNote = isColoredNote,
+      hasAttachedSong = state.attachedMusic?.mode == "my_song",
+      onDone = { musicData ->
+        state.attachedMusic = musicData
+        state.isMusicCardDismissed = false
+        state.persistNote()
+        state.showSongPickerScreen = false
+        scope.launch { snackbarHostState.showSnackbar("Song added to note.") }
+      },
+      onRemoveFromNote = {
+        state.attachedMusic = null
+        state.isMusicCardDismissed = false
+        state.persistNote()
+        state.showSongPickerScreen = false
+        scope.launch { snackbarHostState.showSnackbar("Song removed from note.") }
+      },
+      onDismiss = { state.showSongPickerScreen = false },
       onMessage = { msg -> scope.launch { snackbarHostState.showSnackbar(msg) } }
+    )
+  }
+
+  if (state.showMusicPickerScreen || state.showAmbientMusicSheet) {
+    MusicPickerScreen(
+      screenBg = screenBgColor,
+      tonalSurfaceColor = surfaceBgColor,
+      contentInk = contentInkColor,
+      mutedInk = mutedInkColor,
+      isColoredNote = isColoredNote,
+      hasAttachedMusic = state.attachedMusic != null && state.attachedMusic?.mode != "my_song",
+      onDone = { musicData ->
+        state.attachedMusic = musicData
+        state.isMusicCardDismissed = false
+        state.persistNote()
+        state.showMusicPickerScreen = false
+        state.showAmbientMusicSheet = false
+        scope.launch { snackbarHostState.showSnackbar("Music added to note.") }
+      },
+      onRemoveFromNote = {
+        state.attachedMusic = null
+        state.isMusicCardDismissed = false
+        state.persistNote()
+        state.showMusicPickerScreen = false
+        state.showAmbientMusicSheet = false
+        scope.launch { snackbarHostState.showSnackbar("Music removed from note.") }
+      },
+      onDismiss = {
+        state.showMusicPickerScreen = false
+        state.showAmbientMusicSheet = false
+      }
     )
   }
 
   if (state.showVoiceRecorderSheet) {
     com.example.ui.components.VoiceRecorderSheet(
       onSaved = { voiceNote ->
-        state.voiceNotes = state.voiceNotes + voiceNote
+        state.insertVoiceNoteSmart(voiceNote)
         state.persistNote()
         scope.launch { snackbarHostState.showSnackbar("Voice note saved.") }
       },
@@ -592,48 +693,124 @@ fun NoteEditorDialogsHandler(
     )
   }
 
+  if (state.showScratchCreatorSheet) {
+    com.example.ui.components.ScratchCardCreatorDialog(
+      initialHd = viewModel.hdImageEnabled.value,
+      sheetBgColor = sheetBgColor,
+      surfaceBgColor = surfaceBgColor,
+      contentInk = contentInkColor,
+      mutedInk = mutedInkColor,
+      onCreate = { card ->
+        state.showScratchCreatorSheet = false
+        state.insertConfiguredScratchCard(card)
+      },
+      onDismiss = { state.showScratchCreatorSheet = false }
+    )
+  }
+
   state.pendingProEnableFeature?.let { featureKey ->
+    val isSong = featureKey == "song"
     val isMusic = featureKey == "music"
-    androidx.compose.material3.AlertDialog(
-      onDismissRequest = { state.pendingProEnableFeature = null },
-      containerColor = com.example.ui.theme.VeilThemeTokens.colors.surface,
-      titleContentColor = com.example.ui.theme.VeilThemeTokens.colors.text,
-      textContentColor = com.example.ui.theme.VeilThemeTokens.colors.muted,
-      title = {
-        androidx.compose.material3.Text(
-          text = if (isMusic) "Enable Music?" else "Enable Code Blocks?"
-        )
-      },
-      text = {
-        androidx.compose.material3.Text(
-          text = if (isMusic) {
-            "Turn on Music in Pro Features to play Calm Sounds or your own song while writing."
-          } else {
-            "Turn on Code Blocks in Pro Features to insert copyable raw snippet cards."
-          }
-        )
-      },
-      confirmButton = {
-        androidx.compose.material3.TextButton(
-          onClick = {
+    val isAudioFeature = isSong || isMusic
+    val isProUnlocked by viewModel.proGiftClaimed.collectAsState()
+    if (!isProUnlocked) {
+      com.example.ui.components.PromoCodeUnlockDialog(
+        onVerifyCode = { entered ->
+          val ok = viewModel.redeemPromoCode(entered)
+          if (ok) {
             state.pendingProEnableFeature = null
-            if (isMusic) {
-              viewModel.setProBackgroundMusic(true)
-              state.showAmbientMusicSheet = true
-            } else {
-              viewModel.setProCodeBlocks(true)
-              val nextId = (state.codeBlocks.maxOfOrNull { it.id } ?: 0L) + 1L
-              state.codeBlocks = state.codeBlocks + com.example.data.CodeBlockData(nextId, "")
+            when {
+              isSong -> state.showSongPickerScreen = true
+              isMusic -> state.showMusicPickerScreen = true
+              else -> state.insertCodeBlockSmart()
             }
+            scope.launch { snackbarHostState.showSnackbar("Pro Unlocked · Early Supporter") }
           }
-        ) {
-          androidx.compose.material3.Text("Enable")
+          ok
+        },
+        onSyncRemote = { viewModel.refreshRemoteData(force = true) },
+        onDismiss = { state.pendingProEnableFeature = null }
+      )
+    } else {
+      androidx.compose.material3.AlertDialog(
+        onDismissRequest = { state.pendingProEnableFeature = null },
+        containerColor = com.example.ui.theme.VeilThemeTokens.colors.surface,
+        titleContentColor = com.example.ui.theme.VeilThemeTokens.colors.text,
+        textContentColor = com.example.ui.theme.VeilThemeTokens.colors.muted,
+        title = {
+          androidx.compose.material3.Text(
+            text = when {
+              isSong -> "Enable Song?"
+              isMusic -> "Enable Music?"
+              else -> "Enable Code Blocks?"
+            }
+          )
+        },
+        text = {
+          androidx.compose.material3.Text(
+            text = if (isAudioFeature) {
+              "Turn on Background Music in Pro Features to play Music or your own Song while writing."
+            } else {
+              "Turn on Code Blocks in Pro Features to insert copyable raw snippet cards."
+            }
+          )
+        },
+        confirmButton = {
+          androidx.compose.material3.TextButton(
+            onClick = {
+              state.pendingProEnableFeature = null
+              when {
+                isSong -> {
+                  viewModel.setProBackgroundMusic(true)
+                  state.showSongPickerScreen = true
+                }
+                isMusic -> {
+                  viewModel.setProBackgroundMusic(true)
+                  state.showMusicPickerScreen = true
+                }
+                else -> {
+                  viewModel.setProCodeBlocks(true)
+                  state.insertCodeBlockSmart()
+                }
+              }
+            }
+          ) {
+            androidx.compose.material3.Text("Enable")
+          }
+        },
+        dismissButton = {
+          androidx.compose.material3.TextButton(onClick = { state.pendingProEnableFeature = null }) {
+            androidx.compose.material3.Text("Cancel")
+          }
         }
-      },
-      dismissButton = {
-        androidx.compose.material3.TextButton(onClick = { state.pendingProEnableFeature = null }) {
-          androidx.compose.material3.Text("Cancel")
-        }
+      )
+    }
+  }
+
+  if (state.showHighlightColorWheelDialog) {
+    val initArgb = com.example.ui.components.RichStyle.parseCustomHighlightArgb(state.activeHighlightStyle)
+    val initColor = if (initArgb != null) {
+      Color(initArgb)
+    } else {
+      com.example.ui.components.HighlightColorOption.resolveIndicatorColor(
+        style = state.activeHighlightStyle,
+        isDark = colors.isDark
+      )
+    }
+    com.example.ui.components.RainbowColorWheelDialog(
+      initialColor = initColor,
+      title = "Highlight Color",
+      showAlpha = false,
+      onDismiss = { state.showHighlightColorWheelDialog = false },
+      onSelectColor = { pickedColor ->
+        val styleKey = com.example.ui.components.RichStyle.customHighlightStyle(pickedColor.toArgb())
+        state.activeHighlightStyle = styleKey
+        formatting.applyHighlightColor(
+          highlightStyle = styleKey,
+          explicitSelection = state.pendingHighlightWheelSelection
+        )
+        state.pendingHighlightWheelSelection = androidx.compose.ui.text.TextRange.Zero
+        state.showHighlightColorWheelDialog = false
       }
     )
   }

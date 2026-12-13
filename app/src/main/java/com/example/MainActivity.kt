@@ -1,7 +1,10 @@
 package com.example
 
 import android.app.Activity
+import android.content.Context
 import android.content.Intent
+import android.content.res.Configuration
+import android.graphics.drawable.ColorDrawable
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -9,12 +12,14 @@ import android.view.Display
 import android.view.WindowManager
 import android.widget.Toast
 import androidx.fragment.app.FragmentActivity
+import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -27,6 +32,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.platform.LocalView
@@ -42,6 +48,7 @@ import androidx.lifecycle.lifecycleScope
 import com.example.data.NoteEntity
 import com.example.data.NoteExtrasCodec
 import com.example.data.NoteReminderScheduler
+import com.example.data.TelegramPopupGatekeeper
 import com.example.data.isEffectiveLinkCard
 import com.example.share.VeilPackageCodec
 import com.example.ui.components.AppUpdateDialog
@@ -51,6 +58,7 @@ import com.example.ui.components.NoteBiometricHelper
 import com.example.ui.components.ProGiftModalDialog
 import com.example.ui.components.TelegramJoinPopupDialog
 import com.example.ui.components.ThemeRevealContainer
+import com.example.ui.components.VeilImportShimmerOverlay
 import com.example.ui.components.openSafeExternalUrl
 import com.example.ui.PcWorkspaceScreen
 import com.example.ui.screens.*
@@ -74,7 +82,43 @@ class MainActivity : FragmentActivity() {
 
   private val viewModel: VeilViewModel by viewModels()
   private val pendingNotificationNoteId = MutableStateFlow<Long?>(null)
+  private val pendingDeepLinkPromoCode = MutableStateFlow<String?>(null)
+  private val isPreparingVeilImport = MutableStateFlow(false)
   private val handledVeilImportKeys = LinkedHashSet<String>()
+
+  private fun resolveThemeIsDark(themeMode: String): Boolean {
+    val systemDark = (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
+      Configuration.UI_MODE_NIGHT_YES
+    return when (themeMode) {
+      "light" -> false
+      "dark", "oled" -> true
+      else -> systemDark
+    }
+  }
+
+  private fun resolveThemeBgColorInt(themeMode: String, isDark: Boolean): Int {
+    return when {
+      themeMode == "oled" -> 0xFF000000.toInt()
+      isDark -> 0xFF0F0F1A.toInt()
+      else -> 0xFFF7F7FB.toInt()
+    }
+  }
+
+  private fun applyWindowThemeImmediately(themeMode: String) {
+    val isDark = resolveThemeIsDark(themeMode)
+    val bgColorInt = resolveThemeBgColorInt(themeMode, isDark)
+    val barStyle = if (isDark) {
+      SystemBarStyle.dark(android.graphics.Color.TRANSPARENT)
+    } else {
+      SystemBarStyle.light(android.graphics.Color.TRANSPARENT, android.graphics.Color.TRANSPARENT)
+    }
+    enableEdgeToEdge(statusBarStyle = barStyle, navigationBarStyle = barStyle)
+    window.setBackgroundDrawable(ColorDrawable(bgColorInt))
+    window.decorView.setBackgroundColor(bgColorInt)
+    val controller = WindowCompat.getInsetsController(window, window.decorView)
+    controller.isAppearanceLightStatusBars = !isDark
+    controller.isAppearanceLightNavigationBars = !isDark
+  }
 
   private fun markAndCheckImportKey(key: String): Boolean {
     if (handledVeilImportKeys.contains(key)) return false
@@ -150,15 +194,31 @@ class MainActivity : FragmentActivity() {
       if (!markAndCheckImportKey("staged:$path")) return
       val file = File(path)
       if (file.exists() && file.isFile) {
+        isPreparingVeilImport.value = true
         viewModel.enqueueIncomingVeilFile(file)
       }
       return
+    }
+    if (action == Intent.ACTION_VIEW) {
+      val dataUri = intent.data
+      if (dataUri != null &&
+        dataUri.scheme.equals("veilnotes", ignoreCase = true) &&
+        dataUri.host.equals("unlock", ignoreCase = true)
+      ) {
+        val code = dataUri.getQueryParameter("code")?.trim()?.take(64).orEmpty()
+        clearConsumedIntent(intent)
+        if (code.isNotEmpty()) {
+          pendingDeepLinkPromoCode.value = code
+        }
+        return
+      }
     }
     if (action == Intent.ACTION_VIEW || action == Intent.ACTION_SEND) {
       val uri = extractIncomingStreamUri(intent) ?: return
       val uriStr = uri.toString()
       clearConsumedIntent(intent)
       if (!markAndCheckImportKey("uri:$uriStr")) return
+      isPreparingVeilImport.value = true
       lifecycleScope.launch {
         val staged = withContext(Dispatchers.IO) {
           VeilPackageCodec.stageValidatedVeilUriToCache(applicationContext, uri)
@@ -166,6 +226,7 @@ class MainActivity : FragmentActivity() {
         staged.onSuccess { cachedFile ->
           viewModel.enqueueIncomingVeilFile(cachedFile)
         }.onFailure {
+          isPreparingVeilImport.value = false
           Toast.makeText(
             this@MainActivity,
             VeilPackageCodec.INVALID_VEIL_FILE_MESSAGE,
@@ -208,32 +269,36 @@ class MainActivity : FragmentActivity() {
 
   override fun onCreate(savedInstanceState: Bundle?) {
     super.onCreate(savedInstanceState)
-    enableEdgeToEdge()
+    val initialThemeHint = com.example.data.VeilPreferences.readThemeModeSync(this)
+    applyWindowThemeImmediately(initialThemeHint)
     enableAdaptiveHighRefreshRate()
+    if (savedInstanceState == null) {
+      TelegramPopupGatekeeper.recordAppOpen(this)
+    }
     extractNotificationNoteId(intent)
     extractVeilImportIntent(intent)
 
     setContent {
       val themeMode by viewModel.themeMode.collectAsState()
+      LaunchedEffect(themeMode) {
+        com.example.data.VeilPreferences.writeThemeModeSync(this@MainActivity, themeMode)
+      }
+      val isLoading by viewModel.isLoading.collectAsState()
       val accentColor by viewModel.accentColor.collectAsState()
       val isIndigoSolid by viewModel.isIndigoSolid.collectAsState()
       val hapticFeedbackEnabled by viewModel.hapticFeedbackEnabled.collectAsState()
       val fontSize by viewModel.fontSize.collectAsState()
       val fontStyle by viewModel.fontStyle.collectAsState()
-      val firstInstallTimeMs by viewModel.firstInstallTimeMs.collectAsState()
-      val proGiftResolved by viewModel.proGiftResolved.collectAsState()
       val proCelebrationEvent by viewModel.proCelebrationEvent.collectAsState()
       val openNoteFromNotification by pendingNotificationNoteId.collectAsState()
+      val incomingPromoCode by pendingDeepLinkPromoCode.collectAsState()
+      val preparingVeilImport by isPreparingVeilImport.collectAsState()
       val remoteConfig by viewModel.remoteConfig.collectAsState()
       val isRefreshingConfig by viewModel.isRefreshingConfig.collectAsState()
       val availableUpdate by viewModel.availableUpdate.collectAsState()
       val isMandatoryUpdate by viewModel.isMandatoryUpdate.collectAsState()
       val isOptionalUpdateDismissed by viewModel.isOptionalUpdateDismissed.collectAsState()
       val updateDownloadState by viewModel.updateDownloadState.collectAsState()
-      val dismissedTelegramPopupId by viewModel.dismissedTelegramPopupId.collectAsState()
-      val telegramPopupRemindAfterMs by viewModel.telegramPopupRemindAfterMs.collectAsState()
-      val joinedTelegramPopupId by viewModel.joinedTelegramPopupId.collectAsState()
-      val telegramMilestoneShownId by viewModel.telegramMilestoneShownId.collectAsState()
       val activeNotes by viewModel.activeNotes.collectAsState()
       val secretPasswordHash by viewModel.secretPasswordHash.collectAsState()
 
@@ -258,6 +323,7 @@ class MainActivity : FragmentActivity() {
               isDark -> 0xFF0F0F1A.toInt()
               else -> 0xFFF7F7FB.toInt()
             }
+            window.setBackgroundDrawable(ColorDrawable(bgColorInt))
             window.decorView.setBackgroundColor(bgColorInt)
             val controller = WindowCompat.getInsetsController(window, view)
             controller.isAppearanceLightStatusBars = !isDark
@@ -279,17 +345,20 @@ class MainActivity : FragmentActivity() {
 
       var revealTrigger by remember { mutableIntStateOf(0) }
       var revealOrigin by remember { mutableStateOf(Offset.Unspecified) }
-      var showProGiftModal by remember { mutableStateOf(false) }
 
-      // 20-second Home Launch Welcome Gift Popup — shown ONLY ONCE ever until claimed or dismissed
-      LaunchedEffect(proGiftResolved) {
-        if (!proGiftResolved) {
-          delay(20_000L)
-          if (!viewModel.proGiftResolved.value) {
-            showProGiftModal = true
-          }
+      LaunchedEffect(incomingPromoCode) {
+        val code = incomingPromoCode ?: return@LaunchedEffect
+        pendingDeepLinkPromoCode.value = null
+        if (viewModel.redeemPromoCode(code)) {
+          Toast.makeText(this@MainActivity, "Pro Unlocked · Early Supporter", Toast.LENGTH_LONG).show()
         } else {
-          showProGiftModal = false
+          viewModel.refreshRemoteData(force = true)
+          delay(1500L)
+          if (viewModel.redeemPromoCode(code)) {
+            Toast.makeText(this@MainActivity, "Pro Unlocked · Early Supporter", Toast.LENGTH_LONG).show()
+          } else {
+            Toast.makeText(this@MainActivity, "Promo code is invalid or inactive", Toast.LENGTH_SHORT).show()
+          }
         }
       }
 
@@ -303,8 +372,6 @@ class MainActivity : FragmentActivity() {
         fontStyle = fontStyle
       ) {
         val reduceMotion = VeilThemeTokens.reduceMotion
-        val animDuration = if (reduceMotion) 0 else 210
-        val fadeDuration = if (reduceMotion) 0 else 190
 
         Box(modifier = Modifier.fillMaxSize().background(VeilThemeTokens.colors.bg)) {
           ThemeRevealContainer(
@@ -329,6 +396,7 @@ class MainActivity : FragmentActivity() {
               navController.navigate(dest) {
                 launchSingleTop = true
               }
+              isPreparingVeilImport.value = false
               if (!extras.isViewOnce) {
                 Toast.makeText(this@MainActivity, "Note imported & opened", Toast.LENGTH_SHORT).show()
               }
@@ -349,7 +417,9 @@ class MainActivity : FragmentActivity() {
                 val isLockedImport = imported.isHidden || extras.isBiometricLocked
                 if (isLockedImport && secretPasswordHash.isEmpty()) {
                   pendingLockedVeilImport = imported
+                  isPreparingVeilImport.value = false
                 } else if (extras.isViewOnce && isLockedImport) {
+                  isPreparingVeilImport.value = false
                   NoteBiometricHelper.openNoteWithBiometricGate(
                     context = this@MainActivity,
                     isLocked = true,
@@ -370,6 +440,7 @@ class MainActivity : FragmentActivity() {
                 } else {
                   viewModel.importSharedNote(imported) { noteId ->
                     if (isLockedImport) {
+                      isPreparingVeilImport.value = false
                       NoteBiometricHelper.openNoteWithBiometricGate(
                         context = this@MainActivity,
                         isLocked = true,
@@ -389,6 +460,7 @@ class MainActivity : FragmentActivity() {
                   }
                 }
               }.onFailure { err ->
+                isPreparingVeilImport.value = false
                 Toast.makeText(
                   this@MainActivity,
                   err.message ?: VeilPackageCodec.INVALID_VEIL_FILE_MESSAGE,
@@ -446,6 +518,14 @@ class MainActivity : FragmentActivity() {
               }
             }
 
+            val enterDuration = if (reduceMotion) 0 else 200
+            val exitDuration = if (reduceMotion) 0 else 150
+            val navSpringSpec = remember(reduceMotion) {
+              spring<Float>(
+                dampingRatio = if (reduceMotion) Spring.DampingRatioNoBouncy else 0.82f,
+                stiffness = if (reduceMotion) Spring.StiffnessHigh else 380f
+              )
+            }
             NavHost(
               navController = navController,
               startDestination = "home",
@@ -453,38 +533,20 @@ class MainActivity : FragmentActivity() {
                 .fillMaxSize()
                 .background(VeilThemeTokens.colors.bg),
               enterTransition = {
-                fadeIn(tween(if (reduceMotion) 0 else 180, easing = FastOutSlowInEasing)) +
-                  scaleIn(
-                    initialScale = 0.93f,
-                    animationSpec = if (reduceMotion) snap() else spring(
-                      dampingRatio = Spring.DampingRatioNoBouncy,
-                      stiffness = Spring.StiffnessMediumLow
-                    )
-                  )
+                fadeIn(tween(enterDuration, easing = FastOutSlowInEasing)) +
+                  scaleIn(initialScale = 0.94f, animationSpec = navSpringSpec)
               },
               exitTransition = {
-                fadeOut(tween(if (reduceMotion) 0 else 160, easing = FastOutSlowInEasing)) +
-                  scaleOut(
-                    targetScale = 0.97f,
-                    animationSpec = tween(if (reduceMotion) 0 else 180, easing = FastOutSlowInEasing)
-                  )
+                fadeOut(tween(exitDuration, easing = FastOutSlowInEasing)) +
+                  scaleOut(targetScale = 0.98f, animationSpec = navSpringSpec)
               },
               popEnterTransition = {
-                fadeIn(tween(if (reduceMotion) 0 else 180, easing = FastOutSlowInEasing)) +
-                  scaleIn(
-                    initialScale = 0.97f,
-                    animationSpec = if (reduceMotion) snap() else spring(
-                      dampingRatio = Spring.DampingRatioNoBouncy,
-                      stiffness = Spring.StiffnessMediumLow
-                    )
-                  )
+                fadeIn(tween(enterDuration, easing = FastOutSlowInEasing)) +
+                  scaleIn(initialScale = 0.97f, animationSpec = navSpringSpec)
               },
               popExitTransition = {
-                scaleOut(
-                  targetScale = 0.94f,
-                  animationSpec = tween(if (reduceMotion) 0 else 180, easing = FastOutSlowInEasing)
-                ) +
-                  fadeOut(tween(if (reduceMotion) 0 else 160, easing = FastOutSlowInEasing))
+                fadeOut(tween(exitDuration, easing = FastOutSlowInEasing)) +
+                  scaleOut(targetScale = 0.95f, animationSpec = navSpringSpec)
               }
             ) {
               composable("home") {
@@ -672,25 +734,6 @@ class MainActivity : FragmentActivity() {
             }
           }
 
-          // Sleek 20-Second Welcome Gift Modal (shown ONCE ever)
-          if (showProGiftModal && !remoteConfig.appSettings.maintenanceMode) {
-            val modalDownloadUrl = remember(remoteConfig.appDownloadUrl, remoteConfig.socialLinks.githubRepo) {
-              remoteConfig.resolvedDownloadUrl()
-            }
-            ProGiftModalDialog(
-              downloadUrl = modalDownloadUrl,
-              onClaim = {
-                viewModel.claimFreeProGift(emitOverlayCelebration = false)
-              },
-              onDismiss = { wasClaimed ->
-                showProGiftModal = false
-                if (!wasClaimed) {
-                  viewModel.dismissProGift()
-                }
-              }
-            )
-          }
-
           // In-App Update System Popup (master Gist `app_update`)
           val updateTarget = availableUpdate
           var installNotice by remember(updateTarget?.versionCode) { mutableStateOf<String?>(null) }
@@ -719,43 +762,56 @@ class MainActivity : FragmentActivity() {
             )
           }
 
-          // Smart Telegram Join Popup (24h Maybe Later snooze + one-time 10+ notes milestone reminder)
+          // Smart Non-Annoying Telegram / Community Popup (2000ms delay after Home renders)
           val tgPopup = remoteConfig.telegramPopup
-          val resolvedTgId = tgPopup.resolvedId
-          val hasJoinedTg = joinedTelegramPopupId == resolvedTgId || dismissedTelegramPopupId == resolvedTgId
-          val showInitialTgPopup = tgPopup.isDisplayable &&
-            !hasJoinedTg &&
-            System.currentTimeMillis() >= telegramPopupRemindAfterMs &&
-            !remoteConfig.appSettings.maintenanceMode &&
-            !showProGiftModal &&
-            !isUpdateDialogVisible
-          val showMilestoneTgPopup = tgPopup.isDisplayable &&
-            joinedTelegramPopupId == resolvedTgId &&
-            activeNotes.size >= tgPopup.milestoneNotesCount &&
-            telegramMilestoneShownId != resolvedTgId &&
-            !remoteConfig.appSettings.maintenanceMode &&
-            !showProGiftModal &&
-            !isUpdateDialogVisible
+          val sessionRandomRoll = remember { kotlin.random.Random.nextFloat() }
+          var showSmartTgPopup by remember { mutableStateOf(false) }
 
-          if (showInitialTgPopup || showMilestoneTgPopup) {
-            val isMilestone = showMilestoneTgPopup && !showInitialTgPopup
+          LaunchedEffect(
+            isLoading,
+            isUpdateDialogVisible,
+            remoteConfig.appSettings.maintenanceMode,
+            tgPopup,
+            activeNotes.size
+          ) {
+            if (isLoading || isUpdateDialogVisible || remoteConfig.appSettings.maintenanceMode || !tgPopup.isDisplayable) {
+              showSmartTgPopup = false
+              return@LaunchedEffect
+            }
+            val eligible = TelegramPopupGatekeeper.evaluateEligibility(
+              context = this@MainActivity,
+              popup = tgPopup,
+              activeNoteCount = activeNotes.size,
+              sessionRandomRoll = sessionRandomRoll
+            )
+            if (!eligible) {
+              showSmartTgPopup = false
+              return@LaunchedEffect
+            }
+            delay(2000L)
+            showSmartTgPopup = TelegramPopupGatekeeper.evaluateEligibility(
+              context = this@MainActivity,
+              popup = tgPopup,
+              activeNoteCount = activeNotes.size,
+              sessionRandomRoll = sessionRandomRoll
+            )
+          }
+
+          if (showSmartTgPopup) {
             TelegramJoinPopupDialog(
               popup = tgPopup,
-              isMilestoneReminder = isMilestone,
               onJoinTelegram = {
-                if (isMilestone) {
-                  viewModel.markTelegramMilestoneShown(resolvedTgId)
-                } else {
-                  viewModel.markTelegramPopupJoined(resolvedTgId)
-                }
+                TelegramPopupGatekeeper.markJoined(this@MainActivity, tgPopup, activeNotes.size)
+                showSmartTgPopup = false
                 openSafeExternalUrl(this@MainActivity, tgPopup.telegramUrl)
               },
               onMaybeLater = {
-                if (isMilestone) {
-                  viewModel.markTelegramMilestoneShown(resolvedTgId)
-                } else {
-                  viewModel.snoozeTelegramPopup(tgPopup.remindHours)
-                }
+                TelegramPopupGatekeeper.markDeferredOrCancelled(this@MainActivity, tgPopup, activeNotes.size)
+                showSmartTgPopup = false
+              },
+              onCancel = {
+                TelegramPopupGatekeeper.markDeferredOrCancelled(this@MainActivity, tgPopup, activeNotes.size)
+                showSmartTgPopup = false
               }
             )
           }
@@ -771,6 +827,15 @@ class MainActivity : FragmentActivity() {
 
           // Lightweight 2-second Compose Canvas confetti celebration + "Pro Features Unlocked! 🎉" toast
           ConfettiCelebrationOverlay(triggerKey = proCelebrationEvent)
+
+          // Sleek Note Surface Shimmer Skeleton while parsing & decrypting `.veil` imports on Dispatchers.IO
+          AnimatedVisibility(
+            visible = preparingVeilImport,
+            enter = EnterTransition.None,
+            exit = fadeOut(tween(if (reduceMotion) 0 else 200, easing = FastOutSlowInEasing))
+          ) {
+            VeilImportShimmerOverlay(reduceMotion = reduceMotion)
+          }
         }
       }
     }

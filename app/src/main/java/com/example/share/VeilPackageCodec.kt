@@ -14,9 +14,13 @@ import com.example.data.DoodleStrokeData
 import com.example.data.NoteEntity
 import com.example.data.NoteExtrasCodec
 import com.example.data.NoteExtrasData
+import com.example.data.NoteMusicData
+import com.example.data.ProUnlockManager
 import com.example.data.RichSpanData
 import com.example.data.SavedLinkData
+import com.example.data.ScratchCardData
 import com.example.data.SmartLinkUtils
+import com.example.data.VoiceNoteData
 import com.example.data.toSavedLinkData
 import org.json.JSONArray
 import org.json.JSONObject
@@ -36,10 +40,15 @@ import java.util.zip.GZIPOutputStream
  */
 object VeilPackageCodec {
   private val MAGIC_HEADER = "VEIL_PKG_V1".toByteArray(Charsets.US_ASCII)
-  const val MAX_VEIL_FILE_BYTES = 16 * 1024 * 1024
-  private const val MAX_DECOMPRESSED_BYTES = 24 * 1024 * 1024
+  const val MAX_VEIL_FILE_BYTES = 24 * 1024 * 1024
+  private const val MAX_DECOMPRESSED_BYTES = 36 * 1024 * 1024
   private const val MAX_IMAGE_COUNT = 10
   private const val MAX_SINGLE_IMAGE_DECODED_BYTES = 4 * 1024 * 1024
+  private const val MAX_VOICE_NOTE_COUNT = 6
+  private const val MAX_SINGLE_VOICE_BYTES = 3 * 1024 * 1024
+  private const val MAX_MUSIC_STANDARD_BYTES = 4 * 1024 * 1024
+  private const val MAX_MUSIC_HIGH_BYTES = 8 * 1024 * 1024
+  private val ALLOWED_AUDIO_EXTENSIONS = setOf("mp3", "m4a", "aac", "wav", "ogg", "flac", "opus")
   private const val MAX_IMAGE_DIMENSION_PX = 1280
   private const val JPEG_QUALITY = 80
   private const val MAGIC_SNIFF_BYTES = 16
@@ -204,6 +213,30 @@ object VeilPackageCodec {
           extras.codeBlocks.forEach { cb -> if (cb.text.isNotBlank()) put(cb.text) }
         })
       }
+      if (extras.scratchCards.isNotEmpty()) {
+        put("sc", JSONArray().apply {
+          extras.scratchCards.forEach { sc ->
+            if (!sc.hasContent()) return@forEach
+            val scObj = JSONObject().apply {
+              put("ct", sc.contentType.ifBlank { "text" })
+              if (sc.secretText.isNotBlank()) put("t", sc.secretText)
+              // Timed scratch cards ALWAYS export un-scratched with timerSeconds intact (even in Creator Mode)
+              put("r", if (sc.timerSeconds > 0) false else sc.isRevealed)
+              if (sc.timerSeconds > 0) put("ts", sc.timerSeconds)
+              if (sc.contentType == "image" && sc.imagePath.isNotBlank()) {
+                val compressed = compressImageFileToJpeg(sc.imagePath)
+                if (compressed != null) {
+                  put("b64", Base64.encodeToString(compressed, Base64.NO_WRAP))
+                }
+              }
+              if (sc.contentType == "draw" && sc.strokes.isNotEmpty()) {
+                put("s", encodeStrokes(sc.strokes))
+              }
+            }
+            put(scObj)
+          }
+        })
+      }
       if (extras.richSpans.isNotEmpty()) {
         put("sp", JSONArray().apply {
           extras.richSpans.forEach { sp ->
@@ -254,6 +287,50 @@ object VeilPackageCodec {
           })
         }
         if (imgArr.length() > 0) put("imgs", imgArr)
+      }
+
+      if (extras.voiceNotes.isNotEmpty()) {
+        val vnArr = JSONArray()
+        extras.voiceNotes.take(MAX_VOICE_NOTE_COUNT).forEach { vn ->
+          val vf = File(vn.filePath)
+          if (vf.exists() && vf.isFile && vf.length() in 256L..MAX_SINGLE_VOICE_BYTES.toLong()) {
+            val rawAudio = runCatching { vf.readBytes() }.getOrNull()
+            if (rawAudio != null && rawAudio.isNotEmpty()) {
+              vnArr.put(JSONObject().apply {
+                put("id", vn.id)
+                put("d", vn.durationMs.coerceAtLeast(1_000L))
+                put("ts", vn.createdAt)
+                put("b64", Base64.encodeToString(rawAudio, Base64.NO_WRAP))
+              })
+            }
+          }
+        }
+        if (vnArr.length() > 0) put("vn", vnArr)
+      }
+
+      extras.attachedMusic?.let { music ->
+        val mObj = JSONObject().apply {
+          put("m", music.mode)
+          put("t", music.calmTrackId)
+          if (music.songName.isNotBlank()) put("n", music.songName.take(60))
+          put("d", music.songDurationMs.coerceAtLeast(0L))
+          put("s", music.trimStartMs.coerceAtLeast(0L))
+          put("e", music.trimEndMs.coerceAtLeast(1_000L))
+          put("q", music.quality.ifBlank { "standard" })
+        }
+        if (music.mode == "my_song" && music.songPath.isNotBlank()) {
+          val mf = File(music.songPath)
+          val maxBytes = if (music.quality == "high") MAX_MUSIC_HIGH_BYTES else MAX_MUSIC_STANDARD_BYTES
+          if (mf.exists() && mf.isFile && mf.length() in 256L..maxBytes.toLong()) {
+            val ext = mf.extension.lowercase().takeIf { it in ALLOWED_AUDIO_EXTENSIONS } ?: "mp3"
+            val audioBytes = runCatching { mf.readBytes() }.getOrNull()
+            if (audioBytes != null && audioBytes.isNotEmpty()) {
+              mObj.put("ext", ext)
+              mObj.put("b64", Base64.encodeToString(audioBytes, Base64.NO_WRAP))
+            }
+          }
+        }
+        put("mus", mObj)
       }
     }
 
@@ -315,8 +392,10 @@ object VeilPackageCodec {
   }
 
   private fun parseNoteObject(context: Context, obj: JSONObject): NoteEntity {
-    val isViewOnce = obj.optBoolean("view_once", false)
+    val rawIsViewOnce = obj.optBoolean("view_once", false)
     val sharePacketId = obj.optString("share_packet_id", "").trim().take(128)
+    val bypassViewOnce = ProUnlockManager.isBypassIncomingViewOnce(context)
+    val isViewOnce = rawIsViewOnce && !bypassViewOnce
     if (isViewOnce) {
       if (sharePacketId.isBlank() || VeilViewOnceManager.isPacketConsumed(context, sharePacketId)) {
         throw ViewOnceExpiredException()
@@ -342,6 +421,45 @@ object VeilPackageCodec {
       for (i in 0 until minOf(arr.length(), 100)) {
         val t = arr.optString(i, "")
         if (t.isNotBlank()) codeBlocks.add(CodeBlockData(id = (i + 1).toLong(), text = t))
+      }
+    }
+
+    val scratchCards = mutableListOf<ScratchCardData>()
+    obj.optJSONArray("sc")?.let { arr ->
+      val scratchImgDir = File(context.filesDir, "note_images").apply { if (!exists()) mkdirs() }
+      val tsNow = System.currentTimeMillis()
+      for (i in 0 until minOf(arr.length(), 40)) {
+        val o = arr.optJSONObject(i) ?: continue
+        val ct = o.optString("ct", "text").ifBlank { "text" }
+        val t = o.optString("t", "").take(2_000)
+        val timerSec = o.optInt("ts", 0).coerceIn(0, 120)
+        val strokes = decodeStrokes(o.optJSONArray("s"))
+        var restoredImgPath = ""
+        if (ct == "image") {
+          val b64 = o.optString("b64", "")
+          if (b64.isNotBlank()) {
+            val imgBytes = runCatching { Base64.decode(b64, Base64.DEFAULT) }.getOrNull()
+            if (imgBytes != null && imgBytes.isNotEmpty() && imgBytes.size <= MAX_SINGLE_IMAGE_DECODED_BYTES) {
+              if (!isSafeImageBytes(imgBytes)) throw IllegalArgumentException(UNSAFE_ERROR)
+              val ext = detectSafeImageExtension(imgBytes)
+              val outFile = File(scratchImgDir, "veil_sc_${tsNow}_${i}_${UUID.randomUUID().toString().take(5)}.$ext")
+              FileOutputStream(outFile).use { it.write(imgBytes) }
+              restoredImgPath = outFile.absolutePath
+            }
+          }
+        }
+        val card = ScratchCardData(
+          id = (i + 1).toLong(),
+          secretText = t,
+          isRevealed = if (timerSec > 0) false else o.optBoolean("r", false),
+          contentType = ct,
+          imagePath = restoredImgPath,
+          strokes = strokes,
+          timerSeconds = timerSec
+        )
+        if (card.hasContent()) {
+          scratchCards.add(card)
+        }
       }
     }
 
@@ -416,6 +534,65 @@ object VeilPackageCodec {
       }
     }
 
+    val restoredVoices = mutableListOf<VoiceNoteData>()
+    obj.optJSONArray("vn")?.let { arr ->
+      val voiceDir = File(context.filesDir, "note_voice").apply { if (!exists()) mkdirs() }
+      val ts = System.currentTimeMillis()
+      for (i in 0 until minOf(arr.length(), MAX_VOICE_NOTE_COUNT)) {
+        val vObj = arr.optJSONObject(i) ?: continue
+        val b64 = vObj.optString("b64", "")
+        if (b64.isBlank()) continue
+        val vBytes = runCatching { Base64.decode(b64, Base64.DEFAULT) }.getOrNull() ?: continue
+        if (vBytes.size < 256 || vBytes.size > MAX_SINGLE_VOICE_BYTES) continue
+        rejectDangerousSignatures(vBytes)
+        val outFile = File(voiceDir, "veil_v_${ts}_${i}_${UUID.randomUUID().toString().take(5)}.m4a")
+        FileOutputStream(outFile).use { it.write(vBytes) }
+        restoredVoices.add(
+          VoiceNoteData(
+            id = vObj.optLong("id", ts + i),
+            filePath = outFile.absolutePath,
+            durationMs = vObj.optLong("d", 1_000L).coerceAtLeast(1_000L),
+            createdAt = vObj.optLong("ts", ts)
+          )
+        )
+      }
+    }
+
+    val restoredMusic: NoteMusicData? = obj.optJSONObject("mus")?.let { mObj ->
+      val mode = mObj.optString("m", "calm").ifBlank { "calm" }
+      val calmTrackId = mObj.optString("t", "piano").ifBlank { "piano" }
+      val songName = mObj.optString("n", "").trim().take(60)
+      val dur = mObj.optLong("d", 0L).coerceAtLeast(0L)
+      val trimS = mObj.optLong("s", 0L).coerceAtLeast(0L)
+      val trimE = mObj.optLong("e", 30_000L).coerceAtLeast(1_000L)
+      val quality = mObj.optString("q", "standard").ifBlank { "standard" }
+      if (mode == "my_song") {
+        val b64 = mObj.optString("b64", "")
+        val ext = mObj.optString("ext", "mp3").lowercase().takeIf { it in ALLOWED_AUDIO_EXTENSIONS } ?: "mp3"
+        val mBytes = if (b64.isNotBlank()) runCatching { Base64.decode(b64, Base64.DEFAULT) }.getOrNull() else null
+        if (mBytes != null && mBytes.size in 256..MAX_MUSIC_HIGH_BYTES) {
+          rejectDangerousSignatures(mBytes)
+          val musicDir = File(context.filesDir, "note_music").apply { if (!exists()) mkdirs() }
+          val outFile = File(musicDir, "veil_m_${System.currentTimeMillis()}_${UUID.randomUUID().toString().take(5)}.$ext")
+          FileOutputStream(outFile).use { it.write(mBytes) }
+          NoteMusicData(
+            mode = "my_song",
+            calmTrackId = calmTrackId,
+            songName = songName.ifBlank { "Shared Song" },
+            songPath = outFile.absolutePath,
+            songDurationMs = dur,
+            trimStartMs = trimS,
+            trimEndMs = trimE,
+            quality = quality
+          )
+        } else {
+          NoteMusicData(mode = "calm", calmTrackId = calmTrackId, songName = calmTrackId, quality = quality)
+        }
+      } else {
+        NoteMusicData(mode = "calm", calmTrackId = calmTrackId, songName = songName, quality = quality)
+      }
+    }
+
     val extras = NoteExtrasData(
       isChecklistMode = checklist.isNotEmpty(),
       checklist = checklist,
@@ -430,6 +607,9 @@ object VeilPackageCodec {
       overlayStrokes = overlayStrokes,
       imageFitModes = restoredFitModes,
       imageCropBiases = restoredCropBiases,
+      voiceNotes = restoredVoices,
+      attachedMusic = restoredMusic,
+      scratchCards = scratchCards,
       isViewOnce = isViewOnce,
       sharePacketId = if (isViewOnce) sharePacketId else ""
     )

@@ -8,8 +8,10 @@ import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.waitForUpOrCancellation
@@ -18,13 +20,21 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.sp
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
@@ -39,6 +49,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
+import com.example.ui.components.AnimatedEqualizerBars
 import com.example.ui.components.FindInNoteBar
 import com.example.ui.components.VeilIcons
 import com.example.ui.components.tactilePress
@@ -56,6 +67,10 @@ fun NoteEditorTopBar(
   isColoredNote: Boolean,
   enableSharing: Boolean = true,
   findMatchCount: Int,
+  musicLabel: String = "",
+  isMusicPlaying: Boolean = false,
+  onToggleMusicPill: () -> Unit = {},
+  onOpenMusicPicker: () -> Unit = {},
   haptic: androidx.compose.ui.hapticfeedback.HapticFeedback,
   onBack: () -> Unit,
   modifier: Modifier = Modifier
@@ -131,10 +146,15 @@ fun NoteEditorTopBar(
     screenBg = screenBg,
     tonalSurfaceColor = tonalSurfaceColor,
     isColoredNote = isColoredNote,
+    musicLabel = musicLabel,
+    isMusicPlaying = isMusicPlaying,
+    onToggleMusicPill = onToggleMusicPill,
+    onOpenMusicPicker = onOpenMusicPicker,
     modifier = modifier
   )
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun NoteEditorTopBar(
   noteId: Long,
@@ -167,6 +187,10 @@ fun NoteEditorTopBar(
   screenBg: Color,
   tonalSurfaceColor: Color,
   isColoredNote: Boolean,
+  musicLabel: String = "",
+  isMusicPlaying: Boolean = false,
+  onToggleMusicPill: () -> Unit = {},
+  onOpenMusicPicker: () -> Unit = {},
   modifier: Modifier = Modifier
 ) {
   val colors = VeilThemeTokens.colors
@@ -203,6 +227,65 @@ fun NoteEditorTopBar(
           .testTag("editor_back_button")
       ) {
         VeilIcons.ArrowBack(tint = surfaceInk, size = 24.dp)
+      }
+
+      if (musicLabel.isNotBlank()) {
+        val pillShape = RoundedCornerShape(14.dp)
+        val pillBg = tonalSurfaceColor
+        val pillBorder = surfaceInk.copy(alpha = if (isMusicPlaying) 0.24f else 0.10f)
+        val playTint = if (isColoredNote) surfaceInk else colors.accent
+        Row(
+          modifier = Modifier
+            .padding(start = 2.dp, end = 6.dp)
+            .height(40.dp)
+            .widthIn(max = 166.dp)
+            .clip(pillShape)
+            .background(pillBg)
+            .border(1.dp, pillBorder, pillShape)
+            .testTag("editor_topbar_music_pill"),
+          verticalAlignment = Alignment.CenterVertically
+        ) {
+          // Tap play/pause or equalizer wave to toggle audio WITHOUT re-showing dismissed card
+          Row(
+            modifier = Modifier
+              .fillMaxHeight()
+              .tactilePress(scaleDown = 0.92f, hapticOnClick = true) {
+                onToggleMusicPill()
+              }
+              .padding(start = 10.dp, end = 7.dp)
+              .semantics { contentDescription = if (isMusicPlaying) "Pause $musicLabel" else "Play $musicLabel" }
+              .testTag("editor_topbar_music_toggle"),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp)
+          ) {
+            if (isMusicPlaying) {
+              AnimatedEqualizerBars(tint = playTint, isPlaying = true)
+            } else {
+              VeilIcons.PlayFill(tint = playTint, size = 13.dp)
+            }
+          }
+
+          // Tap title to open matching Song or Music picker
+          Box(
+            modifier = Modifier
+              .fillMaxHeight()
+              .tactilePress(scaleDown = 0.96f, hapticOnClick = true) {
+                onOpenMusicPicker()
+              }
+              .padding(end = 11.dp)
+              .semantics { contentDescription = "Open music settings for $musicLabel" }
+              .testTag("editor_topbar_music_title"),
+            contentAlignment = Alignment.CenterStart
+          ) {
+            Text(
+              text = musicLabel,
+              style = VeilTextStyles.labelChip.copy(fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold),
+              color = surfaceInk,
+              maxLines = 1,
+              overflow = TextOverflow.Ellipsis
+            )
+          }
+        }
       }
 
       Spacer(modifier = Modifier.weight(1f))

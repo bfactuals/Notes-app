@@ -215,9 +215,9 @@ fun SettingsProFeaturesCard(
       )
       Spacer(modifier = Modifier.height(2.dp))
       Text(
-        text = "Timer, calculator, lock & more",
+        text = if (proGiftClaimed) "Pro Unlocked · Early Supporter" else "Unlock via invite link or promo code",
         style = VeilThemeTokens.metaStyle.copy(fontWeight = FontWeight.Normal),
-        color = colors.muted,
+        color = if (proGiftClaimed) colors.accent else colors.muted,
         maxLines = 1
       )
     }
@@ -229,7 +229,7 @@ fun SettingsProFeaturesCard(
         .padding(horizontal = 9.dp, vertical = 4.dp)
     ) {
       Text(
-        text = if (proGiftClaimed) "PRO ACTIVE" else "100% OFF",
+        text = if (proGiftClaimed) "EARLY SUPPORTER" else "UNLOCK",
         style = VeilThemeTokens.labelChipStyle.copy(
           fontSize = 10.sp,
           fontWeight = FontWeight.Bold,

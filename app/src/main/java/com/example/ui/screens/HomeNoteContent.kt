@@ -35,9 +35,11 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import com.example.data.DoodleStrokeData
@@ -147,10 +149,16 @@ fun NoteCardContent(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(6.dp)
       ) {
+        val typeScale = VeilThemeTokens.typographyPrefs.scale
         Text(
           text = note.title.ifBlank { "Untitled" },
           fontFamily = activeFontFamily,
-          style = VeilThemeTokens.cardTitleStyle.copy(fontFamily = activeFontFamily),
+          style = VeilThemeTokens.cardTitleStyle.copy(
+            fontFamily = activeFontFamily,
+            fontWeight = FontWeight.Bold,
+            fontSize = (16.5f * typeScale).sp,
+            lineHeight = (22f * typeScale).sp
+          ),
           color = if (note.title.isNotBlank()) cardInk else cardMuted,
           maxLines = 2,
           overflow = TextOverflow.Ellipsis,
@@ -224,17 +232,23 @@ fun NoteCardContent(
       }
     }
 
+    val typeScale = VeilThemeTokens.typographyPrefs.scale
     if (note.title.isNotEmpty()) {
       Text(
         text = note.title,
         fontFamily = activeFontFamily,
-        style = VeilThemeTokens.cardTitleStyle.copy(fontFamily = activeFontFamily),
+        style = VeilThemeTokens.cardTitleStyle.copy(
+          fontFamily = activeFontFamily,
+          fontWeight = FontWeight.Bold,
+          fontSize = (16.5f * typeScale).sp,
+          lineHeight = (22f * typeScale).sp
+        ),
         color = cardInk,
         maxLines = 2,
         overflow = TextOverflow.Ellipsis
       )
       if (preview.plainBodyPreview.isNotEmpty() || preview.hasDoodle || preview.orderedChecklist.isNotEmpty()) {
-        Spacer(modifier = Modifier.height(6.dp))
+        Spacer(modifier = Modifier.height(5.dp))
       }
     }
 
@@ -286,8 +300,13 @@ fun NoteCardContent(
       Text(
         text = preview.plainBodyPreview,
         fontFamily = activeFontFamily,
-        style = VeilThemeTokens.cardBodyStyle.copy(fontFamily = activeFontFamily),
-        color = cardInk,
+        style = VeilThemeTokens.cardBodyStyle.copy(
+          fontFamily = activeFontFamily,
+          fontWeight = FontWeight.Normal,
+          fontSize = (13.5f * typeScale).sp,
+          lineHeight = (19.5f * typeScale).sp
+        ),
+        color = cardInk.copy(alpha = 0.70f),
         maxLines = 6,
         overflow = TextOverflow.Ellipsis
       )

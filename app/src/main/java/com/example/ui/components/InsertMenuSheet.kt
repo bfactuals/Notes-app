@@ -8,12 +8,14 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
-import androidx.compose.runtime.Composable
+import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
@@ -33,13 +35,16 @@ import com.example.ui.theme.VeilTextStyles
 import com.example.ui.theme.VeilThemeTokens
 
 /**
- * Ultra-clean 2-Row x 3-Column "+" Insert Menu that ALWAYS renders all 6 tiles
- * with ONLY a crisp icon and single short label (zero sub-labels or gesture hints).
+ * Clean 2-Row x 4-Column "+" Insert Menu:
+ * Row 1: Image | Draw | Checklist | Code (long-press -> Secret Scratch Card)
+ * Row 2: Voice | Song | Music | Date (1-tap date, 2-tap date+time)
+ * Strictly preserves all existing tap, double-tap, and long-press gestures.
  */
 @Composable
 fun InsertMenuSheet(
   sheetBg: Color,
   tonalColor: Color = VeilThemeTokens.colors.bg,
+  isSongActive: Boolean = false,
   isMusicPlaying: Boolean = false,
   onAddImage: () -> Unit,
   onTakePhoto: () -> Unit,
@@ -48,14 +53,19 @@ fun InsertMenuSheet(
   onDrawOverNote: () -> Unit,
   onChecklist: () -> Unit,
   onInsertCodeBlock: () -> Unit,
+  onInsertScratchCard: () -> Unit,
   onVoiceNote: () -> Unit,
   onDirectVoiceCapture: () -> Unit,
+  onOpenSong: () -> Unit,
   onOpenMusic: () -> Unit,
+  onInsertDate: () -> Unit,
+  onInsertDateTime: () -> Unit,
   modifier: Modifier = Modifier
 ) {
   val colors = VeilThemeTokens.colors
   val shape = RoundedCornerShape(22.dp)
   val borderColor = if (colors.isDark) Color.White.copy(alpha = 0.10f) else Color.Black.copy(alpha = 0.09f)
+  var isScratchTileActive by remember { mutableStateOf(false) }
 
   Column(
     modifier = modifier
@@ -70,21 +80,21 @@ fun InsertMenuSheet(
       .background(sheetBg)
       .border(1.dp, borderColor, shape)
       .pointerInput(Unit) { detectTapGestures { } }
-      .padding(12.dp)
+      .padding(10.dp)
       .testTag("insert_tools_panel"),
     verticalArrangement = Arrangement.spacedBy(8.dp)
   ) {
-    // Row 1: Image | Draw | Checklist
+    // Row 1: Image | Draw | Checklist | Code (Long-press -> Scratch)
     Row(
       modifier = Modifier.fillMaxWidth(),
-      horizontalArrangement = Arrangement.spacedBy(8.dp)
+      horizontalArrangement = Arrangement.spacedBy(7.dp)
     ) {
       InsertGridTile(
         label = "Image",
         tonalColor = tonalColor,
         active = false,
         tag = "insert_tile_image",
-        icon = { tint -> VeilIcons.ImageOutline(tint = tint, size = 22.dp) },
+        icon = { tint -> VeilIcons.ImageOutline(tint = tint, size = 21.dp) },
         onTap = onAddImage,
         onDoubleTap = onTakePhoto,
         modifier = Modifier.weight(1f)
@@ -94,7 +104,7 @@ fun InsertMenuSheet(
         tonalColor = tonalColor,
         active = false,
         tag = "insert_tile_draw",
-        icon = { tint -> VeilIcons.Pen(tint = tint, size = 22.dp) },
+        icon = { tint -> VeilIcons.Pen(tint = tint, size = 21.dp) },
         onTap = onFullPageDrawing,
         onDoubleTap = onInlineDrawBox,
         onLongPress = onDrawOverNote,
@@ -105,43 +115,78 @@ fun InsertMenuSheet(
         tonalColor = tonalColor,
         active = false,
         tag = "insert_tile_checklist",
-        icon = { tint -> VeilIcons.Checklist(tint = tint, size = 22.dp) },
+        icon = { tint -> VeilIcons.Checklist(tint = tint, size = 21.dp) },
         onTap = onChecklist,
+        modifier = Modifier.weight(1f)
+      )
+      InsertGridTile(
+        label = if (isScratchTileActive) "Scratch" else "Code",
+        tonalColor = tonalColor,
+        active = isScratchTileActive,
+        tag = if (isScratchTileActive) "insert_tile_scratch" else "insert_tile_code",
+        icon = { tint ->
+          if (isScratchTileActive) {
+            VeilIcons.SparklesOutline(tint = tint, size = 21.dp)
+          } else {
+            VeilIcons.CodeOutline(tint = tint, size = 21.dp)
+          }
+        },
+        onTap = {
+          if (isScratchTileActive) {
+            isScratchTileActive = false
+            onInsertScratchCard()
+          } else {
+            onInsertCodeBlock()
+          }
+        },
+        onLongPress = {
+          isScratchTileActive = !isScratchTileActive
+        },
         modifier = Modifier.weight(1f)
       )
     }
 
-    // Row 2: Code | Voice | Music
+    // Row 2: Voice | Song | Music | Date
     Row(
       modifier = Modifier.fillMaxWidth(),
-      horizontalArrangement = Arrangement.spacedBy(8.dp)
+      horizontalArrangement = Arrangement.spacedBy(7.dp)
     ) {
-      InsertGridTile(
-        label = "Code",
-        tonalColor = tonalColor,
-        active = false,
-        tag = "insert_tile_code",
-        icon = { tint -> VeilIcons.CodeOutline(tint = tint, size = 22.dp) },
-        onTap = onInsertCodeBlock,
-        modifier = Modifier.weight(1f)
-      )
       InsertGridTile(
         label = "Voice",
         tonalColor = tonalColor,
         active = false,
         tag = "insert_tile_voice",
-        icon = { tint -> VeilIcons.Mic(tint = tint, size = 22.dp) },
+        icon = { tint -> VeilIcons.Mic(tint = tint, size = 21.dp) },
         onTap = onVoiceNote,
         onDoubleTap = onDirectVoiceCapture,
         modifier = Modifier.weight(1f)
       )
       InsertGridTile(
+        label = "Song",
+        tonalColor = tonalColor,
+        active = isSongActive,
+        tag = "insert_tile_song",
+        icon = { tint -> SongDiscOutlineIcon(tint = tint, size = 21.dp) },
+        onTap = onOpenSong,
+        modifier = Modifier.weight(1f)
+      )
+      InsertGridTile(
         label = "Music",
         tonalColor = tonalColor,
-        active = isMusicPlaying,
+        active = isMusicPlaying && !isSongActive,
         tag = "insert_tile_music",
-        icon = { tint -> MusicNoteOutlineIcon(tint = tint, size = 22.dp) },
+        icon = { tint -> MusicNoteOutlineIcon(tint = tint, size = 21.dp) },
         onTap = onOpenMusic,
+        modifier = Modifier.weight(1f)
+      )
+      InsertGridTile(
+        label = "Date",
+        tonalColor = tonalColor,
+        active = false,
+        tag = "insert_tile_date",
+        icon = { tint -> CalendarDateOutlineIcon(tint = tint, size = 21.dp) },
+        onTap = onInsertDate,
+        onDoubleTap = onInsertDateTime,
         modifier = Modifier.weight(1f)
       )
     }
@@ -167,8 +212,8 @@ private fun InsertGridTile(
 
   Box(
     modifier = modifier
-      .heightIn(min = 72.dp)
-      .clip(RoundedCornerShape(16.dp))
+      .heightIn(min = 68.dp)
+      .clip(RoundedCornerShape(15.dp))
       .background(tileBg)
       .pointerInput(onTap, onDoubleTap, onLongPress) {
         detectTapGestures(
@@ -190,14 +235,14 @@ private fun InsertGridTile(
           } else null
         )
       }
-      .padding(horizontal = 8.dp, vertical = 12.dp)
+      .padding(horizontal = 4.dp, vertical = 10.dp)
       .semantics { contentDescription = label }
       .testTag(tag),
     contentAlignment = Alignment.Center
   ) {
     Column(
       horizontalAlignment = Alignment.CenterHorizontally,
-      verticalArrangement = Arrangement.spacedBy(6.dp)
+      verticalArrangement = Arrangement.spacedBy(5.dp)
     ) {
       Box(contentAlignment = Alignment.TopEnd) {
         icon(tileInk)
@@ -214,7 +259,7 @@ private fun InsertGridTile(
       Text(
         text = label,
         style = VeilTextStyles.labelChip.copy(
-          fontSize = 12.5.sp,
+          fontSize = 11.5.sp,
           fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium
         ),
         color = tileInk,
@@ -253,5 +298,69 @@ fun MusicNoteOutlineIcon(
       center = Offset(s * 0.70f, s * 0.66f),
       style = stroke
     )
+  }
+}
+
+@Composable
+fun SongDiscOutlineIcon(
+  tint: Color,
+  size: Dp = 20.dp,
+  modifier: Modifier = Modifier
+) {
+  Canvas(modifier = modifier.size(size)) {
+    val s = this.size.minDimension
+    val stroke = Stroke(width = s * 0.085f, cap = StrokeCap.Round, join = StrokeJoin.Round)
+    val center = Offset(s * 0.5f, s * 0.5f)
+    drawCircle(color = tint, radius = s * 0.38f, center = center, style = stroke)
+    drawCircle(color = tint, radius = s * 0.12f, center = center, style = stroke)
+    drawArc(
+      color = tint,
+      startAngle = 205f,
+      sweepAngle = 55f,
+      useCenter = false,
+      topLeft = Offset(s * 0.25f, s * 0.25f),
+      size = Size(s * 0.5f, s * 0.5f),
+      style = Stroke(width = s * 0.07f, cap = StrokeCap.Round)
+    )
+  }
+}
+
+@Composable
+fun CalendarDateOutlineIcon(
+  tint: Color,
+  size: Dp = 20.dp,
+  modifier: Modifier = Modifier
+) {
+  Canvas(modifier = modifier.size(size)) {
+    val s = this.size.minDimension
+    val stroke = Stroke(width = s * 0.085f, cap = StrokeCap.Round, join = StrokeJoin.Round)
+    drawRoundRect(
+      color = tint,
+      topLeft = Offset(s * 0.15f, s * 0.22f),
+      size = Size(s * 0.70f, s * 0.63f),
+      cornerRadius = CornerRadius(s * 0.12f, s * 0.12f),
+      style = stroke
+    )
+    drawLine(
+      color = tint,
+      start = Offset(s * 0.16f, s * 0.42f),
+      end = Offset(s * 0.84f, s * 0.42f),
+      strokeWidth = s * 0.08f
+    )
+    drawLine(
+      color = tint,
+      start = Offset(s * 0.34f, s * 0.13f),
+      end = Offset(s * 0.34f, s * 0.27f),
+      strokeWidth = s * 0.085f,
+      cap = StrokeCap.Round
+    )
+    drawLine(
+      color = tint,
+      start = Offset(s * 0.66f, s * 0.13f),
+      end = Offset(s * 0.66f, s * 0.27f),
+      strokeWidth = s * 0.085f,
+      cap = StrokeCap.Round
+    )
+    drawCircle(color = tint, radius = s * 0.055f, center = Offset(s * 0.50f, s * 0.62f))
   }
 }

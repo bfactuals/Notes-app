@@ -23,6 +23,16 @@ import java.util.UUID
 import kotlin.coroutines.resume
 import kotlin.math.roundToInt
 
+data class NormalizedCropRect(
+  val left: Float = 0f,
+  val top: Float = 0f,
+  val right: Float = 1f,
+  val bottom: Float = 1f
+) {
+  val isFull: Boolean
+    get() = left <= 0.005f && top <= 0.005f && right >= 0.995f && bottom >= 0.995f
+}
+
 object NoteImageHelper {
 
   private const val STANDARD_MAX_EDGE = 1280
@@ -54,7 +64,8 @@ object NoteImageHelper {
   suspend fun copyUriToInternalStorage(
     context: Context,
     sourceUri: Uri,
-    isHd: Boolean = false
+    isHd: Boolean = false,
+    cropRect: NormalizedCropRect? = null
   ): String? = withContext(Dispatchers.IO) {
     val dir = imagesDir(context)
     val stamp = System.currentTimeMillis()
@@ -76,7 +87,7 @@ object NoteImageHelper {
       val maxEdge = if (isHd) HD_MAX_EDGE else STANDARD_MAX_EDGE
       val quality = if (isHd) HD_JPEG_QUALITY else STANDARD_JPEG_QUALITY
       val targetBytes = if (isHd) Long.MAX_VALUE else STANDARD_TARGET_MAX_BYTES
-      val compressedOk = compressFileInBackground(tempFile, destFile, maxEdge, quality, targetBytes)
+      val compressedOk = compressFileInBackground(tempFile, destFile, maxEdge, quality, targetBytes, cropRect)
       if (compressedOk && destFile.exists() && destFile.length() > 0L) {
         tempFile.delete()
         destFile.absolutePath
@@ -94,6 +105,33 @@ object NoteImageHelper {
     }
   }
 
+  suspend fun cropExistingImageFile(
+    context: Context,
+    sourcePath: String,
+    cropRect: NormalizedCropRect,
+    isHd: Boolean = false
+  ): String? = withContext(Dispatchers.IO) {
+    val srcFile = File(sourcePath)
+    if (!srcFile.exists() || srcFile.length() <= 0L) return@withContext null
+    val dir = imagesDir(context)
+    val destFile = File(dir, "img_crop_${System.currentTimeMillis()}_${UUID.randomUUID().toString().take(5)}.jpg")
+    val maxEdge = if (isHd) HD_MAX_EDGE else STANDARD_MAX_EDGE
+    val quality = if (isHd) HD_JPEG_QUALITY else STANDARD_JPEG_QUALITY
+    val targetBytes = if (isHd) Long.MAX_VALUE else STANDARD_TARGET_MAX_BYTES
+    runCatching {
+      val ok = compressFileInBackground(srcFile, destFile, maxEdge, quality, targetBytes, cropRect)
+      if (ok && destFile.exists() && destFile.length() > 0L) {
+        destFile.absolutePath
+      } else {
+        destFile.delete()
+        null
+      }
+    }.getOrElse {
+      destFile.delete()
+      null
+    }
+  }
+
   suspend fun compressCameraImageFile(
     rawCameraFile: File,
     isHd: Boolean = false
@@ -105,7 +143,7 @@ object NoteImageHelper {
     val quality = if (isHd) HD_JPEG_QUALITY else STANDARD_JPEG_QUALITY
     val targetBytes = if (isHd) Long.MAX_VALUE else STANDARD_TARGET_MAX_BYTES
     return@withContext runCatching {
-      val compressedOk = compressFileInBackground(rawCameraFile, destFile, maxEdge, quality, targetBytes)
+      val compressedOk = compressFileInBackground(rawCameraFile, destFile, maxEdge, quality, targetBytes, null)
       if (compressedOk && destFile.exists() && destFile.length() > 0L) {
         rawCameraFile.delete()
         destFile.absolutePath
@@ -124,7 +162,8 @@ object NoteImageHelper {
     destFile: File,
     maxEdgePx: Int,
     jpegQuality: Int,
-    targetMaxBytes: Long = Long.MAX_VALUE
+    targetMaxBytes: Long = Long.MAX_VALUE,
+    cropRect: NormalizedCropRect? = null
   ): Boolean {
     val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
     BitmapFactory.decodeFile(sourceFile.absolutePath, bounds)
@@ -155,6 +194,20 @@ object NoteImageHelper {
         if (transformed !== bitmap) {
           bitmap.recycle()
           bitmap = transformed
+        }
+      }
+
+      if (cropRect != null && !cropRect.isFull) {
+        val cx = (cropRect.left.coerceIn(0f, 0.95f) * bitmap.width).roundToInt().coerceIn(0, bitmap.width - 1)
+        val cy = (cropRect.top.coerceIn(0f, 0.95f) * bitmap.height).roundToInt().coerceIn(0, bitmap.height - 1)
+        val cw = ((cropRect.right.coerceIn(cropRect.left + 0.05f, 1f) - cropRect.left.coerceIn(0f, 0.95f)) * bitmap.width)
+          .roundToInt().coerceIn(1, bitmap.width - cx)
+        val ch = ((cropRect.bottom.coerceIn(cropRect.top + 0.05f, 1f) - cropRect.top.coerceIn(0f, 0.95f)) * bitmap.height)
+          .roundToInt().coerceIn(1, bitmap.height - cy)
+        val cropped = Bitmap.createBitmap(bitmap, cx, cy, cw, ch)
+        if (cropped !== bitmap) {
+          bitmap.recycle()
+          bitmap = cropped
         }
       }
 

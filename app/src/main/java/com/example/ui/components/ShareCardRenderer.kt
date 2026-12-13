@@ -12,6 +12,7 @@ import android.text.Layout
 import android.text.StaticLayout
 import android.text.TextPaint
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.toArgb
 import androidx.core.graphics.ColorUtils
 import com.example.data.NoteImageHelper
@@ -141,12 +142,14 @@ object ShareCardRenderer {
     val availableContentH = (heightPx - innerPadTop - innerPadBottom - footerReserve - quoteReserve).coerceAtLeast(320f)
 
     val titleText = spec.title.trim()
+    val isDarkCardSurface = Color(bgArgb).luminance() < 0.45f
     val bodySpannable = buildShareCardSpannable(
       text = spec.excerptText,
       spans = spec.richSpans,
       showClosingQuote = spec.showQuoteMarks,
       highlightBgArgb = highlightBgArgb,
-      mutedArgb = mutedArgb
+      mutedArgb = mutedArgb,
+      isDarkTheme = isDarkCardSurface
     )
 
     fun buildLayout(seq: CharSequence, paint: TextPaint, spacingMult: Float): StaticLayout {

@@ -51,6 +51,10 @@ fun NoteEditorCodeBlocksSection(
   codeBlocks: List<CodeBlockData>,
   isReadOnlyMode: Boolean,
   allowCopy: Boolean = true,
+  tonalSurfaceColor: Color = VeilThemeTokens.colors.bg,
+  contentInk: Color = VeilThemeTokens.colors.text,
+  mutedInk: Color = VeilThemeTokens.colors.muted,
+  isColoredNote: Boolean = false,
   onUpdateCodeBlock: (Long, String) -> Unit,
   onDeleteCodeBlock: (Long) -> Unit,
   modifier: Modifier = Modifier
@@ -77,6 +81,10 @@ fun NoteEditorCodeBlocksSection(
         block = block,
         isReadOnlyMode = isReadOnlyMode,
         allowCopy = allowCopy,
+        tonalSurfaceColor = tonalSurfaceColor,
+        contentInk = contentInk,
+        mutedInk = mutedInk,
+        isColoredNote = isColoredNote,
         onTextChange = { updatedText -> onUpdateCodeBlock(block.id, updatedText) },
         onDelete = { onDeleteCodeBlock(block.id) }
       )

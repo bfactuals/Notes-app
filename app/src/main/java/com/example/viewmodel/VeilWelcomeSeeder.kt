@@ -19,7 +19,7 @@ object VeilWelcomeSeeder {
       repository.insertNote(
         NoteEntity(
           title = "Welcome to Veil",
-          content = "Fast, private, 100% offline notes.\n\n• Tap + to write, draw, dictate, or create checklists\n• Long-press any note for quick actions or drag to reorder\n• Swipe across a card to archive it anytime",
+          content = "Fast, private, 100% offline notes.\n\n• Tap + to write, draw, dictate, or create checklists\n• Long-press any note for quick actions or drag to reorder\n• Swipe across a card to archive it anytime\n• Quick gestures: Double-tap Image for Camera, Double-tap Draw for Draw box (hold to Draw on note), Double-tap Voice for dictation, and Double-tap any photo for Full Screen",
           color = "plain",
           isPinned = true,
           labels = "Welcome",

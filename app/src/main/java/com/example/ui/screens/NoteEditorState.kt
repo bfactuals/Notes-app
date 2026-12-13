@@ -19,14 +19,17 @@ import com.example.data.NoteBodyBlockOps
 import com.example.data.NoteEntity
 import com.example.data.NoteExtrasCodec
 import com.example.data.NoteExtrasData
+import com.example.data.NoteMusicData
 import com.example.data.NoteVersionSnapshot
 import com.example.data.RichSpanData
 import com.example.data.SavedLinkData
+import com.example.data.ScratchCardData
 import com.example.data.VoiceNoteData
 import com.example.data.toSavedLinkData
 import com.example.ui.components.DrawingStampType
 import com.example.ui.components.EditorDrawTool
 import com.example.ui.components.EditorStrokeStyle
+import com.example.ui.components.RichStyle
 import com.example.ui.components.migrateLegacyMarkdownIfNeeded
 import com.example.ui.components.stripDoodleMarkers
 import com.example.viewmodel.*
@@ -36,6 +39,9 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 class NoteEditorState(
   val noteId: Long,
@@ -62,14 +68,21 @@ class NoteEditorState(
   var richSpans by mutableStateOf<List<RichSpanData>>(emptyList())
   var lineHeadings by mutableStateOf<Map<Int, Int>>(emptyMap())
   var pendingInlineStyles by mutableStateOf<Set<String>>(emptySet())
+  var activeHighlightStyle by mutableStateOf(RichStyle.HIGHLIGHT)
   var lastNonEmptySelection by mutableStateOf(TextRange.Zero)
   var lastNonEmptySelectionMs by mutableLongStateOf(0L)
   var isBodyFocused by mutableStateOf(false)
+  var hadCursorFocusForInsert by mutableStateOf(false)
+  var insertAnchorBlockId by mutableLongStateOf(1L)
+  var insertAnchorCursor by mutableIntStateOf(0)
 
   var expiresAt by mutableLongStateOf(0L)
   var nowTick by mutableLongStateOf(System.currentTimeMillis())
   var codeBlocks by mutableStateOf<List<CodeBlockData>>(emptyList())
+  var scratchCards by mutableStateOf<List<ScratchCardData>>(emptyList())
   var voiceNotes by mutableStateOf<List<VoiceNoteData>>(emptyList())
+  var attachedMusic by mutableStateOf<NoteMusicData?>(null)
+  var isMusicCardDismissed by mutableStateOf(false)
   var showVoiceRecorderSheet by mutableStateOf(false)
   var versionHistory by mutableStateOf<List<NoteVersionSnapshot>>(emptyList())
   var showVersionHistoryDialog by mutableStateOf(false)
@@ -97,6 +110,7 @@ class NoteEditorState(
   var selectedImagePath by mutableStateOf<String?>(null)
   var menuImagePath by mutableStateOf<String?>(null)
   var pendingPreviewImageUris by mutableStateOf<List<android.net.Uri>>(emptyList())
+  var croppingExistingImagePath by mutableStateOf<String?>(null)
   var isCropPanActive by mutableStateOf(false)
   var viewingImageIndex by mutableStateOf<Int?>(null)
   var viewingImageAutoOcr by mutableStateOf(false)
@@ -156,6 +170,11 @@ class NoteEditorState(
   var showShareCardScreen by mutableStateOf(false)
   var shareCardSelectedText by mutableStateOf<String?>(null)
   var showAmbientMusicSheet by mutableStateOf(false)
+  var showSongPickerScreen by mutableStateOf(false)
+  var showMusicPickerScreen by mutableStateOf(false)
+  var showScratchCreatorSheet by mutableStateOf(false)
+  var showHighlightColorWheelDialog by mutableStateOf(false)
+  var pendingHighlightWheelSelection by mutableStateOf(TextRange.Zero)
   var pendingProEnableFeature by mutableStateOf<String?>(null)
 
   fun textFieldForBlock(blockId: Long): TextFieldValue {
@@ -231,6 +250,308 @@ class NoteEditorState(
     val newImageBlocks = paths.map { p -> NoteBodyBlock.ImageBlock(id = allocateBlockId(), imagePath = p) }
     insertMediaBlocksAtCursor(newImageBlocks, focusAfterTextBlock = true)
     imagePaths = NoteBodyBlockOps.orderedImagePaths(bodyBlocks)
+  }
+
+  fun captureCursorContextForInsert() {
+    val hasAnyBodyText = combinedBodyText().isNotBlank()
+    hadCursorFocusForInsert = isBodyFocused && hasAnyBodyText
+    insertAnchorBlockId = activeTextBlockId
+    insertAnchorCursor = contentField.selection.end
+  }
+
+  private fun syncDerivedVoiceAndCodeLists() {
+    voiceNotes = bodyBlocks.filterIsInstance<NoteBodyBlock.VoiceBlock>().map { it.voiceNote }
+    codeBlocks = bodyBlocks.filterIsInstance<NoteBodyBlock.CodeBlock>().map { it.codeBlock }
+    scratchCards = bodyBlocks.filterIsInstance<NoteBodyBlock.ScratchBlock>().map { it.scratchCard }
+  }
+
+  private fun insertBlockAfterParagraph(
+    block: NoteBodyBlock,
+    anchorBlockId: Long,
+    anchorCursor: Int,
+    focusAfterTextBlock: Boolean
+  ) {
+    val targetIndex = bodyBlocks.indexOfFirst { it.id == anchorBlockId && it is NoteBodyBlock.TextBlock }
+      .takeIf { it >= 0 }
+      ?: bodyBlocks.indexOfFirst { it is NoteBodyBlock.TextBlock }
+    if (targetIndex < 0) {
+      val finalized = NoteBodyBlockOps.ensureTrailingTextBlock(bodyBlocks + block, ::allocateBlockId)
+      bodyBlocks = finalized
+      rebuildTextFieldsAfterMerge()
+      return
+    }
+    val targetBlock = bodyBlocks[targetIndex] as NoteBodyBlock.TextBlock
+    val paragraphEnd = NoteBodyBlockOps.paragraphEndOffset(targetBlock.text, anchorCursor)
+    val afterId = allocateBlockId()
+    val (beforeBlock, afterBlock) = NoteBodyBlockOps.splitTextBlockAtCursor(targetBlock, paragraphEnd, afterId)
+
+    val replacement = mutableListOf<NoteBodyBlock>()
+    val prevBlock = bodyBlocks.getOrNull(targetIndex - 1)
+    val keepBefore = beforeBlock.text.isNotEmpty() || (prevBlock == null && afterBlock.text.isNotEmpty())
+    if (keepBefore) {
+      replacement.add(beforeBlock)
+    }
+    replacement.add(block)
+    replacement.add(afterBlock)
+
+    val updated = buildList {
+      addAll(bodyBlocks.subList(0, targetIndex))
+      addAll(replacement)
+      if (targetIndex + 1 < bodyBlocks.size) {
+        addAll(bodyBlocks.subList(targetIndex + 1, bodyBlocks.size))
+      }
+    }
+    val finalized = NoteBodyBlockOps.ensureTrailingTextBlock(updated, ::allocateBlockId)
+    bodyBlocks = finalized
+
+    val updatedFields = textFieldValues.toMutableMap()
+    if (keepBefore) {
+      updatedFields[beforeBlock.id] = TextFieldValue(beforeBlock.text, TextRange(beforeBlock.text.length))
+    } else {
+      updatedFields.remove(beforeBlock.id)
+    }
+    updatedFields[afterBlock.id] = TextFieldValue(afterBlock.text, TextRange(0))
+    finalized.filterIsInstance<NoteBodyBlock.TextBlock>().forEach { tb ->
+      if (!updatedFields.containsKey(tb.id)) {
+        updatedFields[tb.id] = TextFieldValue(tb.text, TextRange(tb.text.length))
+      }
+    }
+    textFieldValues = updatedFields
+    activeTextBlockId = afterBlock.id
+    contentField = updatedFields[afterBlock.id] ?: TextFieldValue(afterBlock.text, TextRange(0))
+    richSpans = afterBlock.richSpans
+    lineHeadings = afterBlock.lineHeadings
+    pendingInlineStyles = emptySet()
+    if (focusAfterTextBlock) {
+      pendingFocusTextBlockId = afterBlock.id
+    }
+  }
+
+  fun insertVoiceNoteSmart(vn: VoiceNoteData) {
+    val voiceBlock = NoteBodyBlock.VoiceBlock(id = allocateBlockId(), voiceNote = vn)
+    if (hadCursorFocusForInsert) {
+      insertBlockAfterParagraph(
+        block = voiceBlock,
+        anchorBlockId = insertAnchorBlockId,
+        anchorCursor = insertAnchorCursor,
+        focusAfterTextBlock = false
+      )
+    } else {
+      // Empty note or no active cursor focus: place Voice Note at top (right below Title) for instant playback
+      val updated = listOf(voiceBlock) + bodyBlocks
+      bodyBlocks = NoteBodyBlockOps.ensureTrailingTextBlock(updated, ::allocateBlockId)
+      rebuildTextFieldsAfterMerge()
+    }
+    hadCursorFocusForInsert = false
+    syncDerivedVoiceAndCodeLists()
+  }
+
+  fun insertCodeBlockSmart() {
+    val nextCodeId = (codeBlocks.maxOfOrNull { it.id } ?: 0L) + 1L
+    val codeBlock = NoteBodyBlock.CodeBlock(
+      id = allocateBlockId(),
+      codeBlock = CodeBlockData(id = nextCodeId, text = "")
+    )
+    if (hadCursorFocusForInsert) {
+      insertBlockAfterParagraph(
+        block = codeBlock,
+        anchorBlockId = insertAnchorBlockId,
+        anchorCursor = insertAnchorCursor,
+        focusAfterTextBlock = false
+      )
+    } else {
+      // No active cursor focus: place Code Block at standard bottom position (before trailing blank TextBlock)
+      val last = bodyBlocks.lastOrNull()
+      val updated = if (last is NoteBodyBlock.TextBlock && last.text.isEmpty() && bodyBlocks.size > 1) {
+        bodyBlocks.dropLast(1) + codeBlock + last
+      } else {
+        bodyBlocks + codeBlock
+      }
+      bodyBlocks = NoteBodyBlockOps.ensureTrailingTextBlock(updated, ::allocateBlockId)
+      rebuildTextFieldsAfterMerge()
+    }
+    hadCursorFocusForInsert = false
+    syncDerivedVoiceAndCodeLists()
+  }
+
+  fun updateCodeBlockText(codeId: Long, newText: String) {
+    bodyBlocks = bodyBlocks.map { block ->
+      if (block is NoteBodyBlock.CodeBlock && block.codeBlock.id == codeId) {
+        block.copy(codeBlock = block.codeBlock.copy(text = newText))
+      } else {
+        block
+      }
+    }
+    syncDerivedVoiceAndCodeLists()
+  }
+
+  fun deleteCodeBlock(codeId: Long) {
+    val withoutCode = bodyBlocks.filterNot { it is NoteBodyBlock.CodeBlock && it.codeBlock.id == codeId }
+    bodyBlocks = NoteBodyBlockOps.ensureTrailingTextBlock(
+      NoteBodyBlockOps.mergeAdjacentTextBlocks(withoutCode),
+      ::allocateBlockId
+    )
+    rebuildTextFieldsAfterMerge()
+    syncDerivedVoiceAndCodeLists()
+  }
+
+  fun deleteCodeBlockWithSnapshot(codeId: Long): Pair<Int, NoteBodyBlock.CodeBlock>? {
+    val idx = bodyBlocks.indexOfFirst { it is NoteBodyBlock.CodeBlock && it.codeBlock.id == codeId }
+    if (idx < 0) return null
+    val snapshot = bodyBlocks[idx] as NoteBodyBlock.CodeBlock
+    deleteCodeBlock(codeId)
+    return idx to snapshot
+  }
+
+  fun restoreCodeBlockSnapshot(index: Int, block: NoteBodyBlock.CodeBlock) {
+    val safeIdx = index.coerceIn(0, bodyBlocks.size)
+    val updated = bodyBlocks.toMutableList().apply { add(safeIdx, block) }
+    bodyBlocks = NoteBodyBlockOps.ensureTrailingTextBlock(updated, ::allocateBlockId)
+    rebuildTextFieldsAfterMerge()
+    syncDerivedVoiceAndCodeLists()
+    persistNote()
+  }
+
+  fun insertScratchCardSmart() {
+    insertConfiguredScratchCard(ScratchCardData(id = 0L, secretText = "", isRevealed = false))
+  }
+
+  fun insertConfiguredScratchCard(template: ScratchCardData) {
+    val nextScratchId = (scratchCards.maxOfOrNull { it.id } ?: 0L) + 1L
+    val scratchBlock = NoteBodyBlock.ScratchBlock(
+      id = allocateBlockId(),
+      scratchCard = template.copy(id = nextScratchId, isRevealed = false)
+    )
+    if (hadCursorFocusForInsert) {
+      insertBlockAfterParagraph(
+        block = scratchBlock,
+        anchorBlockId = insertAnchorBlockId,
+        anchorCursor = insertAnchorCursor,
+        focusAfterTextBlock = false
+      )
+    } else {
+      val last = bodyBlocks.lastOrNull()
+      val updated = if (last is NoteBodyBlock.TextBlock && last.text.isEmpty() && bodyBlocks.size > 1) {
+        bodyBlocks.dropLast(1) + scratchBlock + last
+      } else {
+        bodyBlocks + scratchBlock
+      }
+      bodyBlocks = NoteBodyBlockOps.ensureTrailingTextBlock(updated, ::allocateBlockId)
+      rebuildTextFieldsAfterMerge()
+    }
+    hadCursorFocusForInsert = false
+    syncDerivedVoiceAndCodeLists()
+    persistNote()
+  }
+
+  fun updateScratchCard(updatedCard: ScratchCardData) {
+    bodyBlocks = bodyBlocks.map { block ->
+      if (block is NoteBodyBlock.ScratchBlock && block.scratchCard.id == updatedCard.id) {
+        block.copy(scratchCard = updatedCard)
+      } else block
+    }
+    syncDerivedVoiceAndCodeLists()
+    persistNote()
+  }
+
+  fun deleteScratchCard(scratchId: Long) {
+    val target = scratchCards.firstOrNull { it.id == scratchId }
+    val withoutScratch = bodyBlocks.filterNot { it is NoteBodyBlock.ScratchBlock && it.scratchCard.id == scratchId }
+    bodyBlocks = NoteBodyBlockOps.ensureTrailingTextBlock(
+      NoteBodyBlockOps.mergeAdjacentTextBlocks(withoutScratch),
+      ::allocateBlockId
+    )
+    rebuildTextFieldsAfterMerge()
+    syncDerivedVoiceAndCodeLists()
+    if (target != null && target.contentType == "image" && target.imagePath.isNotBlank()) {
+      if (!imagePaths.contains(target.imagePath)) {
+        com.example.data.NoteImageHelper.deleteImageFile(target.imagePath)
+      }
+    }
+    persistNote()
+  }
+
+  fun permanentlyVanishScratchCard(context: android.content.Context, card: ScratchCardData) {
+    val targetNoteId = effectiveNoteId
+    if (targetNoteId > 0L) {
+      com.example.data.CreatorScratchRestoreStore.recordFadedScratch(context, targetNoteId, card)
+    }
+    deleteScratchCard(card.id)
+  }
+
+  fun vanishRevealedTimedScratches(context: android.content.Context) {
+    val expired = scratchCards.filter { it.timerSeconds > 0 && it.isRevealed }
+    if (expired.isEmpty()) return
+    expired.forEach { card ->
+      if (effectiveNoteId > 0L) {
+        com.example.data.CreatorScratchRestoreStore.recordFadedScratch(context, effectiveNoteId, card)
+      }
+    }
+    val expiredIds = expired.map { it.id }.toSet()
+    val withoutExpired = bodyBlocks.filterNot { it is NoteBodyBlock.ScratchBlock && it.scratchCard.id in expiredIds }
+    bodyBlocks = NoteBodyBlockOps.ensureTrailingTextBlock(
+      NoteBodyBlockOps.mergeAdjacentTextBlocks(withoutExpired),
+      ::allocateBlockId
+    )
+    rebuildTextFieldsAfterMerge()
+    syncDerivedVoiceAndCodeLists()
+    expired.forEach { card ->
+      if (card.contentType == "image" && card.imagePath.isNotBlank() && !imagePaths.contains(card.imagePath)) {
+        com.example.data.NoteImageHelper.deleteImageFile(card.imagePath)
+      }
+    }
+  }
+
+  fun insertDateAtCursor(includeTime: Boolean) {
+    val pattern = if (includeTime) "d MMM yyyy, h:mm a" else "d MMM yyyy"
+    val stamp = SimpleDateFormat(pattern, Locale.getDefault()).format(Date())
+    val targetId = if (hadCursorFocusForInsert) insertAnchorBlockId else resolveTargetTextBlockId()
+    focusTextBlock(targetId)
+    val cur = textFieldForBlock(targetId)
+    val pos = if (hadCursorFocusForInsert) {
+      insertAnchorCursor.coerceIn(0, cur.text.length)
+    } else {
+      cur.selection.end.coerceIn(0, cur.text.length)
+    }
+    val before = cur.text.substring(0, pos)
+    val after = cur.text.substring(pos)
+    val needsLeadingSpace = before.isNotEmpty() && !before.last().isWhitespace()
+    val insertChunk = (if (needsLeadingSpace) " " else "") + stamp
+    val nextText = before + insertChunk + after
+    val nextCursor = before.length + insertChunk.length
+    updateActiveContentField(TextFieldValue(nextText, TextRange(nextCursor)))
+    hadCursorFocusForInsert = false
+  }
+
+  fun replaceImagePath(oldPath: String, newPath: String) {
+    bodyBlocks = bodyBlocks.map { block ->
+      if (block is NoteBodyBlock.ImageBlock && block.imagePath == oldPath) {
+        block.copy(imagePath = newPath)
+      } else block
+    }
+    imagePaths = NoteBodyBlockOps.orderedImagePaths(bodyBlocks)
+    if (imageFitModes.contains(oldPath)) {
+      imageFitModes = (imageFitModes - oldPath) + newPath
+    }
+    imageCropBiases[oldPath]?.let { bias ->
+      imageCropBiases = (imageCropBiases - oldPath) + (newPath to bias)
+    }
+    if (selectedImagePath == oldPath) selectedImagePath = newPath
+    if (menuImagePath == oldPath) menuImagePath = null
+    persistNote()
+  }
+
+  fun deleteVoiceNote(vn: VoiceNoteData) {
+    val withoutVoice = bodyBlocks.filterNot {
+      it is NoteBodyBlock.VoiceBlock && (it.voiceNote.id == vn.id || it.voiceNote.filePath == vn.filePath)
+    }
+    bodyBlocks = NoteBodyBlockOps.ensureTrailingTextBlock(
+      NoteBodyBlockOps.mergeAdjacentTextBlocks(withoutVoice),
+      ::allocateBlockId
+    )
+    rebuildTextFieldsAfterMerge()
+    syncDerivedVoiceAndCodeLists()
+    persistNote()
   }
 
   fun insertDrawBoxAtCursor() {
@@ -399,6 +720,26 @@ class NoteEditorState(
     }
   }
 
+  fun deleteStrokeAtInDrawBlock(drawBlockId: Long, index: Int) {
+    var removed: DoodleStrokeData? = null
+    bodyBlocks = bodyBlocks.map { block ->
+      if (block is NoteBodyBlock.DrawBlock && block.id == drawBlockId && index in block.strokes.indices) {
+        removed = block.strokes[index]
+        val next = block.strokes.toMutableList().apply { removeAt(index) }
+        block.copy(strokes = next)
+      } else block
+    }
+    removed?.let { popped ->
+      val prevUndone = drawUndoneStacks[drawBlockId].orEmpty()
+      drawUndoneStacks = drawUndoneStacks + (drawBlockId to (prevUndone + popped))
+    }
+    val active = bodyBlocks.filterIsInstance<NoteBodyBlock.DrawBlock>().firstOrNull { it.id == drawBlockId }
+    if (active != null) {
+      strokes = active.strokes
+    }
+    persistNote()
+  }
+
   fun toggleDrawBlockFrameless(drawBlockId: Long) {
     bodyBlocks = bodyBlocks.map { block ->
       if (block is NoteBodyBlock.DrawBlock && block.id == drawBlockId) {
@@ -422,7 +763,12 @@ class NoteEditorState(
     val clampedW = widthFraction.coerceIn(0.45f, 1f)
     bodyBlocks = bodyBlocks.map { block ->
       if (block is NoteBodyBlock.DrawBlock && block.id == drawBlockId) {
-        block.copy(heightDp = clampedH, widthFraction = clampedW, aspectRatio = 0f)
+        val preservedAr = if (block.aspectRatio > 0.05f) {
+          block.aspectRatio
+        } else if (block.strokes.isNotEmpty()) {
+          ((320f * block.widthFraction) / block.heightDp.coerceAtLeast(120f)).coerceIn(0.45f, 2.5f)
+        } else 0f
+        block.copy(heightDp = clampedH, widthFraction = clampedW, aspectRatio = preservedAr)
       } else block
     }
     inlineBoxHeightDp = clampedH
@@ -568,7 +914,13 @@ class NoteEditorState(
     backgroundPattern = extras.backgroundPattern
     expiresAt = extras.expiresAt
     codeBlocks = extras.codeBlocks
+    scratchCards = extras.scratchCards
     voiceNotes = extras.voiceNotes.filter { File(it.filePath).exists() }
+    attachedMusic = extras.attachedMusic?.takeIf { m ->
+      m.mode != "my_song" || (m.songPath.isNotBlank() && File(m.songPath).exists())
+    }
+    isMusicCardDismissed = false
+    croppingExistingImagePath = null
     versionHistory = extras.versionHistory
     isPinnedNotification = extras.isPinnedNotification
     isBiometricLocked = extras.isBiometricLocked
@@ -579,23 +931,49 @@ class NoteEditorState(
     }
     savedLink = existing.toSavedLinkData(extras)
 
+    val existingVoiceNotes = extras.voiceNotes.filter { File(it.filePath).exists() }
     val loadedBlocks: List<NoteBodyBlock> = if (extras.bodyBlocks.isNotEmpty()) {
       val filtered = extras.bodyBlocks.filter { block ->
-        block !is NoteBodyBlock.ImageBlock || File(block.imagePath).exists()
-      }
+        when (block) {
+          is NoteBodyBlock.ImageBlock -> File(block.imagePath).exists()
+          is NoteBodyBlock.VoiceBlock -> File(block.voiceNote.filePath).exists()
+          else -> true
+        }
+      }.toMutableList()
       val maxId = filtered.maxOfOrNull { it.id } ?: 1L
       nextBlockIdCounter = maxId + 1L
+      // Migrate any legacy voiceNotes not yet in bodyBlocks to top
+      val existingVoicePaths = filtered.filterIsInstance<NoteBodyBlock.VoiceBlock>().map { it.voiceNote.filePath }.toSet()
+      val missingVoices = existingVoiceNotes.filter { it.filePath !in existingVoicePaths }
+      if (missingVoices.isNotEmpty()) {
+        val voiceBlocks = missingVoices.map { NoteBodyBlock.VoiceBlock(id = allocateBlockId(), voiceNote = it) }
+        filtered.addAll(0, voiceBlocks)
+      }
+      // Migrate any legacy codeBlocks not yet in bodyBlocks to bottom
+      val existingCodeIds = filtered.filterIsInstance<NoteBodyBlock.CodeBlock>().map { it.codeBlock.id }.toSet()
+      val missingCodes = extras.codeBlocks.filter { it.text.isNotBlank() && it.id !in existingCodeIds }
+      missingCodes.forEach { cb ->
+        filtered.add(NoteBodyBlock.CodeBlock(id = allocateBlockId(), codeBlock = cb))
+      }
+      val existingScratchIds = filtered.filterIsInstance<NoteBodyBlock.ScratchBlock>().map { it.scratchCard.id }.toSet()
+      val missingScratches = extras.scratchCards.filter { it.id !in existingScratchIds }
+      missingScratches.forEach { sc ->
+        filtered.add(NoteBodyBlock.ScratchBlock(id = allocateBlockId(), scratchCard = sc))
+      }
       NoteBodyBlockOps.ensureTrailingTextBlock(filtered, ::allocateBlockId)
     } else {
       nextBlockIdCounter = 1L
       val legacy = mutableListOf<NoteBodyBlock>()
+      existingVoiceNotes.forEach { vn ->
+        legacy.add(NoteBodyBlock.VoiceBlock(id = allocateBlockId(), voiceNote = vn))
+      }
       existingImages.forEach { path ->
         legacy.add(NoteBodyBlock.ImageBlock(id = allocateBlockId(), imagePath = path))
       }
       val d = extras.doodle
       val treatAsFullPage = d != null && d.isFullPage &&
         migratedText.isBlank() && checklistItems.isEmpty() && existingImages.isEmpty() &&
-        codeBlocks.isEmpty() && overlayStrokes.isEmpty()
+        codeBlocks.isEmpty() && overlayStrokes.isEmpty() && existingVoiceNotes.isEmpty()
       if (d != null && !treatAsFullPage) {
         legacy.add(
           NoteBodyBlock.DrawBlock(
@@ -616,10 +994,17 @@ class NoteEditorState(
           lineHeadings = migratedHeadings
         )
       )
-      legacy
+      extras.codeBlocks.filter { it.text.isNotBlank() }.forEach { cb ->
+        legacy.add(NoteBodyBlock.CodeBlock(id = allocateBlockId(), codeBlock = cb))
+      }
+      extras.scratchCards.forEach { sc ->
+        legacy.add(NoteBodyBlock.ScratchBlock(id = allocateBlockId(), scratchCard = sc))
+      }
+      NoteBodyBlockOps.ensureTrailingTextBlock(legacy, ::allocateBlockId)
     }
 
     bodyBlocks = loadedBlocks
+    syncDerivedVoiceAndCodeLists()
     val fieldMap = mutableMapOf<Long, TextFieldValue>()
     loadedBlocks.filterIsInstance<NoteBodyBlock.TextBlock>().forEach { tb ->
       fieldMap[tb.id] = TextFieldValue(tb.text, TextRange(tb.text.length))
@@ -662,7 +1047,10 @@ class NoteEditorState(
 
   fun buildExtrasJson(): String {
     val cleanChecklist = checklistItems.filter { it.text.isNotBlank() }
-    val cleanCodeBlocks = codeBlocks.filter { it.text.isNotBlank() }
+    val syncedCodeBlocks = bodyBlocks.filterIsInstance<NoteBodyBlock.CodeBlock>().map { it.codeBlock }
+    val cleanCodeBlocks = (if (syncedCodeBlocks.isNotEmpty()) syncedCodeBlocks else codeBlocks).filter { it.text.isNotBlank() }
+    val syncedVoiceNotes = bodyBlocks.filterIsInstance<NoteBodyBlock.VoiceBlock>().map { it.voiceNote }
+    val cleanVoiceNotes = (if (syncedVoiceNotes.isNotEmpty()) syncedVoiceNotes else voiceNotes).filter { File(it.filePath).exists() }
     val orderedImgs = NoteBodyBlockOps.orderedImagePaths(bodyBlocks)
     val drawBlocks = bodyBlocks.filterIsInstance<NoteBodyBlock.DrawBlock>()
     val firstDraw = drawBlocks.firstOrNull()
@@ -704,6 +1092,7 @@ class NoteEditorState(
     val persistBlocks = bodyBlocks.any { it !is NoteBodyBlock.TextBlock } ||
       bodyBlocks.count { it is NoteBodyBlock.TextBlock } > 1
 
+    val syncedScratchCards = bodyBlocks.filterIsInstance<NoteBodyBlock.ScratchBlock>().map { it.scratchCard }
     return NoteExtrasCodec.encode(
       NoteExtrasData(
         isChecklistMode = cleanChecklist.isNotEmpty(),
@@ -715,6 +1104,7 @@ class NoteEditorState(
         lineHeadings = singleTextBlock?.lineHeadings ?: lineHeadings,
         expiresAt = expiresAt,
         codeBlocks = cleanCodeBlocks,
+        scratchCards = syncedScratchCards,
         versionHistory = versionHistory,
         isPinnedNotification = isPinnedNotification,
         isBiometricLocked = isBiometricLocked,
@@ -723,7 +1113,8 @@ class NoteEditorState(
         imageFitModes = imageFitModes.filter { p -> orderedImgs.contains(p) }.toSet(),
         imageCropBiases = imageCropBiases.filterKeys { p -> orderedImgs.contains(p) },
         bodyBlocks = if (persistBlocks) bodyBlocks else emptyList(),
-        voiceNotes = voiceNotes.filter { File(it.filePath).exists() },
+        voiceNotes = cleanVoiceNotes,
+        attachedMusic = attachedMusic,
         isViewOnce = isViewOnce,
         sharePacketId = sharePacketId
       )
@@ -733,20 +1124,24 @@ class NoteEditorState(
   fun isCompletelyBlank(): Boolean {
     val hasChecklistText = checklistItems.any { it.text.isNotBlank() || it.checked }
     val hasCodeBlockText = codeBlocks.any { it.text.isNotBlank() }
+    val hasScratchCards = scratchCards.isNotEmpty()
     val hasAnyDrawStrokes = strokes.isNotEmpty() ||
       bodyBlocks.filterIsInstance<NoteBodyBlock.DrawBlock>().any { it.strokes.isNotEmpty() }
     val hasAnyImages = bodyBlocks.any { it is NoteBodyBlock.ImageBlock } || imagePaths.isNotEmpty()
     val hasVoiceNotes = voiceNotes.isNotEmpty()
+    val hasAttachedMusic = attachedMusic != null
     val isLink = savedLink != null || note?.isLinkCard == true
     return !isLink &&
       title.isBlank() &&
       combinedBodyText().isBlank() &&
       !hasChecklistText &&
       !hasCodeBlockText &&
+      !hasScratchCards &&
       !hasAnyDrawStrokes &&
       overlayStrokes.isEmpty() &&
       !hasAnyImages &&
-      !hasVoiceNotes
+      !hasVoiceNotes &&
+      !hasAttachedMusic
   }
 
   fun dismissInlineDrawFocus() {

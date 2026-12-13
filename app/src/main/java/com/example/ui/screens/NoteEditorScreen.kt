@@ -20,8 +20,10 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -48,6 +50,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.example.data.ChecklistItemData
+import com.example.data.NoteBodyBlock
 import com.example.data.NoteImageHelper
 import com.example.ui.theme.VeilTextStyles
 import com.example.ui.components.EditorDrawTool
@@ -132,7 +135,8 @@ fun NoteEditorScreen(
 
   val lifecycleOwner = LocalLifecycleOwner.current
   val ambientMusicState by com.example.ui.components.NoteMusicEngine.state.collectAsState()
-  val isSecuredEditor = state.isHidden || state.isBiometricLocked || state.isViewOnce
+  val hasActiveTimedScratch = state.scratchCards.any { it.timerSeconds > 0 }
+  val isSecuredEditor = state.isHidden || state.isBiometricLocked || state.isViewOnce || hasActiveTimedScratch
   LaunchedEffect(isSecuredEditor) {
     viewModel.setStealthEditorOpen(isSecuredEditor)
   }
@@ -152,6 +156,7 @@ fun NoteEditorScreen(
     onDispose {
       lifecycleOwner.lifecycle.removeObserver(observer)
       com.example.ui.components.NoteVoicePlayer.stop()
+      com.example.ui.components.NoteMusicEngine.stop()
       viewModel.setStealthEditorOpen(false)
     }
   }
@@ -167,6 +172,7 @@ fun NoteEditorScreen(
       )
       onBack()
     } else {
+      state.vanishRevealedTimedScratches(context)
       state.persistNote()
       onBack()
     }
@@ -230,17 +236,39 @@ fun NoteEditorScreen(
 
   LaunchedEffect(noteId, initialMode) {
     if (noteId != 0L) {
-      viewModel.getNoteById(noteId)?.let { state.loadFromNote(it) }
+      viewModel.getNoteById(noteId)?.let { loaded ->
+        state.loadFromNote(loaded)
+        state.attachedMusic?.let { noteMusic ->
+          com.example.ui.components.NoteMusicEngine.loadNoteMusic(noteMusic, autoPlay = true)
+        }
+      }
     } else {
       state.isChecklistMode = false
       state.checklistItems = emptyList()
       state.color = defaultNoteColor
-      if (initialMode == "voice") mediaController.requestVoiceInput()
+      when (initialMode) {
+        "voice" -> mediaController.requestVoiceNoteRecording()
+        "camera" -> mediaController.requestCameraCapture()
+        "text" -> {
+          val firstTextId = state.bodyBlocks
+            .filterIsInstance<NoteBodyBlock.TextBlock>()
+            .firstOrNull()?.id ?: 1L
+          state.activeTextBlockId = firstTextId
+          state.pendingFocusTextBlockId = firstTextId
+        }
+      }
     }
   }
 
   BackHandler {
     when {
+      state.showScratchCreatorSheet -> state.showScratchCreatorSheet = false
+      state.showSongPickerScreen -> state.showSongPickerScreen = false
+      state.showMusicPickerScreen || state.showAmbientMusicSheet -> {
+        state.showMusicPickerScreen = false
+        state.showAmbientMusicSheet = false
+      }
+      state.croppingExistingImagePath != null -> state.croppingExistingImagePath = null
       state.pendingPreviewImageUris.isNotEmpty() -> state.pendingPreviewImageUris = emptyList()
       state.menuImagePath != null -> state.menuImagePath = null
       state.menuDrawBlockId != null -> state.menuDrawBlockId = null
@@ -335,9 +363,12 @@ fun NoteEditorScreen(
     imageCardShareEnabled = remoteControls.imageCardShareEnabled && !state.isViewOnce,
     qrScannerEnabled = remoteControls.qrScannerEnabled && !state.isViewOnce,
     appDownloadUrl = remoteConfig.resolvedDownloadUrl(),
+    screenBgColor = screenBg,
     surfaceBgColor = tonalSurfaceColor,
     sheetBgColor = sheetSurfaceColor,
     contentInkColor = noteContentInk,
+    mutedInkColor = noteMutedInk,
+    isColoredNote = isColoredNote,
     context = context,
     scope = scope,
     snackbarHostState = snackbarHostState
@@ -401,6 +432,24 @@ fun NoteEditorScreen(
           .fillMaxSize()
           .imePadding()
       ) {
+        val topBarMusicLabel = remember(state.attachedMusic, ambientMusicState) {
+          val attached = state.attachedMusic
+          when {
+            attached != null -> {
+              if (attached.mode == "my_song") attached.songName.ifBlank { "My Song" }
+              else com.example.ui.components.CalmSoundTrack.fromId(attached.calmTrackId).label
+            }
+            ambientMusicState.isPlaying -> {
+              if (ambientMusicState.mode == com.example.ui.components.MusicSourceMode.MY_SONG) {
+                ambientMusicState.songName.ifBlank { "My Song" }
+              } else {
+                ambientMusicState.activeCalmTrack.label
+              }
+            }
+            else -> ""
+          }
+        }
+
         NoteEditorTopBar(
           state = state,
           formatting = formatting,
@@ -409,6 +458,20 @@ fun NoteEditorScreen(
           isColoredNote = isColoredNote,
           enableSharing = enableSharing && !state.isViewOnce,
           findMatchCount = findMatches.size,
+          musicLabel = topBarMusicLabel,
+          isMusicPlaying = ambientMusicState.isPlaying,
+          onToggleMusicPill = {
+            com.example.ui.components.NoteMusicEngine.togglePlayForNote(state.attachedMusic)
+          },
+          onOpenMusicPicker = {
+            if (!state.isViewOnce) {
+              if (state.attachedMusic?.mode == "my_song") {
+                state.showSongPickerScreen = true
+              } else {
+                state.showMusicPickerScreen = true
+              }
+            }
+          },
           haptic = haptic,
           onBack = { exitEditorSafely() }
         )
@@ -538,6 +601,7 @@ fun NoteEditorScreen(
           onAddInlineStroke = { drawBlockId, stroke -> state.addStrokeToDrawBlock(drawBlockId, stroke) },
           onReplaceLastInlineStroke = { drawBlockId, raw -> state.replaceLastStrokeInDrawBlock(drawBlockId, raw) },
           onUpdateInlineStrokeAt = { drawBlockId, idx, updated -> state.updateStrokeAtInDrawBlock(drawBlockId, idx, updated) },
+          onDeleteInlineStrokeAt = { drawBlockId, idx -> state.deleteStrokeAtInDrawBlock(drawBlockId, idx) },
           onAddOverlayStroke = {
             state.overlayStrokes = state.overlayStrokes + it
             state.undoneOverlayStrokes = emptyList()
@@ -565,21 +629,47 @@ fun NoteEditorScreen(
             state.checklistItems = state.checklistItems + ChecklistItemData(nextId, "", false)
           },
           codeBlocks = state.codeBlocks,
-          onUpdateCodeBlock = { id, text ->
-            state.codeBlocks = state.codeBlocks.map { if (it.id == id) it.copy(text = text) else it }
-          },
+          onUpdateCodeBlock = { id, text -> state.updateCodeBlockText(id, text) },
           onDeleteCodeBlock = { id ->
-            state.codeBlocks = state.codeBlocks.filterNot { it.id == id }
+            val removed = state.deleteCodeBlockWithSnapshot(id)
+            if (removed != null) {
+              scope.launch {
+                val res = snackbarHostState.showSnackbar(
+                  message = "Code block deleted",
+                  actionLabel = "Undo",
+                  duration = SnackbarDuration.Short
+                )
+                if (res == SnackbarResult.ActionPerformed) {
+                  state.restoreCodeBlockSnapshot(removed.first, removed.second)
+                }
+              }
+            }
           },
+          onUpdateScratchCard = { updated -> state.updateScratchCard(updated) },
+          onDeleteScratchCard = { scratchId -> state.deleteScratchCard(scratchId) },
+          onExpiredScratchCard = { card -> state.permanentlyVanishScratchCard(context, card) },
           voiceNotes = state.voiceNotes,
           onDeleteVoiceNote = { vn ->
             if (com.example.ui.components.NoteVoicePlayer.state.value.playingPath == vn.filePath) {
               com.example.ui.components.NoteVoicePlayer.stop()
             }
             runCatching { java.io.File(vn.filePath).delete() }
-            state.voiceNotes = state.voiceNotes.filterNot { it.id == vn.id }
-            state.persistNote()
+            state.deleteVoiceNote(vn)
           },
+          attachedMusic = state.attachedMusic,
+          isMusicCardDismissed = state.isMusicCardDismissed,
+          isMusicPlaying = ambientMusicState.isPlaying,
+          onToggleMusicPlay = { com.example.ui.components.NoteMusicEngine.togglePlayForNote(state.attachedMusic) },
+          onOpenMusicPicker = {
+            if (!state.isViewOnce) {
+              if (state.attachedMusic?.mode == "my_song") {
+                state.showSongPickerScreen = true
+              } else {
+                state.showMusicPickerScreen = true
+              }
+            }
+          },
+          onDismissMusicCard = { state.isMusicCardDismissed = true },
           detectedUrls = if (state.isViewOnce) emptyList() else detectedUrls,
           onOpenUrl = { url ->
             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -600,6 +690,8 @@ fun NoteEditorScreen(
           isColoredNote = isColoredNote,
           scrollState = scrollState,
           isInlineGestureLocked = state.isInlineGestureLocked,
+          isNoteReady = state.hasLoadedExistingNote,
+          isExistingOrImportedNote = noteId != 0L,
           modifier = Modifier
             .weight(1f)
             .fillMaxWidth()
@@ -629,6 +721,7 @@ fun NoteEditorScreen(
             showCodeBlockOption = proFeatures.codeBlocksEnabled,
             drawingEnabled = remoteControls.drawingEnabled,
             isHdImageEnabled = hdImageEnabled,
+            isSongActive = state.attachedMusic?.mode == "my_song",
             isMusicPlaying = ambientMusicState.isPlaying,
             hasSelectedText = !state.contentField.selection.collapsed,
             showShareCardAction = remoteControls.imageCardShareEnabled,
@@ -638,6 +731,7 @@ fun NoteEditorScreen(
             isBiometricLocked = state.isBiometricLocked,
             activeHeadingLevel = activeHeadingLevel,
             activeInlineStyles = activeInlineStyles,
+            activeHighlightStyle = state.activeHighlightStyle,
             reduceMotion = reduceMotion,
             slideOffsetPx = slideOffsetPx,
             strokePalette = strokePalette,

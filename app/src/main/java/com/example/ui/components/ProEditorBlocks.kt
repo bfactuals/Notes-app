@@ -18,6 +18,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
@@ -156,6 +157,10 @@ fun CopyableCodeBlockCard(
   block: CodeBlockData,
   isReadOnlyMode: Boolean,
   allowCopy: Boolean = true,
+  tonalSurfaceColor: Color = VeilThemeTokens.colors.bg,
+  contentInk: Color = VeilThemeTokens.colors.text,
+  mutedInk: Color = VeilThemeTokens.colors.muted,
+  isColoredNote: Boolean = false,
   onTextChange: (String) -> Unit,
   onDelete: () -> Unit,
   modifier: Modifier = Modifier
@@ -177,11 +182,22 @@ fun CopyableCodeBlockCard(
   val isLongBlock = explicitLineCount > 7 || visualLineCount > 7
   var isExpanded by remember(block.id) { mutableStateOf(explicitLineCount <= 7) }
 
-  val containerBg = if (colors.isDark) {
+  val containerBg = if (isColoredNote) {
+    tonalSurfaceColor.copy(alpha = 0.88f)
+  } else if (colors.isDark) {
     colors.bg.copy(alpha = 0.72f)
   } else {
     colors.bg.copy(alpha = 0.92f)
   }
+  val borderTint = if (isColoredNote) contentInk.copy(alpha = 0.16f) else colors.hiddenBorder.copy(alpha = 0.55f)
+  val copyActiveBg = if (isColoredNote) contentInk else colors.accent
+  val copyActiveInk = if (isColoredNote) {
+    if (contentInk.luminance() > 0.45f) Color(0xFF141420) else Color.White
+  } else {
+    colors.onAccent
+  }
+  val copyIdleBg = if (isColoredNote) contentInk.copy(alpha = 0.12f) else colors.accentContainer
+  val copyIdleInk = if (isColoredNote) contentInk else colors.onAccentContainer
   val shape = RoundedCornerShape(14.dp)
 
   Column(
@@ -189,7 +205,7 @@ fun CopyableCodeBlockCard(
       .fillMaxWidth()
       .clip(shape)
       .background(containerBg)
-      .border(1.dp, colors.hiddenBorder.copy(alpha = 0.55f), shape)
+      .border(1.dp, borderTint, shape)
       .animateContentSize()
       .padding(horizontal = 12.dp, vertical = 10.dp)
       .testTag("code_block_${block.id}"),
@@ -204,11 +220,11 @@ fun CopyableCodeBlockCard(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(6.dp)
       ) {
-        VeilIcons.CodeOutline(tint = colors.muted, size = 14.dp)
+        VeilIcons.CodeOutline(tint = mutedInk, size = 14.dp)
         Text(
           text = "PROMPT / CODE",
           style = VeilTextStyles.labelChip.copy(fontSize = 10.sp, letterSpacing = 0.5.sp),
-          color = colors.muted
+          color = mutedInk
         )
       }
 
@@ -220,7 +236,7 @@ fun CopyableCodeBlockCard(
           Box(
             modifier = Modifier
               .clip(RoundedCornerShape(10.dp))
-              .background(colors.surface.copy(alpha = 0.85f))
+              .background(contentInk.copy(alpha = 0.08f))
               .clickable { isExpanded = !isExpanded }
               .padding(horizontal = 8.dp, vertical = 4.dp)
               .testTag("code_block_toggle_${block.id}")
@@ -228,7 +244,7 @@ fun CopyableCodeBlockCard(
             Text(
               text = if (isExpanded) "Collapse" else "Expand",
               style = VeilTextStyles.labelChip.copy(fontSize = 11.sp, fontWeight = FontWeight.Medium),
-              color = colors.muted
+              color = mutedInk
             )
           }
         }
@@ -237,7 +253,7 @@ fun CopyableCodeBlockCard(
           Row(
             modifier = Modifier
               .clip(RoundedCornerShape(10.dp))
-              .background(if (justCopied) colors.accent else colors.accentContainer)
+              .background(if (justCopied) copyActiveBg else copyIdleBg)
               .tactilePress(scaleDown = 0.92f, hapticOnClick = true) {
                 NoteImageHelper.copyTextToClipboard(context, "Snippet", block.text)
                 justCopied = true
@@ -252,18 +268,18 @@ fun CopyableCodeBlockCard(
             horizontalArrangement = Arrangement.spacedBy(4.dp)
           ) {
             if (justCopied) {
-              VeilIcons.CheckOutline(tint = colors.onAccent, size = 12.dp)
+              VeilIcons.CheckOutline(tint = copyActiveInk, size = 12.dp)
               Text(
                 text = "Copied!",
                 style = VeilTextStyles.labelChip.copy(fontWeight = FontWeight.SemiBold),
-                color = colors.onAccent
+                color = copyActiveInk
               )
             } else {
-              VeilIcons.CopyOutline(tint = colors.onAccentContainer, size = 12.dp)
+              VeilIcons.CopyOutline(tint = copyIdleInk, size = 12.dp)
               Text(
                 text = "Copy",
                 style = VeilTextStyles.labelChip.copy(fontWeight = FontWeight.SemiBold),
-                color = colors.onAccentContainer
+                color = copyIdleInk
               )
             }
           }
@@ -279,7 +295,7 @@ fun CopyableCodeBlockCard(
               .testTag("code_block_delete_${block.id}"),
             contentAlignment = Alignment.Center
           ) {
-            VeilIcons.Close(tint = colors.muted, size = 13.dp)
+            VeilIcons.Close(tint = mutedInk, size = 13.dp)
           }
         }
       }
@@ -289,14 +305,14 @@ fun CopyableCodeBlockCard(
       fontFamily = FontFamily.Monospace,
       fontSize = (13.5f * VeilThemeTokens.typographyPrefs.scale).sp,
       lineHeight = (20.5f * VeilThemeTokens.typographyPrefs.scale).sp,
-      color = colors.text
+      color = contentInk
     )
 
     if (isReadOnlyMode || (isLongBlock && !isExpanded)) {
       Text(
         text = block.text.ifBlank { "Empty snippet" },
         style = monoStyle,
-        color = if (block.text.isBlank()) colors.muted.copy(alpha = 0.55f) else colors.text,
+        color = if (block.text.isBlank()) mutedInk.copy(alpha = 0.55f) else contentInk,
         maxLines = if (isLongBlock && !isExpanded) 7 else Int.MAX_VALUE,
         overflow = TextOverflow.Ellipsis,
         onTextLayout = { result -> visualLineCount = result.lineCount },
@@ -314,7 +330,7 @@ fun CopyableCodeBlockCard(
         Text(
           text = "Tap Expand to view or edit all ${maxOf(explicitLineCount, visualLineCount)} lines",
           style = VeilTextStyles.labelChip.copy(fontSize = 11.sp),
-          color = colors.accent,
+          color = if (isColoredNote) contentInk else colors.accent,
           modifier = Modifier
             .clickable { isExpanded = true }
             .padding(top = 2.dp)
@@ -330,7 +346,7 @@ fun CopyableCodeBlockCard(
           }
         },
         textStyle = monoStyle,
-        cursorBrush = SolidColor(colors.accent),
+        cursorBrush = SolidColor(if (isColoredNote) contentInk else colors.accent),
         visualTransformation = VisualTransformation.None,
         keyboardOptions = KeyboardOptions(autoCorrectEnabled = false),
         onTextLayout = { result -> visualLineCount = result.lineCount },
@@ -344,7 +360,7 @@ fun CopyableCodeBlockCard(
               Text(
                 text = "Paste a prompt, command, or code snippet…",
                 style = monoStyle,
-                color = colors.muted.copy(alpha = 0.55f)
+                color = mutedInk.copy(alpha = 0.55f)
               )
             }
             inner()

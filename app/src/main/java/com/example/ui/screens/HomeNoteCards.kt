@@ -37,6 +37,7 @@ import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.changedToUpIgnoreConsumed
 import androidx.compose.ui.input.pointer.pointerInput
@@ -44,6 +45,7 @@ import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.onClick as semanticsOnClick
 import androidx.compose.ui.semantics.onLongClick as semanticsOnLongClick
@@ -161,6 +163,7 @@ fun InteractiveHomeNoteCard(
 ) {
   val colors = VeilThemeTokens.colors
   val reduceMotion = VeilThemeTokens.reduceMotion
+  val haptic = LocalHapticFeedback.current
   val scope = rememberCoroutineScope()
   val cardShape = RoundedCornerShape(16.dp)
 
@@ -182,15 +185,15 @@ fun InteractiveHomeNoteCard(
   var showPressScale by remember { mutableStateOf(false) }
   LaunchedEffect(isPressed) {
     if (isPressed) {
-      delay(60L)
+      delay(50L)
       showPressScale = true
     } else {
       showPressScale = false
     }
   }
   val pressScale by animateFloatAsState(
-    targetValue = if (showPressScale && !isDragging && !reduceMotion) 0.985f else 1f,
-    animationSpec = spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMedium),
+    targetValue = if (showPressScale && !isDragging && !reduceMotion) 0.982f else 1f,
+    animationSpec = spring(dampingRatio = 0.78f, stiffness = Spring.StiffnessMediumLow),
     label = "card_press_scale"
   )
 
@@ -204,6 +207,11 @@ fun InteractiveHomeNoteCard(
   val isSwiping = swipeEnabled && abs(currentSwipePx) > 1f
   val swipeProgress = (abs(currentSwipePx) / (cardWidthPx.coerceAtLeast(1f) * 0.52f)).coerceIn(0f, 1.2f)
   val isPastArchiveThreshold = swipeProgress >= 1f
+  LaunchedEffect(isPastArchiveThreshold, isSwiping) {
+    if (isSwiping && isPastArchiveThreshold) {
+      haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+    }
+  }
 
   Box(modifier = Modifier.fillMaxWidth()) {
     // Archive reveal layer rendered ONLY when an intentional horizontal swipe is active
@@ -211,7 +219,7 @@ fun InteractiveHomeNoteCard(
       val align = if (currentSwipePx < 0f) Alignment.CenterEnd else Alignment.CenterStart
       val iconScale by animateFloatAsState(
         targetValue = if (isPastArchiveThreshold) 1.15f else 0.88f,
-        animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy),
+        animationSpec = spring(dampingRatio = 0.68f, stiffness = Spring.StiffnessMedium),
         label = "swipe_archive_icon_scale"
       )
       Box(

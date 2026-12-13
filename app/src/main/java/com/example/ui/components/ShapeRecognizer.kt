@@ -226,13 +226,23 @@ object ShapeRecognizer {
       )
     }
 
-    // 3b. Square / Rectangle (strong edge alignment OR 4 corners with rectangularity > ellipse fit)
-    val looksRectangular = (corners.size in 4..5 && rectEdgeScore >= 0.70f && fillRatio >= 0.68f) ||
-      (rectEdgeScore >= 0.80f && fillRatio >= 0.74f && ovalErr > 0.11f)
+    // 3b. Square / Rectangle (axis-aligned OR slightly tilted/soft-cornered quads)
+    val mergedQuad = mergeCloseCorners(corners, diag * 0.14f)
+    val sharpCornerCount = findSharpCorners(pts, 44f).size
+    val rotMetrics = computeOrientedRectMetrics(resampled, mergedQuad, cx, cy)
+    val bestEdgeScore = max(rectEdgeScore, rotMetrics.edgeScore)
+    val bestFillRatio = max(fillRatio, rotMetrics.fillRatio)
+    val bestAspect = if (rotMetrics.edgeScore > rectEdgeScore + 0.04f) rotMetrics.aspect else aspect
+    val bestBw = if (rotMetrics.edgeScore > rectEdgeScore + 0.04f) rotMetrics.bw else bw
+    val bestBh = if (rotMetrics.edgeScore > rectEdgeScore + 0.04f) rotMetrics.bh else bh
+    val hasQuadCorners = (mergedQuad.size in 4..5 || corners.size in 4..5) &&
+      (sharpCornerCount >= 3 || hasRightishAngles(mergedQuad))
+    val looksRectangular = (hasQuadCorners && bestEdgeScore >= 0.58f && bestFillRatio >= 0.62f) ||
+      (bestEdgeScore >= 0.72f && bestFillRatio >= 0.66f && ovalErr >= 0.07f)
     if (looksRectangular) {
-      val isSquare = aspect in 0.80f..1.25f
-      val hw = if (isSquare) (bw + bh) * 0.25f else bw * 0.5f
-      val hh = if (isSquare) hw else bh * 0.5f
+      val isSquare = bestAspect in 0.76f..1.30f
+      val hw = if (isSquare) (bestBw + bestBh) * 0.25f else bestBw * 0.5f
+      val hh = if (isSquare) hw else bestBh * 0.5f
       val kind = if (isSquare) RecognizedShapeKind.SQUARE else RecognizedShapeKind.RECTANGLE
       return RecognizedShape(
         kind = kind,
@@ -515,21 +525,29 @@ object ShapeRecognizer {
     bw: Float, bh: Float
   ): Boolean {
     val aspect = bw / bh
-    if (aspect !in 0.60f..1.60f) return false
+    if (aspect !in 0.55f..1.75f) return false
     val midX = (minX + maxX) * 0.5f
-    val leftTop = pts.filter { it.x < midX - bw * 0.06f }.minOfOrNull { it.y } ?: return false
-    val rightTop = pts.filter { it.x > midX + bw * 0.06f }.minOfOrNull { it.y } ?: return false
-    val centerUpper = pts.filter { abs(it.x - midX) <= bw * 0.16f && it.y < minY + bh * 0.62f }
+    val leftTop = pts.filter { it.x < midX - bw * 0.04f && it.y < minY + bh * 0.56f }.minOfOrNull { it.y } ?: return false
+    val rightTop = pts.filter { it.x > midX + bw * 0.04f && it.y < minY + bh * 0.56f }.minOfOrNull { it.y } ?: return false
+    if (max(leftTop, rightTop) > minY + bh * 0.40f) return false
+    val centerUpper = pts.filter { abs(it.x - midX) <= bw * 0.23f && it.y < minY + bh * 0.56f }
     if (centerUpper.isEmpty()) return false
-    val dipY = centerUpper.minOf { it.y }
+    val sortedCenterY = centerUpper.map { it.y }.sorted()
+    val cleftDipY = sortedCenterY[(sortedCenterY.size * 0.65f).toInt().coerceIn(0, sortedCenterY.lastIndex)]
     val lobesTop = (leftTop + rightTop) * 0.5f
-    val hasCleft = (dipY - lobesTop) >= bh * 0.08f
-    val bottomPts = pts.filter { it.y >= maxY - bh * 0.16f }
+    val highestLobe = min(leftTop, rightTop)
+    val hasCleft = (cleftDipY - lobesTop) >= bh * 0.045f &&
+      (cleftDipY - highestLobe) >= bh * 0.06f &&
+      sortedCenterY.first() >= highestLobe + bh * 0.015f
+    val bottomPts = pts.filter { it.y >= maxY - bh * 0.20f }
     if (bottomPts.isEmpty()) return false
     val bottomW = bottomPts.maxOf { it.x } - bottomPts.minOf { it.x }
     val bottomCenter = bottomPts.map { it.x }.average().toFloat()
-    val hasApex = bottomW <= bw * 0.42f && abs(bottomCenter - midX) <= bw * 0.25f
-    return hasCleft && hasApex
+    val hasApex = bottomW <= bw * 0.54f && abs(bottomCenter - midX) <= bw * 0.28f
+    val midBandPts = pts.filter { it.y in (minY + bh * 0.18f)..(minY + bh * 0.58f) }
+    val midBandW = if (midBandPts.size >= 2) midBandPts.maxOf { it.x } - midBandPts.minOf { it.x } else bw
+    val tapersDown = midBandW >= bw * 0.70f && midBandW >= bottomW * 1.40f
+    return hasCleft && hasApex && tapersDown
   }
 
   private fun buildHeart(cx: Float, cy: Float, rx: Float, ry: Float): List<Offset> {
@@ -640,10 +658,87 @@ object ShapeRecognizer {
     return abs(sum * 0.5).toFloat()
   }
 
+  private data class OrientedRectMetrics(
+    val bw: Float,
+    val bh: Float,
+    val aspect: Float,
+    val edgeScore: Float,
+    val fillRatio: Float
+  )
+
+  private fun mergeCloseCorners(corners: List<Offset>, minDist: Float): List<Offset> {
+    if (corners.size <= 3) return corners
+    val out = mutableListOf<Offset>()
+    for (pt in corners) {
+      if (out.isEmpty() || dist(out.last(), pt) >= minDist) {
+        out.add(pt)
+      }
+    }
+    if (out.size > 2 && dist(out.first(), out.last()) < minDist) {
+      out.removeAt(out.lastIndex)
+    }
+    return out
+  }
+
+  private fun hasRightishAngles(corners: List<Offset>): Boolean {
+    if (corners.size !in 4..5) return false
+    var rightish = 0
+    for (i in corners.indices) {
+      val prev = corners[(i - 1 + corners.size) % corners.size]
+      val curr = corners[i]
+      val next = corners[(i + 1) % corners.size]
+      val v1 = prev - curr
+      val v2 = next - curr
+      val l1 = hypot(v1.x.toDouble(), v1.y.toDouble()).toFloat()
+      val l2 = hypot(v2.x.toDouble(), v2.y.toDouble()).toFloat()
+      if (l1 < 4f || l2 < 4f) continue
+      val dot = ((v1.x * v2.x + v1.y * v2.y) / (l1 * l2)).coerceIn(-1f, 1f)
+      val angleDeg = (acos(dot.toDouble()) * 180.0 / PI).toFloat()
+      if (angleDeg in 55f..125f) rightish++
+    }
+    return rightish >= 3
+  }
+
+  private fun computeOrientedRectMetrics(
+    pts: List<Offset>,
+    corners: List<Offset>,
+    cx: Float,
+    cy: Float
+  ): OrientedRectMetrics {
+    if (corners.size < 3) return OrientedRectMetrics(1f, 1f, 1f, 0f, 0f)
+    var bestAngleRad = 0.0
+    var maxSegLen = 0f
+    for (i in corners.indices) {
+      val a = corners[i]
+      val b = corners[(i + 1) % corners.size]
+      val segLen = dist(a, b)
+      if (segLen > maxSegLen) {
+        maxSegLen = segLen
+        bestAngleRad = atan2((b.y - a.y).toDouble(), (b.x - a.x).toDouble())
+      }
+    }
+    val cosA = cos(-bestAngleRad).toFloat()
+    val sinA = sin(-bestAngleRad).toFloat()
+    val rotated = pts.map { p ->
+      val dx = p.x - cx
+      val dy = p.y - cy
+      Offset(dx * cosA - dy * sinA, dx * sinA + dy * cosA)
+    }
+    val rMinX = rotated.minOf { it.x }
+    val rMaxX = rotated.maxOf { it.x }
+    val rMinY = rotated.minOf { it.y }
+    val rMaxY = rotated.maxOf { it.y }
+    val rBw = (rMaxX - rMinX).coerceAtLeast(1f)
+    val rBh = (rMaxY - rMinY).coerceAtLeast(1f)
+    val rScore = rectangularityScore(rotated, rMinX, rMaxX, rMinY, rMaxY, rBw, rBh)
+    val rFill = (polygonArea(rotated) / (rBw * rBh).coerceAtLeast(1f)).coerceIn(0f, 1.2f)
+    return OrientedRectMetrics(rBw, rBh, rBw / rBh, rScore, rFill)
+  }
+
   private fun rectangularityScore(
     pts: List<Offset>, minX: Float, maxX: Float, minY: Float, maxY: Float, bw: Float, bh: Float
   ): Float {
-    val tol = max(bw, bh) * 0.13f
+    val tol = max(bw, bh) * 0.145f
     val near = pts.count { p ->
       abs(p.x - minX) <= tol || abs(p.x - maxX) <= tol || abs(p.y - minY) <= tol || abs(p.y - maxY) <= tol
     }

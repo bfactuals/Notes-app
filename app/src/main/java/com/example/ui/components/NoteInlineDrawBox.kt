@@ -45,16 +45,12 @@ import androidx.compose.ui.zIndex
 import com.example.data.DoodleStrokeData
 import com.example.ui.theme.VeilTextStyles
 import com.example.ui.theme.VeilThemeTokens
-import androidx.compose.ui.graphics.PathEffect
-import androidx.compose.ui.graphics.drawscope.Stroke
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlin.math.PI
 import kotlin.math.atan2
-import kotlin.math.cos
 import kotlin.math.hypot
-import kotlin.math.sin
 
 /**
  * Clean inline Draw Box inside interleaved note blocks:
@@ -94,7 +90,8 @@ fun ResizableInlineDrawBox(
   onResizeEnd: () -> Unit = {},
   onAddStroke: (DoodleStrokeData) -> Unit,
   onReplaceLastStroke: (DoodleStrokeData) -> Unit = {},
-  onUpdateStrokeAt: (Int, DoodleStrokeData) -> Unit = { _, _ -> }
+  onUpdateStrokeAt: (Int, DoodleStrokeData) -> Unit = { _, _ -> },
+  onDeleteStrokeAt: (Int) -> Unit = {}
 ) {
   val colors = VeilThemeTokens.colors
   val reduceMotion = VeilThemeTokens.reduceMotion
@@ -160,6 +157,7 @@ fun ResizableInlineDrawBox(
   val latestOnResizeEnd by rememberUpdatedState(onResizeEnd)
   val latestOnAddStroke by rememberUpdatedState(onAddStroke)
   val latestOnUpdateStrokeAt by rememberUpdatedState(onUpdateStrokeAt)
+  val latestOnDeleteStrokeAt by rememberUpdatedState(onDeleteStrokeAt)
   val latestStrokes by rememberUpdatedState(strokes)
   val latestOnGestureLock by rememberUpdatedState(onGestureLockChanged)
   val latestOnDrawStart by rememberUpdatedState(onDrawStart)
@@ -270,6 +268,7 @@ fun ResizableInlineDrawBox(
             )
           }
       ) {
+        val stampDeleteRed = androidx.compose.material3.MaterialTheme.colorScheme.error
         // Full-bleed 100% bounds Canvas (zero edge dead zones in Edit mode!)
         Canvas(
           modifier = Modifier
@@ -294,26 +293,45 @@ fun ResizableInlineDrawBox(
                 latestOnGestureLock(true)
                 down.consume()
 
-                fun stampGeom(st: DoodleStrokeData): Triple<Offset, Float, Float> {
-                  val p0 = st.points.firstOrNull() ?: (0.5f to 0.5f)
-                  val c = Offset(p0.first * w, p0.second * h)
-                  val sn = st.points.getOrNull(1)?.first ?: 0.18f
-                  val rot = st.points.getOrNull(1)?.second ?: 0f
-                  val rad = (sn * minOf(w, h)).coerceAtLeast(14f)
-                  return Triple(c, rad, rot)
-                }
+                val minStampRadPx = 14f
+                val handleHitPx = with(density) { 26.dp.toPx() }
+                val stampHitPadPx = with(density) { 10.dp.toPx() }
 
-                // 1. Transform currently selected stamp (handle rotate or 1/2-finger move/rotate/scale)
+                // 1. Transform or delete currently selected stamp (× badge, rotate knob, or 1/2-finger move/rotate/scale)
                 val downFit = localToFit(down.position)
                 val selIdx = selectedStampIndex?.takeIf { it in latestStrokes.indices && latestStrokes[it].stampType.isNotEmpty() }
                 if (selIdx != null) {
                   val selStroke = latestStrokes[selIdx]
-                  val (c, rad, initRot) = stampGeom(selStroke)
-                  val handleDist = rad + with(density) { 22.dp.toPx() }
-                  val hAngle = (initRot - 90f) * (PI / 180.0)
-                  val handlePos = Offset(c.x + (cos(hAngle) * handleDist).toFloat(), c.y + (sin(hAngle) * handleDist).toFloat())
-                  val hitHandle = hypot((downFit.x - handlePos.x).toDouble(), (downFit.y - handlePos.y).toDouble()).toFloat() <= with(density) { 24.dp.toPx() }
-                  val hitBody = hypot((downFit.x - c.x).toDouble(), (downFit.y - c.y).toDouble()).toFloat() <= rad * 1.15f
+                  val (c, rad, initRot) = DrawingStampOverlayHelper.stampCenterAndRadius(
+                    selStroke, w, h, minStampRadPx
+                  )
+                  val delPos = DrawingStampOverlayHelper.stampDeleteHandlePos(
+                    c, rad, initRot, with(density) { 10.dp.toPx() }
+                  )
+                  val handlePos = DrawingStampOverlayHelper.stampRotateHandlePos(
+                    c, rad, initRot, with(density) { 24.dp.toPx() }
+                  )
+                  val hitDel = hypot((downFit.x - delPos.x).toDouble(), (downFit.y - delPos.y).toDouble()).toFloat() <= handleHitPx
+                  val hitHandle = hypot((downFit.x - handlePos.x).toDouble(), (downFit.y - handlePos.y).toDouble()).toFloat() <= handleHitPx
+                  val hitBody = hypot((downFit.x - c.x).toDouble(), (downFit.y - c.y).toDouble()).toFloat() <= rad * 1.18f + stampHitPadPx
+
+                  if (hitDel) {
+                    try {
+                      while (true) {
+                        val event = awaitPointerEvent(pass = PointerEventPass.Main)
+                        val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                        change.consume()
+                        if (!change.pressed) break
+                      }
+                      haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                      selectedStampIndex = null
+                      latestOnDeleteStrokeAt(selIdx)
+                    } finally {
+                      latestOnGestureLock(false)
+                    }
+                    return@awaitEachGesture
+                  }
+
                   if (hitHandle) {
                     val sn = selStroke.points.getOrNull(1)?.first ?: 0.18f
                     try {
@@ -331,6 +349,7 @@ fun ResizableInlineDrawBox(
                     }
                     return@awaitEachGesture
                   }
+
                   if (hitBody) {
                     var cx = selStroke.points.first().first
                     var cy = selStroke.points.first().second
@@ -369,9 +388,57 @@ fun ResizableInlineDrawBox(
                   }
                 }
 
+                // 2. Check existing stamps BEFORE placing a new stamp (prevents duplicate spawn on tap/drag!)
                 val stamp = latestActiveStamp
                 if (stamp != null) {
-                  val centerNorm = (downFit.x / w).coerceIn(0f, 1f) to (downFit.y / h).coerceIn(0f, 1f)
+                  val hitExistingIdx = DrawingStampOverlayHelper.findHitStampIndex(
+                    downCanvas = downFit,
+                    strokes = latestStrokes,
+                    widthPx = w,
+                    heightPx = h,
+                    minRadiusPx = minStampRadPx,
+                    hitPadPx = stampHitPadPx
+                  )
+                  if (hitExistingIdx != null) {
+                    selectedStampIndex = hitExistingIdx
+                    val selStroke = latestStrokes[hitExistingIdx]
+                    var cx = selStroke.points.first().first
+                    var cy = selStroke.points.first().second
+                    var sn = selStroke.points.getOrNull(1)?.first ?: 0.18f
+                    var rot = selStroke.points.getOrNull(1)?.second ?: 0f
+                    var prev = down.position
+                    try {
+                      while (true) {
+                        val event = awaitPointerEvent(pass = PointerEventPass.Main)
+                        val pressed = event.changes.filter { it.pressed }
+                        if (pressed.isEmpty()) {
+                          event.changes.forEach { it.consume() }
+                          break
+                        }
+                        if (pressed.size >= 2) {
+                          rot += event.calculateRotation()
+                          sn = (sn * event.calculateZoom()).coerceIn(0.10f, 0.44f)
+                          val pan = event.calculatePan()
+                          cx = (cx + pan.x / w).coerceIn(0.05f, 0.95f)
+                          cy = (cy + pan.y / h).coerceIn(0.05f, 0.95f)
+                          latestOnUpdateStrokeAt(hitExistingIdx, selStroke.copy(points = listOf(cx to cy, sn to rot)))
+                          event.changes.forEach { it.consume() }
+                        } else {
+                          val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                          change.consume()
+                          cx = (cx + (change.position.x - prev.x) / w).coerceIn(0.05f, 0.95f)
+                          cy = (cy + (change.position.y - prev.y) / h).coerceIn(0.05f, 0.95f)
+                          prev = change.position
+                          latestOnUpdateStrokeAt(hitExistingIdx, selStroke.copy(points = listOf(cx to cy, sn to rot)))
+                        }
+                      }
+                    } finally {
+                      latestOnGestureLock(false)
+                    }
+                    return@awaitEachGesture
+                  }
+
+                  val centerNorm = (downFit.x / w).coerceIn(0.04f, 0.96f) to (downFit.y / h).coerceIn(0.04f, 0.96f)
                   var currentSize = latestStampSize
                   var currentRot = 0f
                   previewStamp = DoodleStrokeData(
@@ -426,6 +493,18 @@ fun ResizableInlineDrawBox(
                   selectedStampIndex = null
                 }
 
+                val tappedStampIdx = if (latestColorIndex >= 0) {
+                  DrawingStampOverlayHelper.findHitStampIndex(
+                    downCanvas = downFit,
+                    strokes = latestStrokes,
+                    widthPx = w,
+                    heightPx = h,
+                    minRadiusPx = minStampRadPx,
+                    hitPadPx = stampHitPadPx
+                  )
+                } else null
+                var maxDragPx = 0f
+
                 val magneticStart = if (latestColorIndex >= 0) {
                   ShapeRecognizer.findMagneticVertexSnap(
                     downPx = downFit,
@@ -460,7 +539,8 @@ fun ResizableInlineDrawBox(
                         canvasWidthPx = w,
                         canvasHeightPx = h,
                         isAbsoluteDp = false,
-                        densityPxPerDp = density.density
+                        densityPxPerDp = density.density,
+                        strokeWidthPx = (latestStrokeSize * density.density).coerceAtLeast(8f)
                       )
                       if (fillMatch != null) {
                         delay(50L)
@@ -524,6 +604,11 @@ fun ResizableInlineDrawBox(
                       val cy = (currFit.y / h).coerceIn(0f, 1f)
                       pts.add(cx to cy)
                       activePoints = pts.toList()
+                      val dragSpan = hypot(
+                        (change.position.x - down.position.x).toDouble(),
+                        (change.position.y - down.position.y).toDouble()
+                      ).toFloat()
+                      if (dragSpan > maxDragPx) maxDragPx = dragSpan
                       val moveDist = hypot(
                         (change.position.x - holdAnchor.x).toDouble(),
                         (change.position.y - holdAnchor.y).toDouble()
@@ -541,6 +626,9 @@ fun ResizableInlineDrawBox(
                   val filled = autoFilledStroke
                   if (filled != null) {
                     latestOnAddStroke(filled)
+                  } else if (tappedStampIdx != null && maxDragPx < 14f) {
+                    selectedStampIndex = tappedStampIdx
+                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                   } else if (pts.isNotEmpty()) {
                     val rawStroke = DoodleStrokeData(
                       points = pts.toList(),
@@ -627,26 +715,16 @@ fun ResizableInlineDrawBox(
             }
             val selIdx = selectedStampIndex
             if (isDrawActive && selIdx != null && selIdx in strokes.indices) {
-              val st = strokes[selIdx]
-              if (st.stampType.isNotEmpty() && st.points.isNotEmpty()) {
-                val c = Offset(st.points.first().first * drawW, st.points.first().second * drawH)
-                val sn = st.points.getOrNull(1)?.first ?: 0.18f
-                val rot = st.points.getOrNull(1)?.second ?: 0f
-                val rad = (sn * minOf(drawW, drawH)).coerceAtLeast(14f)
-                val ringStroke = Stroke(
-                  width = 1.4.dp.toPx(),
-                  pathEffect = PathEffect.dashPathEffect(floatArrayOf(9f, 7f), 0f)
-                )
-                drawCircle(colors.accent.copy(alpha = 0.72f), radius = rad + 5.dp.toPx(), center = c, style = ringStroke)
-                val handleDist = rad + 22.dp.toPx()
-                val hAngle = (rot - 90f) * (PI / 180.0)
-                val stemStart = Offset(c.x + (cos(hAngle) * (rad + 5.dp.toPx())).toFloat(), c.y + (sin(hAngle) * (rad + 5.dp.toPx())).toFloat())
-                val handlePos = Offset(c.x + (cos(hAngle) * handleDist).toFloat(), c.y + (sin(hAngle) * handleDist).toFloat())
-                drawLine(colors.accent.copy(alpha = 0.72f), stemStart, handlePos, strokeWidth = 1.4.dp.toPx())
-                drawCircle(colors.surface, radius = 9.5.dp.toPx(), center = handlePos)
-                drawCircle(colors.accent, radius = 9.5.dp.toPx(), center = handlePos, style = Stroke(width = 1.8.dp.toPx()))
-                drawCircle(colors.accent, radius = 2.8.dp.toPx(), center = handlePos)
-              }
+              drawStampSelectionOverlay(
+                stroke = strokes[selIdx],
+                widthPx = drawW,
+                heightPx = drawH,
+                minRadiusPx = 14f,
+                zoomScale = 1f,
+                accentColor = colors.accent,
+                surfaceColor = colors.surface,
+                dangerColor = stampDeleteRed
+              )
             }
           }
         }

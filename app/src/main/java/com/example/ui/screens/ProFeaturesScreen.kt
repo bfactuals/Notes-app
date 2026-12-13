@@ -25,12 +25,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.example.data.RemoteConfigValidator
-import com.example.data.SocialLinksConfig
-import com.example.ui.components.ProGiftModalDialog
+import com.example.ui.components.PromoCodeUnlockDialog
 import com.example.ui.components.VeilIcons
 import com.example.ui.components.VeilProIcons
-import com.example.ui.components.tactilePress
 import com.example.ui.theme.VeilThemeTokens
 import com.example.viewmodel.*
 
@@ -43,23 +40,14 @@ fun ProFeaturesScreen(
   val haptic = LocalHapticFeedback.current
   val proFeatures by viewModel.proFeatures.collectAsState()
   val proGiftClaimed by viewModel.proGiftClaimed.collectAsState()
-  val remoteConfig by viewModel.remoteConfig.collectAsState()
 
-  var showClaimModal by remember { mutableStateOf(false) }
+  var showPromoDialog by remember { mutableStateOf(false) }
 
-  val downloadUrl = remember(remoteConfig.appDownloadUrl, remoteConfig.socialLinks.githubRepo) {
-    remoteConfig.resolvedDownloadUrl()
-  }
-
-  if (showClaimModal) {
-    ProGiftModalDialog(
-      downloadUrl = downloadUrl,
-      onClaim = {
-        viewModel.claimFreeProGift(emitOverlayCelebration = false)
-      },
-      onDismiss = { _ ->
-        showClaimModal = false
-      }
+  if (showPromoDialog) {
+    PromoCodeUnlockDialog(
+      onVerifyCode = { entered -> viewModel.redeemPromoCode(entered) },
+      onSyncRemote = { viewModel.refreshRemoteData(force = true) },
+      onDismiss = { showPromoDialog = false }
     )
   }
 
@@ -106,17 +94,20 @@ fun ProFeaturesScreen(
               colors.accent.copy(alpha = 0.45f),
               RoundedCornerShape(12.dp)
             )
+            .clickable(enabled = !proGiftClaimed, role = Role.Button) { showPromoDialog = true }
             .padding(horizontal = 10.dp, vertical = 5.dp)
             .testTag("pro_status_badge")
         ) {
           Text(
-            text = if (proGiftClaimed) "PRO ACTIVE" else "100% OFF",
+            text = if (proGiftClaimed) "Pro Unlocked · Early Supporter" else "Enter Promo Code",
             style = VeilThemeTokens.labelChipStyle.copy(
               fontSize = 10.5.sp,
               fontWeight = FontWeight.Bold,
-              letterSpacing = 0.6.sp
+              letterSpacing = 0.3.sp
             ),
-            color = colors.onAccentContainer
+            color = colors.onAccentContainer,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
           )
         }
       }
@@ -138,7 +129,7 @@ fun ProFeaturesScreen(
           )
         }
 
-        // Grouped container listing all 6 modular Pro tools with soft rounded-square icon containers
+        // Grouped container listing all modular Pro tools with soft rounded-square icon containers
         item {
           val groupShape = RoundedCornerShape(20.dp)
           Column(
@@ -151,7 +142,7 @@ fun ProFeaturesScreen(
             fun handleToolToggle(requested: Boolean, apply: (Boolean) -> Unit) {
               haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
               if (!proGiftClaimed && requested) {
-                showClaimModal = true
+                showPromoDialog = true
               } else {
                 apply(requested)
               }

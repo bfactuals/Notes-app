@@ -28,6 +28,26 @@ data class CodeBlockData(
 )
 
 /**
+ * Secret Scratch-to-Reveal foil card stored inside a note.
+ * Supports Text, Image, and Drawing content with optional silent self-destruct timerSeconds (0, 10, 15, 30).
+ */
+data class ScratchCardData(
+  val id: Long,
+  val secretText: String = "",
+  val isRevealed: Boolean = false,
+  val contentType: String = "text", // "text", "image", "draw"
+  val imagePath: String = "",
+  val strokes: List<DoodleStrokeData> = emptyList(),
+  val timerSeconds: Int = 0 // 0 = Off, 10, 15, 30
+) {
+  fun hasContent(): Boolean = when (contentType) {
+    "image" -> imagePath.isNotBlank()
+    "draw" -> strokes.isNotEmpty()
+    else -> secretText.isNotBlank()
+  }
+}
+
+/**
  * Recorded voice note attachment saved in app-internal filesDir/note_voice/.
  */
 data class VoiceNoteData(
@@ -35,6 +55,20 @@ data class VoiceNoteData(
   val filePath: String,
   val durationMs: Long,
   val createdAt: Long = System.currentTimeMillis()
+)
+
+/**
+ * Attached note music (Calm Sound or user-selected My Song with 30s loop trim and quality).
+ */
+data class NoteMusicData(
+  val mode: String = "calm", // "calm" or "my_song"
+  val calmTrackId: String = "piano", // "piano", "rain", "lofi"
+  val songName: String = "",
+  val songPath: String = "",
+  val songDurationMs: Long = 0L,
+  val trimStartMs: Long = 0L,
+  val trimEndMs: Long = 30_000L,
+  val quality: String = "standard" // "standard" or "high"
 )
 
 /**
@@ -95,6 +129,8 @@ data class NoteExtrasData(
   val imageCropBiases: Map<String, Float> = emptyMap(),
   val bodyBlocks: List<NoteBodyBlock> = emptyList(),
   val voiceNotes: List<VoiceNoteData> = emptyList(),
+  val attachedMusic: NoteMusicData? = null,
+  val scratchCards: List<ScratchCardData> = emptyList(),
   val isViewOnce: Boolean = false,
   val sharePacketId: String = ""
 )
@@ -120,6 +156,8 @@ object NoteExtrasCodec {
       extras.imageCropBiases.isEmpty() &&
       extras.bodyBlocks.isEmpty() &&
       extras.voiceNotes.isEmpty() &&
+      extras.attachedMusic == null &&
+      extras.scratchCards.isEmpty() &&
       !extras.isViewOnce &&
       extras.sharePacketId.isBlank()
     ) {
@@ -289,9 +327,61 @@ object NoteExtrasCodec {
               put("s", encodeStrokesArray(block.strokes))
             })
           }
+          is NoteBodyBlock.VoiceBlock -> {
+            if (block.voiceNote.filePath.isNotBlank()) {
+              bArr.put(JSONObject().apply {
+                put("type", "voice")
+                put("id", block.id)
+                put("vid", block.voiceNote.id)
+                put("p", block.voiceNote.filePath)
+                put("d", block.voiceNote.durationMs.coerceAtLeast(0L))
+                put("ts", block.voiceNote.createdAt)
+              })
+            }
+          }
+          is NoteBodyBlock.CodeBlock -> {
+            if (block.codeBlock.text.isNotBlank()) {
+              bArr.put(JSONObject().apply {
+                put("type", "code")
+                put("id", block.id)
+                put("cid", block.codeBlock.id)
+                put("t", block.codeBlock.text)
+              })
+            }
+          }
+          is NoteBodyBlock.ScratchBlock -> {
+            val sc = block.scratchCard
+            bArr.put(JSONObject().apply {
+              put("type", "scratch")
+              put("id", block.id)
+              put("sid", sc.id)
+              put("t", sc.secretText)
+              put("r", sc.isRevealed)
+              if (sc.contentType.isNotBlank() && sc.contentType != "text") put("ct", sc.contentType)
+              if (sc.imagePath.isNotBlank()) put("ip", sc.imagePath)
+              if (sc.strokes.isNotEmpty()) put("st", encodeStrokesArray(sc.strokes))
+              if (sc.timerSeconds > 0) put("ts", sc.timerSeconds)
+            })
+          }
         }
       }
       if (bArr.length() > 0) root.put("blocks", bArr)
+    }
+
+    if (extras.scratchCards.isNotEmpty()) {
+      val scArr = JSONArray()
+      extras.scratchCards.forEach { sc ->
+        scArr.put(JSONObject().apply {
+          put("id", sc.id)
+          put("t", sc.secretText)
+          put("r", sc.isRevealed)
+          if (sc.contentType.isNotBlank() && sc.contentType != "text") put("ct", sc.contentType)
+          if (sc.imagePath.isNotBlank()) put("ip", sc.imagePath)
+          if (sc.strokes.isNotEmpty()) put("st", encodeStrokesArray(sc.strokes))
+          if (sc.timerSeconds > 0) put("ts", sc.timerSeconds)
+        })
+      }
+      root.put("scratchCards", scArr)
     }
 
     if (extras.voiceNotes.isNotEmpty()) {
@@ -307,6 +397,19 @@ object NoteExtrasCodec {
         }
       }
       if (vArr.length() > 0) root.put("voiceNotes", vArr)
+    }
+
+    extras.attachedMusic?.let { m ->
+      root.put("music", JSONObject().apply {
+        put("m", m.mode)
+        put("t", m.calmTrackId)
+        if (m.songName.isNotBlank()) put("n", m.songName)
+        if (m.songPath.isNotBlank()) put("p", m.songPath)
+        if (m.songDurationMs > 0L) put("d", m.songDurationMs)
+        put("s", m.trimStartMs.coerceAtLeast(0L))
+        put("e", m.trimEndMs.coerceAtLeast(1_000L))
+        put("q", m.quality.ifBlank { "standard" })
+      })
     }
 
     return root.toString()
@@ -473,7 +576,72 @@ object NoteExtrasCodec {
                 )
               )
             }
+            "voice" -> {
+              val path = o.optString("p", "").trim()
+              if (path.isNotEmpty()) {
+                bodyBlocks.add(
+                  NoteBodyBlock.VoiceBlock(
+                    id = id,
+                    voiceNote = VoiceNoteData(
+                      id = o.optLong("vid", id),
+                      filePath = path,
+                      durationMs = o.optLong("d", 0L).coerceAtLeast(0L),
+                      createdAt = o.optLong("ts", 0L)
+                    )
+                  )
+                )
+              }
+            }
+            "code" -> {
+              val text = o.optString("t", "")
+              if (text.isNotEmpty()) {
+                bodyBlocks.add(
+                  NoteBodyBlock.CodeBlock(
+                    id = id,
+                    codeBlock = CodeBlockData(
+                      id = o.optLong("cid", id),
+                      text = text
+                    )
+                  )
+                )
+              }
+            }
+            "scratch" -> {
+              bodyBlocks.add(
+                NoteBodyBlock.ScratchBlock(
+                  id = id,
+                  scratchCard = ScratchCardData(
+                    id = o.optLong("sid", id),
+                    secretText = o.optString("t", ""),
+                    isRevealed = o.optBoolean("r", false),
+                    contentType = o.optString("ct", "text").ifBlank { "text" },
+                    imagePath = o.optString("ip", ""),
+                    strokes = decodeStrokesArray(o.optJSONArray("st")),
+                    timerSeconds = o.optInt("ts", 0).coerceAtLeast(0)
+                  )
+                )
+              )
+            }
           }
+        }
+      }
+
+      val scratchCards = mutableListOf<ScratchCardData>()
+      val scArr = root.optJSONArray("scratchCards")
+      if (scArr != null) {
+        for (i in 0 until scArr.length()) {
+          val o = scArr.optJSONObject(i) ?: continue
+          scratchCards.add(
+            ScratchCardData(
+              id = o.optLong("id", i.toLong() + 1L),
+              secretText = o.optString("t", ""),
+              isRevealed = o.optBoolean("r", false),
+              contentType = o.optString("ct", "text").ifBlank { "text" },
+              imagePath = o.optString("ip", ""),
+              strokes = decodeStrokesArray(o.optJSONArray("st")),
+              timerSeconds = o.optInt("ts", 0).coerceAtLeast(0)
+            )
+          )
         }
       }
 
@@ -496,6 +664,28 @@ object NoteExtrasCodec {
         }
       }
 
+      val mObj = root.optJSONObject("music")
+      val attachedMusic = if (mObj != null) {
+        val mMode = mObj.optString("m", "calm").ifBlank { "calm" }
+        val mTrack = mObj.optString("t", "piano").ifBlank { "piano" }
+        val mPath = mObj.optString("p", "").trim()
+        val mName = mObj.optString("n", "").trim()
+        if (mMode == "my_song" && mPath.isBlank()) {
+          null
+        } else {
+          NoteMusicData(
+            mode = mMode,
+            calmTrackId = mTrack,
+            songName = mName,
+            songPath = mPath,
+            songDurationMs = mObj.optLong("d", 0L).coerceAtLeast(0L),
+            trimStartMs = mObj.optLong("s", 0L).coerceAtLeast(0L),
+            trimEndMs = mObj.optLong("e", 30_000L).coerceAtLeast(1_000L),
+            quality = mObj.optString("q", "standard").ifBlank { "standard" }
+          )
+        }
+      } else null
+
       val validChecklist = checklist.filter { it.text.isNotBlank() || it.checked }
       NoteExtrasData(
         isChecklistMode = isChecklist && validChecklist.isNotEmpty(),
@@ -517,6 +707,8 @@ object NoteExtrasCodec {
         imageCropBiases = imageCropBiases,
         bodyBlocks = bodyBlocks,
         voiceNotes = voiceNotes,
+        attachedMusic = attachedMusic,
+        scratchCards = scratchCards,
         isViewOnce = isViewOnce,
         sharePacketId = sharePacketId
       )
@@ -581,7 +773,7 @@ object NoteExtrasCodec {
     return map
   }
 
-  private fun encodeStrokesArray(strokes: List<DoodleStrokeData>): JSONArray {
+  internal fun encodeStrokesArray(strokes: List<DoodleStrokeData>): JSONArray {
     val sArr = JSONArray()
     strokes.forEach { s ->
       val sObj = JSONObject().apply {
@@ -607,7 +799,7 @@ object NoteExtrasCodec {
     return sArr
   }
 
-  private fun decodeStrokesArray(sArr: JSONArray?): List<DoodleStrokeData> {
+  internal fun decodeStrokesArray(sArr: JSONArray?): List<DoodleStrokeData> {
     val strokes = mutableListOf<DoodleStrokeData>()
     if (sArr != null) {
       for (i in 0 until sArr.length()) {

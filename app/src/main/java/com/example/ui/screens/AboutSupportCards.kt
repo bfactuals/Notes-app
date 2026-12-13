@@ -125,15 +125,17 @@ fun AboutSupportCreatorCard(
         }
       }
 
+      val displayAppName = remoteConfig.appBranding.appName.ifBlank { "Veil Notes" }
+      val displayStudioName = remoteConfig.appBranding.studioName.ifBlank { "Veil Studio" }
       Column(modifier = Modifier.weight(1f)) {
         Text(
-          text = remoteConfig.about.creatorName,
+          text = displayAppName,
           style = VeilTextStyles.editorTitle.copy(fontSize = 19.sp),
           color = colors.text
         )
         Spacer(modifier = Modifier.height(2.dp))
         Text(
-          text = "Veil Notes · v${BuildConfig.VERSION_NAME}",
+          text = "$displayStudioName · v${BuildConfig.VERSION_NAME}",
           style = VeilTextStyles.meta.copy(fontWeight = FontWeight.Medium),
           color = colors.muted
         )
@@ -250,7 +252,8 @@ fun AboutSupportConnectCard(
   val telegramUrl = remoteConfig.remoteControls.telegramUrl
     .ifBlank { remoteConfig.socialLinks.telegram }
     .ifBlank { "https://t.me/bfactuals" }
-  val instagramUrl = remoteConfig.socialLinks.instagram
+  val instagramUrl = remoteConfig.remoteControls.instagramUrl
+    .ifBlank { remoteConfig.socialLinks.instagram }
     .ifBlank { "https://instagram.com/bfactuals" }
   val githubUrl = remoteConfig.remoteControls.githubUrl
     .ifBlank { remoteConfig.socialLinks.githubRepo }
@@ -410,20 +413,29 @@ fun AboutSupportConnectCard(
       icon = { VeilIcons.ShareOutline(tint = colors.text, size = 21.dp) },
       onClick = {
         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+        val appName = remoteConfig.appBranding.appName.ifBlank { "Veil Notes" }
         val downloadUrl = remoteConfig.resolvedDownloadUrl()
+        val customShareText = remoteConfig.remoteControls.shareAppText.trim()
         val shareText = buildString {
-          append("Check out Veil — a fast, minimalist, 100% offline notes app!")
-          if (RemoteConfigValidator.isValidHttpsUrl(downloadUrl)) {
-            append("\n$downloadUrl")
+          if (customShareText.isNotEmpty()) {
+            append(customShareText)
+            if (RemoteConfigValidator.isValidHttpsUrl(downloadUrl) && !customShareText.contains(downloadUrl)) {
+              append("\n$downloadUrl")
+            }
+          } else {
+            append("Check out $appName — a fast, minimalist, 100% offline notes app!")
+            if (RemoteConfigValidator.isValidHttpsUrl(downloadUrl)) {
+              append("\n$downloadUrl")
+            }
           }
         }
         val shareIntent = Intent(Intent.ACTION_SEND).apply {
           type = "text/plain"
-          putExtra(Intent.EXTRA_SUBJECT, "Veil Notes")
+          putExtra(Intent.EXTRA_SUBJECT, appName)
           putExtra(Intent.EXTRA_TEXT, shareText)
         }
         runCatching {
-          context.startActivity(Intent.createChooser(shareIntent, "Share Veil Notes"))
+          context.startActivity(Intent.createChooser(shareIntent, "Share $appName"))
         }
       },
       tag = "about_share_app_row"

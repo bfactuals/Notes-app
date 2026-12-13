@@ -63,6 +63,12 @@ object VeilViewOnceManager {
     }
   }
 
+  fun clearAllConsumedHistory(context: Context) {
+    synchronized(lock) {
+      writeConsumedHashesLocked(context.applicationContext, emptyList())
+    }
+  }
+
   private fun hashPacketId(packetId: String): String {
     val bytes = MessageDigest.getInstance("SHA-256")
       .digest(packetId.toByteArray(Charsets.UTF_8))

@@ -105,6 +105,25 @@ class VeilPreferences(private val context: Context) {
     val RECENT_WHEEL_COLORS = stringPreferencesKey("recent_wheel_colors")
     val RECENT_NOTE_TINT_COLORS = stringPreferencesKey("recent_note_tint_colors")
     val SHARE_CARD_IG_HANDLE = stringPreferencesKey("share_card_ig_handle")
+
+    private const val PREF_LAUNCH_THEME = "veil_launch_theme"
+    private const val KEY_LAUNCH_THEME_MODE = "mode"
+
+    fun readThemeModeSync(context: Context): String {
+      return context.applicationContext
+        .getSharedPreferences(PREF_LAUNCH_THEME, Context.MODE_PRIVATE)
+        .getString(KEY_LAUNCH_THEME_MODE, "system")
+        .orEmpty()
+        .ifBlank { "system" }
+    }
+
+    fun writeThemeModeSync(context: Context, mode: String) {
+      context.applicationContext
+        .getSharedPreferences(PREF_LAUNCH_THEME, Context.MODE_PRIVATE)
+        .edit()
+        .putString(KEY_LAUNCH_THEME_MODE, mode)
+        .apply()
+    }
   }
 
   val themeMode: Flow<String> = context.dataStore.data.map { prefs ->
@@ -311,6 +330,7 @@ class VeilPreferences(private val context: Context) {
   }
 
   suspend fun setThemeMode(mode: String) {
+    writeThemeModeSync(context, mode)
     context.dataStore.edit { prefs ->
       prefs[THEME_MODE] = mode
     }

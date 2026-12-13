@@ -56,7 +56,7 @@ fun TransferHubSheet(
   qrScannerEnabled: Boolean = true,
   onToggleWorkspace: (Boolean) -> Unit,
   onOpenWorkspaceStream: () -> Unit,
-  onScanQrNote: () -> Unit,
+  onOpenCameraScanner: () -> Unit = {},
   onPickQrFromGallery: () -> Unit = {},
   onImportVeilFile: () -> Unit,
   onShowToast: (String) -> Unit,
@@ -66,7 +66,6 @@ fun TransferHubSheet(
   val context = LocalContext.current
   val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
   val cardBorder = if (colors.isDark) colors.hiddenBorder.copy(alpha = 0.28f) else Color.Black.copy(alpha = 0.08f)
-  var expandScanQr by remember { mutableStateOf(false) }
 
   ModalBottomSheet(
     onDismissRequest = onDismiss,
@@ -104,11 +103,7 @@ fun TransferHubSheet(
             color = colors.text
           )
           Text(
-            text = when {
-              pcWorkspaceEnabled -> "Share with your PC or offline"
-              qrScannerEnabled -> "Scan QR notes or import .veil files"
-              else -> "Import shared .veil note files"
-            },
+            text = if (pcWorkspaceEnabled) "Share with your PC or import .veil files" else "Import shared .veil note files",
             style = VeilTextStyles.meta.copy(fontSize = 12.sp),
             color = colors.muted
           )
@@ -284,21 +279,20 @@ fun TransferHubSheet(
       }
       }
 
-      // 2. Clean Scan QR Code Row (expands Camera & Gallery on tap)
+      // 2. Offline QR Scanner (Camera or Gallery)
       if (qrScannerEnabled) {
+        val scannerShape = RoundedCornerShape(18.dp)
         Column(
           modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(18.dp))
+            .clip(scannerShape)
             .background(colors.bg)
-            .border(1.dp, cardBorder, RoundedCornerShape(18.dp))
+            .border(1.dp, cardBorder, scannerShape)
+            .padding(14.dp)
+            .testTag("transfer_qr_scanner_card"),
+          verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
           Row(
-            modifier = Modifier
-              .fillMaxWidth()
-              .clickable(role = Role.Button) { expandScanQr = !expandScanQr }
-              .padding(horizontal = 14.dp, vertical = 13.dp)
-              .testTag("transfer_scan_qr_row"),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(12.dp)
           ) {
@@ -313,70 +307,43 @@ fun TransferHubSheet(
             }
             Column(modifier = Modifier.weight(1f)) {
               Text(
-                text = "Scan QR Code",
+                text = "Scanner",
                 style = VeilTextStyles.cardTitle.copy(fontSize = 14.5.sp, fontWeight = FontWeight.SemiBold),
                 color = colors.text
               )
               Text(
-                text = "Camera or Gallery",
+                text = "Scan a Veil QR note via Camera or Gallery",
                 style = VeilTextStyles.meta.copy(fontSize = 11.5.sp),
                 color = colors.muted
               )
             }
-            VeilIcons.ChevronRight(tint = colors.muted, size = 18.dp)
           }
-
-          AnimatedVisibility(visible = expandScanQr) {
-            Row(
-              modifier = Modifier
-                .fillMaxWidth()
-                .padding(start = 14.dp, end = 14.dp, bottom = 14.dp),
-              horizontalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-              Row(
-                modifier = Modifier
-                  .weight(1f)
-                  .height(44.dp)
-                  .clip(RoundedCornerShape(12.dp))
-                  .background(colors.accent)
-                  .tactilePress(scaleDown = 0.96f, hapticOnClick = true, role = Role.Button) {
-                    onDismiss()
-                    onScanQrNote()
-                  }
-                  .testTag("transfer_scan_qr_camera_button"),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally)
-              ) {
-                VeilIcons.CameraOutline(tint = colors.onAccent, size = 16.dp)
-                Text(
-                  text = "Camera",
-                  style = VeilTextStyles.labelChip.copy(fontSize = 13.sp, fontWeight = FontWeight.SemiBold),
-                  color = colors.onAccent
-                )
+          Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+          ) {
+            ScannerModePill(
+              label = "Camera",
+              isPrimary = true,
+              testTag = "transfer_scanner_camera_button",
+              icon = { tint -> VeilIcons.CameraOutline(tint = tint, size = 16.dp) },
+              modifier = Modifier.weight(1f),
+              onClick = {
+                onDismiss()
+                onOpenCameraScanner()
               }
-              Row(
-                modifier = Modifier
-                  .weight(1f)
-                  .height(44.dp)
-                  .clip(RoundedCornerShape(12.dp))
-                  .background(colors.accentContainer)
-                  .border(1.dp, colors.accent.copy(alpha = 0.3f), RoundedCornerShape(12.dp))
-                  .tactilePress(scaleDown = 0.96f, hapticOnClick = true, role = Role.Button) {
-                    onDismiss()
-                    onPickQrFromGallery()
-                  }
-                  .testTag("transfer_scan_qr_gallery_button"),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally)
-              ) {
-                VeilIcons.ImageOutline(tint = colors.onAccentContainer, size = 16.dp)
-                Text(
-                  text = "Gallery",
-                  style = VeilTextStyles.labelChip.copy(fontSize = 13.sp, fontWeight = FontWeight.SemiBold),
-                  color = colors.onAccentContainer
-                )
+            )
+            ScannerModePill(
+              label = "Gallery",
+              isPrimary = false,
+              testTag = "transfer_scanner_gallery_button",
+              icon = { tint -> VeilIcons.ImageOutline(tint = tint, size = 16.dp) },
+              modifier = Modifier.weight(1f),
+              onClick = {
+                onDismiss()
+                onPickQrFromGallery()
               }
-            }
+            )
           }
         }
       }
@@ -396,6 +363,39 @@ fun TransferHubSheet(
 
       Spacer(modifier = Modifier.height(4.dp))
     }
+  }
+}
+
+@Composable
+private fun ScannerModePill(
+  label: String,
+  isPrimary: Boolean,
+  testTag: String,
+  icon: @Composable (Color) -> Unit,
+  modifier: Modifier = Modifier,
+  onClick: () -> Unit
+) {
+  val colors = VeilThemeTokens.colors
+  val tint = if (isPrimary) colors.onAccent else colors.text
+  val bg = if (isPrimary) colors.accent else colors.surface
+  val borderColor = if (isPrimary) colors.accent else colors.hiddenBorder.copy(alpha = if (colors.isDark) 0.3f else 0.16f)
+  Row(
+    modifier = modifier
+      .height(44.dp)
+      .clip(RoundedCornerShape(13.dp))
+      .background(bg)
+      .border(1.dp, borderColor, RoundedCornerShape(13.dp))
+      .tactilePress(scaleDown = 0.95f, hapticOnClick = true, role = Role.Button, onClick = onClick)
+      .testTag(testTag),
+    verticalAlignment = Alignment.CenterVertically,
+    horizontalArrangement = Arrangement.spacedBy(7.dp, Alignment.CenterHorizontally)
+  ) {
+    icon(tint)
+    Text(
+      text = label,
+      style = VeilTextStyles.cardTitle.copy(fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold),
+      color = tint
+    )
   }
 }
 
