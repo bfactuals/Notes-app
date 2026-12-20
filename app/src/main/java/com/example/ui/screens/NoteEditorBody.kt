@@ -209,6 +209,8 @@ fun NoteEditorBody(
   isInlineGestureLocked: Boolean,
   isNoteReady: Boolean = true,
   isExistingOrImportedNote: Boolean = false,
+  showHeaderSection: Boolean = true,
+  showFooterSection: Boolean = true,
   modifier: Modifier = Modifier
 ) {
   val colors = VeilThemeTokens.colors
@@ -411,6 +413,7 @@ fun NoteEditorBody(
           .animateContentSize(animationSpec = tween(220, easing = FastOutSlowInEasing))
           .padding(horizontal = 20.dp, vertical = 10.dp)
       ) {
+        if (showHeaderSection) {
         Box(
           modifier = Modifier
             .fillMaxWidth()
@@ -596,6 +599,7 @@ fun NoteEditorBody(
           modifier = Modifier.observeTapWithoutConsuming { latestDismissOverlays() }
         )
         Spacer(modifier = Modifier.height(14.dp))
+      }
       }
 
       // Centered empty-note audio viewport (smoothly transitions to normal flow once text is typed)
@@ -1014,7 +1018,7 @@ fun NoteEditorBody(
       }
       }
 
-      if (signature != null) {
+      if (showFooterSection && signature != null) {
         Spacer(modifier = Modifier.height(14.dp))
         com.example.ui.components.SignedNoteSection(
           signature = signature,
@@ -1030,7 +1034,7 @@ fun NoteEditorBody(
         )
       }
 
-      if (detectedUrls.isNotEmpty()) {
+      if (showFooterSection && detectedUrls.isNotEmpty()) {
         Spacer(modifier = Modifier.height(16.dp))
         NoteEditorLinksSection(
           detectedUrls = detectedUrls,

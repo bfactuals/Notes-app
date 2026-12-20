@@ -217,6 +217,12 @@ fun rememberNoteEditorDockedBarActions(
           state.isAnnotatingOverNote = false
         }
       },
+      onAddPage = {
+        if (!state.isReadOnlyMode && !state.isReceivedProtected && !state.isViewOnce) {
+          state.activePanel = ActiveEditorPanel.NONE
+          state.addNewPage()
+        }
+      },
       onTogglePinNotification = {
         if (state.isReceivedProtected) return@NoteEditorDockedBarActions
         state.activePanel = ActiveEditorPanel.NONE
@@ -311,7 +317,7 @@ fun rememberNoteEditorDockedBarActions(
         state.activePanel = ActiveEditorPanel.NONE
         viewModel.duplicateDraftNote(
           title = state.title,
-          content = state.combinedBodyText(),
+          content = state.allPagesPlainText(),
           color = state.color,
           isPinned = state.isPinned,
           isHidden = state.isHidden,
@@ -323,7 +329,7 @@ fun rememberNoteEditorDockedBarActions(
       },
       onCopyAllText = {
         state.activePanel = ActiveEditorPanel.NONE
-        val fullText = NoteImageHelper.formatNotePlainText(state.title, state.combinedBodyText(), state.checklistItems)
+        val fullText = NoteImageHelper.formatNotePlainText(state.title, state.allPagesPlainText(), state.checklistItems)
         val isSensitive = state.isHidden || state.isBiometricLocked || state.hasScreenshotProtection || state.isReceivedProtected
         NoteImageHelper.copyTextToClipboard(context, state.title.ifBlank { "Note" }, fullText, isSensitive = isSensitive)
         scope.launch { snackbarHostState.showSnackbar("All text copied to clipboard.") }

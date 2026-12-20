@@ -114,7 +114,7 @@ fun NoteEditorDialogsHandler(
     onDismissLabel = { state.showLabelDialog = false },
     showVersionHistoryDialog = state.showVersionHistoryDialog && !blockForwardOrCopy,
     currentTitle = state.title,
-    currentContent = state.combinedBodyText(),
+    currentContent = state.allPagesPlainText(),
     versionHistory = state.versionHistory,
     onRestoreVersion = { snapshot ->
       formatting.pushTextUndoSnapshot(force = true)
@@ -592,7 +592,7 @@ fun NoteEditorDialogsHandler(
     NoteEntity(
       id = state.effectiveNoteId,
       title = state.title,
-      content = state.combinedBodyText(),
+      content = state.allPagesPlainText(),
       color = state.color,
       isPinned = state.isPinned,
       isHidden = state.isHidden,
@@ -649,7 +649,7 @@ fun NoteEditorDialogsHandler(
     com.example.ui.components.SignatureDiffDialog(
       signature = activeSignature,
       currentTitle = state.title,
-      currentContent = state.combinedBodyText(),
+      currentContent = state.allPagesPlainText(),
       canResign = canResign,
       onResign = { state.showSignatureSheet = true },
       onDismiss = { state.showSignatureDiffDialog = false }
@@ -877,6 +877,35 @@ fun NoteEditorDialogsHandler(
         state.viewingScratchImagePath = null
         state.viewingScratchImageProtected = false
       }
+    )
+  }
+
+  if (state.showPageGridSheet && state.hasMultiPages) {
+    val pageSnapshots = state.buildUpdatedPagesSnapshot()
+    NotePageGridSheet(
+      pages = pageSnapshots,
+      currentPageIndex = state.currentPageIndex,
+      sheetBgColor = sheetBgColor,
+      surfaceBgColor = surfaceBgColor,
+      contentInkColor = contentInkColor,
+      mutedInkColor = mutedInkColor,
+      isColoredNote = isColoredNote,
+      canEdit = !state.isReadOnlyMode && !blockForwardOrCopy,
+      onSelectPage = { idx ->
+        state.switchToPage(idx)
+        state.showPageGridSheet = false
+      },
+      onAddPage = {
+        state.showPageGridSheet = false
+        state.addNewPage()
+      },
+      onReorderPage = { from, to ->
+        state.reorderPage(from, to)
+      },
+      onDeletePage = { idx ->
+        state.deletePage(idx)
+      },
+      onDismiss = { state.showPageGridSheet = false }
     )
   }
 }

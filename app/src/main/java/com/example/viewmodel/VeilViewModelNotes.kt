@@ -157,25 +157,31 @@ suspend fun VeilViewModel.saveNoteSuspending(
     savedLink = preservedSavedLink
   )
 
-  val isUnchanged = existing.title == title &&
+  val commonUnchanged = existing.title == title &&
     existing.content == content &&
     existing.color == color &&
     existing.isPinned == isPinned &&
     existing.isHidden == isHidden &&
     existingLabelsNormalized == incomingLabelsNormalized &&
     existing.reminderTime == reminderTime &&
-    normalizedOldExtras == normalizedIncomingExtras &&
     existing.isLinkCard == resolvedIsLinkCard &&
     existing.cleanUrl == resolvedCleanUrl &&
     existing.sourcePlatform == resolvedPlatform &&
     existing.intentTag == resolvedIntent &&
     existing.reasonNote == resolvedReason
 
-  if (isUnchanged) {
+  if (commonUnchanged && normalizedOldExtras == normalizedIncomingExtras) {
     return@withContext existing.id
   }
 
   val encodedExtras = NoteExtrasCodec.encode(finalExtras)
+  if (commonUnchanged &&
+    normalizedOldExtras.copy(lastPageIndex = 0) == normalizedIncomingExtras.copy(lastPageIndex = 0)
+  ) {
+    repository.updateNote(existing.copy(checklistJson = encodedExtras))
+    return@withContext existing.id
+  }
+
   val updated = existing.copy(
     title = title,
     content = content,

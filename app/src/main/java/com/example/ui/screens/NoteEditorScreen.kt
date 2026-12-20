@@ -19,6 +19,8 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Row
@@ -201,7 +203,7 @@ fun NoteEditorScreen(
         note = state.note,
         noteId = if (state.effectiveNoteId > 0L) state.effectiveNoteId else noteId,
         sharePacketId = state.sharePacketId,
-        imagePaths = state.imagePaths
+        imagePaths = state.allNoteImagePaths()
       )
       onBack()
     } else {
@@ -306,6 +308,7 @@ fun NoteEditorScreen(
 
   BackHandler {
     when {
+      state.showPageGridSheet -> state.showPageGridSheet = false
       state.showScratchCreatorSheet -> state.showScratchCreatorSheet = false
       state.showSongPickerScreen -> state.showSongPickerScreen = false
       state.showMusicPickerScreen || state.showAmbientMusicSheet -> {
@@ -426,11 +429,58 @@ fun NoteEditorScreen(
 
   val strokePalette = remember(colors) { colors.drawingPalette() }
   val combinedText = remember(state.bodyBlocks) { state.combinedBodyText() }
-  val findMatches = remember(combinedText, state.findQuery) {
-    findMatchRanges(combinedText, state.findQuery)
+  val allPagesCombinedText = remember(state.bodyBlocks, state.pages, state.currentPageIndex) {
+    state.allPagesPlainText()
   }
-  LaunchedEffect(findMatches.size) {
-    state.activeFindIndex = if (findMatches.isEmpty()) 0 else state.activeFindIndex.coerceIn(0, findMatches.lastIndex)
+  val perPageFindMatches = remember(
+    state.hasMultiPages,
+    state.pageCount,
+    state.pages,
+    state.currentPageIndex,
+    combinedText,
+    state.findQuery
+  ) {
+    if (!state.hasMultiPages) {
+      listOf(findMatchRanges(combinedText, state.findQuery))
+    } else {
+      (0 until state.pageCount).map { idx ->
+        val txt = if (idx == state.currentPageIndex) combinedText else state.pages.getOrNull(idx)?.plainText().orEmpty()
+        findMatchRanges(txt, state.findQuery)
+      }
+    }
+  }
+  val totalFindMatchCount = remember(perPageFindMatches) {
+    perPageFindMatches.sumOf { it.size }
+  }
+  LaunchedEffect(totalFindMatchCount) {
+    state.activeFindIndex = if (totalFindMatchCount == 0) 0 else state.activeFindIndex.coerceIn(0, totalFindMatchCount - 1)
+  }
+  val activeFindPageAndLocal = remember(perPageFindMatches, state.activeFindIndex, totalFindMatchCount) {
+    if (totalFindMatchCount == 0) {
+      0 to -1
+    } else {
+      var remaining = state.activeFindIndex.coerceIn(0, totalFindMatchCount - 1)
+      var foundPage = 0
+      var foundLocal = 0
+      for (i in perPageFindMatches.indices) {
+        val count = perPageFindMatches[i].size
+        if (remaining < count) {
+          foundPage = i
+          foundLocal = remaining
+          break
+        }
+        remaining -= count
+      }
+      foundPage to foundLocal
+    }
+  }
+  LaunchedEffect(state.hasMultiPages, activeFindPageAndLocal, state.showFindBar, state.findQuery) {
+    if (state.hasMultiPages && state.showFindBar && state.findQuery.isNotBlank() && totalFindMatchCount > 0) {
+      val targetPage = activeFindPageAndLocal.first
+      if (targetPage != state.currentPageIndex) {
+        state.switchToPage(targetPage)
+      }
+    }
   }
 
   val activeHeadingLevel = remember(state.contentField.text, state.contentField.selection, state.lineHeadings) {
@@ -517,7 +567,7 @@ fun NoteEditorScreen(
           tonalSurfaceColor = tonalSurfaceColor,
           isColoredNote = isColoredNote,
           enableSharing = enableSharing && !state.isViewOnce && !state.isReceivedProtected,
-          findMatchCount = findMatches.size,
+          findMatchCount = totalFindMatchCount,
           isPagedReadMode = isPagedReadMode,
           currentReadPage = currentReadPage,
           totalReadPages = totalReadPages,
@@ -525,6 +575,13 @@ fun NoteEditorScreen(
             val next = !isPagedReadMode
             isPagedReadMode = next
             viewModel.setReadModePaged(next)
+          },
+          notePageIndex = state.currentPageIndex,
+          notePageCount = state.pageCount,
+          onOpenPageGrid = {
+            formatting.dismissKeyboardAndSelection()
+            state.activePanel = ActiveEditorPanel.NONE
+            state.showPageGridSheet = true
           },
           musicLabel = topBarMusicLabel,
           isMusicPlaying = ambientMusicState.isPlaying,
@@ -544,267 +601,708 @@ fun NoteEditorScreen(
           onBack = { exitEditorSafely() }
         )
 
-        NoteEditorBody(
-          title = state.title,
-          onTitleChange = { state.title = it },
-          bodyBlocks = state.bodyBlocks,
-          textFieldValues = state.textFieldValues,
-          pendingFocusTextBlockId = state.pendingFocusTextBlockId,
-          onConsumePendingFocus = { state.pendingFocusTextBlockId = null },
-          onFocusTextBlock = { blockId -> state.focusTextBlock(blockId) },
-          onTextBlockChange = { blockId, nextVal ->
-            state.focusTextBlock(blockId)
-            formatting.handleBodyChange(nextVal)
-          },
-          showFindBar = state.showFindBar && !state.isViewOnce && !state.isReceivedProtected,
-          findQuery = state.findQuery,
-          activeFindIndex = if (findMatches.isNotEmpty()) state.activeFindIndex else -1,
-          isReadOnlyMode = state.isReadOnlyMode || state.isViewOnce || state.isReceivedProtected,
-          isPagedReadMode = isPagedReadMode,
-          onReadPageStateChanged = { pageIdx, pageCount ->
-            currentReadPage = pageIdx
-            totalReadPages = pageCount
-          },
-          isViewOnce = state.isViewOnce,
-          isReceivedNote = state.isReceivedNote,
-          receivedAtMs = if (state.receivedAtMs > 0L) state.receivedAtMs else (state.note?.createdAt ?: 0L),
-          isReceivedProtected = state.isReceivedProtected,
-          signature = state.signature,
-          signatureCurrentBody = combinedText,
-          showInlineSignatureDiff = state.showInlineSignatureDiff,
-          onOpenSignatureDiff = {
-            val sig = state.signature
-            if (sig != null && sig.isModifiedAgainst(state.title, combinedText)) {
-              state.showInlineSignatureDiff = !state.showInlineSignatureDiff
+        val effectiveReadOnly = state.isReadOnlyMode || state.isViewOnce || state.isReceivedProtected
+        val isPagedReadActive = effectiveReadOnly && isPagedReadMode &&
+          !state.isAnnotatingOverNote && !state.isViewOnce && !state.isReceivedProtected
+        val isDrawOrGestureLocked = state.isInlineDrawActive ||
+          state.activeDrawBlockId != null ||
+          state.isAnnotatingOverNote ||
+          state.isResizeMode ||
+          state.activeResizeDrawBlockId != null ||
+          state.isCropPanActive ||
+          state.isInlineGestureLocked
+
+        if (!state.hasMultiPages || isPagedReadActive) {
+          val readBodyBlocks = remember(
+            isPagedReadActive,
+            state.hasMultiPages,
+            state.bodyBlocks,
+            state.pages,
+            state.currentPageIndex
+          ) {
+            if (isPagedReadActive && state.hasMultiPages) {
+              state.allPagesBodyBlocksForReadMode()
             } else {
-              state.showSignatureDiffDialog = true
+              state.bodyBlocks
             }
-          },
-          orderedImagePaths = state.imagePaths,
-          imageCropBiases = state.imageCropBiases,
-          imagePans = state.imagePans,
-          selectedImagePath = state.selectedImagePath,
-          isCropPanActive = state.isCropPanActive,
-          onSelectImage = { path ->
-            val wasPanActive = state.isCropPanActive
-            if (path != null) {
-              state.activePanel = ActiveEditorPanel.NONE
-              state.showFormatBar = false
-              state.selectedDrawBlockId = null
-              state.dismissInlineDrawFocus()
-              if (state.selectedImagePath != path) {
+          }
+          val readOrderedImages = remember(isPagedReadActive, state.hasMultiPages, state.imagePaths, state.pages) {
+            if (isPagedReadActive && state.hasMultiPages) state.allNoteImagePaths() else state.imagePaths
+          }
+          val readTextValues = remember(isPagedReadActive, state.hasMultiPages, readBodyBlocks, state.textFieldValues) {
+            if (isPagedReadActive && state.hasMultiPages) {
+              readBodyBlocks.filterIsInstance<NoteBodyBlock.TextBlock>().associate { block ->
+                block.id to TextFieldValue(block.text)
+              }
+            } else {
+              state.textFieldValues
+            }
+          }
+          val localFindIdx = if (state.hasMultiPages) {
+            if (activeFindPageAndLocal.first == state.currentPageIndex) activeFindPageAndLocal.second else -1
+          } else {
+            if (totalFindMatchCount > 0) state.activeFindIndex else -1
+          }
+
+          NoteEditorBody(
+            title = state.title,
+            onTitleChange = { state.title = it },
+            bodyBlocks = readBodyBlocks,
+            textFieldValues = readTextValues,
+            pendingFocusTextBlockId = state.pendingFocusTextBlockId,
+            onConsumePendingFocus = { state.pendingFocusTextBlockId = null },
+            onFocusTextBlock = { blockId -> state.focusTextBlock(blockId) },
+            onTextBlockChange = { blockId, nextVal ->
+              state.focusTextBlock(blockId)
+              formatting.handleBodyChange(nextVal)
+            },
+            showFindBar = state.showFindBar && !state.isViewOnce && !state.isReceivedProtected,
+            findQuery = state.findQuery,
+            activeFindIndex = localFindIdx,
+            isReadOnlyMode = effectiveReadOnly,
+            isPagedReadMode = isPagedReadMode,
+            onReadPageStateChanged = { pageIdx, pageCount ->
+              currentReadPage = pageIdx
+              totalReadPages = pageCount
+            },
+            isViewOnce = state.isViewOnce,
+            isReceivedNote = state.isReceivedNote,
+            receivedAtMs = if (state.receivedAtMs > 0L) state.receivedAtMs else (state.note?.createdAt ?: 0L),
+            isReceivedProtected = state.isReceivedProtected,
+            signature = state.signature,
+            signatureCurrentBody = allPagesCombinedText,
+            showInlineSignatureDiff = state.showInlineSignatureDiff,
+            onOpenSignatureDiff = {
+              val sig = state.signature
+              if (sig != null && sig.isModifiedAgainst(state.title, allPagesCombinedText)) {
+                state.showInlineSignatureDiff = !state.showInlineSignatureDiff
+              } else {
+                state.showSignatureDiffDialog = true
+              }
+            },
+            orderedImagePaths = readOrderedImages,
+            imageCropBiases = state.imageCropBiases,
+            imagePans = state.imagePans,
+            selectedImagePath = state.selectedImagePath,
+            isCropPanActive = state.isCropPanActive,
+            onSelectImage = { path ->
+              val wasPanActive = state.isCropPanActive
+              if (path != null) {
+                state.activePanel = ActiveEditorPanel.NONE
+                state.showFormatBar = false
+                state.selectedDrawBlockId = null
+                state.dismissInlineDrawFocus()
+                if (state.selectedImagePath != path) {
+                  state.isCropPanActive = false
+                  if (wasPanActive) state.persistNote()
+                }
+              } else {
                 state.isCropPanActive = false
                 if (wasPanActive) state.persistNote()
               }
-            } else {
+              state.selectedImagePath = path
+            },
+            onToggleCropPan = {
+              val next = !state.isCropPanActive
+              state.isCropPanActive = next
+              if (!next) {
+                state.persistNote()
+              }
+            },
+            onImageCropBiasChange = { imgPath, bias ->
+              state.imageCropBiases = state.imageCropBiases + (imgPath to bias.coerceIn(-1f, 1f))
+            },
+            onImagePanChange = { imgPath, pan ->
+              state.imagePans = state.imagePans + (imgPath to pan)
+            },
+            onImageResizeHeight = { imgPath, h ->
+              state.resizeImageBlock(imgPath, h)
+            },
+            onOpenImageMenu = { imgPath ->
+              state.menuImagePath = imgPath
+            },
+            onImageClick = {
+              state.viewingImageAutoOcr = false
+              state.viewingImageIndex = it
+            },
+            countdownBadge = countdownBadge,
+            reminderLabel = reminderLabel,
+            reminderIsPast = reminderIsPast,
+            isPinnedNotification = state.isPinnedNotification,
+            isBiometricLocked = state.isBiometricLocked,
+            assignedLabels = state.assignedLabels,
+            onCountdownClick = { if (!state.isViewOnce && !state.isReceivedProtected) state.activePanel = ActiveEditorPanel.TIMER },
+            onReminderClick = { if (!state.isViewOnce && !state.isReceivedProtected) state.showReminderDialog = true },
+            onPinnedNotifClick = { if (!state.isViewOnce && !state.isReceivedProtected) actions.onTogglePinNotification() },
+            onBiometricLockClick = { if (!state.isViewOnce && !state.isReceivedProtected) actions.onToggleBiometricLock() },
+            onLabelClick = { if (!state.isViewOnce && !state.isReceivedProtected) state.showLabelDialog = true },
+            activeDrawBlockId = state.activeDrawBlockId,
+            activeResizeDrawBlockId = state.activeResizeDrawBlockId,
+            selectedDrawBlockId = state.selectedDrawBlockId,
+            isAnnotatingOverNote = state.isAnnotatingOverNote,
+            selectedTool = state.selectedTool,
+            selectedStrokeStyle = state.selectedStrokeStyle,
+            selectedColorIndex = state.selectedColorIndex,
+            customColorArgb = state.customDrawColorArgb,
+            toolStrokeSizes = state.toolStrokeSizes,
+            activeStamp = state.activeStamp,
+            stampSizeNorm = state.stampSizeNorm,
+            overlayStrokes = if (isPagedReadActive && state.hasMultiPages) emptyList() else state.overlayStrokes,
+            onInlineGestureLockChanged = { state.isInlineGestureLocked = it },
+            onInlineDrawStart = {
+              state.showInlineBrushPopover = false
+              state.showInlineStampPicker = false
+            },
+            onSelectDrawBlock = { drawId ->
+              if (drawId != null) {
+                state.activePanel = ActiveEditorPanel.NONE
+                state.showFormatBar = false
+                state.selectedImagePath = null
+                state.isCropPanActive = false
+              }
+              state.selectedDrawBlockId = drawId
+            },
+            onOpenDrawMenu = { drawId ->
+              state.menuDrawBlockId = drawId
+            },
+            onEnterInlineDrawMode = { drawBlockId ->
+              state.selectedImagePath = null
+              state.selectedDrawBlockId = null
               state.isCropPanActive = false
-              if (wasPanActive) state.persistNote()
-            }
-            state.selectedImagePath = path
-          },
-          onToggleCropPan = {
-            val next = !state.isCropPanActive
-            state.isCropPanActive = next
-            if (!next) {
-              state.persistNote()
-            }
-          },
-          onImageCropBiasChange = { imgPath, bias ->
-            state.imageCropBiases = state.imageCropBiases + (imgPath to bias.coerceIn(-1f, 1f))
-          },
-          onImagePanChange = { imgPath, pan ->
-            state.imagePans = state.imagePans + (imgPath to pan)
-          },
-          onImageResizeHeight = { imgPath, h ->
-            state.resizeImageBlock(imgPath, h)
-          },
-          onOpenImageMenu = { imgPath ->
-            state.menuImagePath = imgPath
-          },
-          onImageClick = {
-            state.viewingImageAutoOcr = false
-            state.viewingImageIndex = it
-          },
-          countdownBadge = countdownBadge,
-          reminderLabel = reminderLabel,
-          reminderIsPast = reminderIsPast,
-          isPinnedNotification = state.isPinnedNotification,
-          isBiometricLocked = state.isBiometricLocked,
-          assignedLabels = state.assignedLabels,
-          onCountdownClick = { if (!state.isViewOnce && !state.isReceivedProtected) state.activePanel = ActiveEditorPanel.TIMER },
-          onReminderClick = { if (!state.isViewOnce && !state.isReceivedProtected) state.showReminderDialog = true },
-          onPinnedNotifClick = { if (!state.isViewOnce && !state.isReceivedProtected) actions.onTogglePinNotification() },
-          onBiometricLockClick = { if (!state.isViewOnce && !state.isReceivedProtected) actions.onToggleBiometricLock() },
-          onLabelClick = { if (!state.isViewOnce && !state.isReceivedProtected) state.showLabelDialog = true },
-          activeDrawBlockId = state.activeDrawBlockId,
-          activeResizeDrawBlockId = state.activeResizeDrawBlockId,
-          selectedDrawBlockId = state.selectedDrawBlockId,
-          isAnnotatingOverNote = state.isAnnotatingOverNote,
-          selectedTool = state.selectedTool,
-          selectedStrokeStyle = state.selectedStrokeStyle,
-          selectedColorIndex = state.selectedColorIndex,
-          customColorArgb = state.customDrawColorArgb,
-          toolStrokeSizes = state.toolStrokeSizes,
-          activeStamp = state.activeStamp,
-          stampSizeNorm = state.stampSizeNorm,
-          overlayStrokes = state.overlayStrokes,
-          onInlineGestureLockChanged = { state.isInlineGestureLocked = it },
-          onInlineDrawStart = {
-            state.showInlineBrushPopover = false
-            state.showInlineStampPicker = false
-          },
-          onSelectDrawBlock = { drawId ->
-            if (drawId != null) {
               state.activePanel = ActiveEditorPanel.NONE
               state.showFormatBar = false
+              state.isAnnotatingOverNote = false
+              state.isResizeMode = false
+              state.activeResizeDrawBlockId = null
+              state.activeDrawBlockId = drawBlockId
+              state.isInlineDrawActive = true
+              state.showInlineBrushPopover = false
+              state.showInlineStampPicker = false
+            },
+            onEnterInlineResizeMode = { drawBlockId ->
               state.selectedImagePath = null
+              state.selectedDrawBlockId = null
               state.isCropPanActive = false
-            }
-            state.selectedDrawBlockId = drawId
-          },
-          onOpenDrawMenu = { drawId ->
-            state.menuDrawBlockId = drawId
-          },
-          onEnterInlineDrawMode = { drawBlockId ->
-            state.selectedImagePath = null
-            state.selectedDrawBlockId = null
-            state.isCropPanActive = false
-            state.activePanel = ActiveEditorPanel.NONE
-            state.showFormatBar = false
-            state.isAnnotatingOverNote = false
-            state.isResizeMode = false
-            state.activeResizeDrawBlockId = null
-            state.activeDrawBlockId = drawBlockId
-            state.isInlineDrawActive = true
-            state.showInlineBrushPopover = false
-            state.showInlineStampPicker = false
-          },
-          onEnterInlineResizeMode = { drawBlockId ->
-            state.selectedImagePath = null
-            state.selectedDrawBlockId = null
-            state.isCropPanActive = false
-            state.activePanel = ActiveEditorPanel.NONE
-            state.showFormatBar = false
-            state.isAnnotatingOverNote = false
-            state.isInlineDrawActive = false
-            state.activeDrawBlockId = null
-            state.showInlineBrushPopover = false
-            state.showInlineStampPicker = false
-            state.activeResizeDrawBlockId = drawBlockId
-            state.isResizeMode = true
-          },
-          onDismissEditorOverlays = { state.dismissEditorOverlays() },
-          onInlineResize = { drawBlockId, h, w -> state.resizeDrawBlock(drawBlockId, h, w) },
-          onInlineResizeEnd = { state.persistNote() },
-          onAddInlineStroke = { drawBlockId, stroke -> state.addStrokeToDrawBlock(drawBlockId, stroke) },
-          onReplaceLastInlineStroke = { drawBlockId, raw -> state.replaceLastStrokeInDrawBlock(drawBlockId, raw) },
-          onUpdateInlineStrokeAt = { drawBlockId, idx, updated -> state.updateStrokeAtInDrawBlock(drawBlockId, idx, updated) },
-          onDeleteInlineStrokeAt = { drawBlockId, idx -> state.deleteStrokeAtInDrawBlock(drawBlockId, idx) },
-          onAddOverlayStroke = {
-            state.overlayStrokes = state.overlayStrokes + it
-            state.undoneOverlayStrokes = emptyList()
-            state.persistNote()
-          },
-          isChecklistMode = state.isChecklistMode,
-          checklistItems = state.checklistItems,
-          moveTickedToBottom = moveTickedToBottom,
-          onToggleChecklistItem = { itemId ->
-            state.checklistItems = state.checklistItems.map { if (it.id == itemId) it.copy(checked = !it.checked) else it }
-          },
-          onUpdateChecklistItem = { itemId, newText ->
-            state.checklistItems = state.checklistItems.map { if (it.id == itemId) it.copy(text = newText) else it }
-          },
-          onDeleteChecklistItem = { itemId ->
-            val next = state.checklistItems.filterNot { it.id == itemId }
-            state.checklistItems = next
-            if (next.isEmpty()) {
-              state.isChecklistMode = false
-            }
-          },
-          onAddChecklistItem = {
-            val nextId = (state.checklistItems.maxOfOrNull { it.id } ?: 0L) + 1L
-            state.isChecklistMode = true
-            state.checklistItems = state.checklistItems + ChecklistItemData(nextId, "", false)
-          },
-          codeBlocks = state.codeBlocks,
-          onUpdateCodeBlock = { id, text -> state.updateCodeBlockText(id, text) },
-          onDeleteCodeBlock = { id ->
-            val removed = state.deleteCodeBlockWithSnapshot(id)
-            if (removed != null) {
-              scope.launch {
-                val res = snackbarHostState.showSnackbar(
-                  message = "Code block deleted",
-                  actionLabel = "Undo",
-                  duration = SnackbarDuration.Short
-                )
-                if (res == SnackbarResult.ActionPerformed) {
-                  state.restoreCodeBlockSnapshot(removed.first, removed.second)
+              state.activePanel = ActiveEditorPanel.NONE
+              state.showFormatBar = false
+              state.isAnnotatingOverNote = false
+              state.isInlineDrawActive = false
+              state.activeDrawBlockId = null
+              state.showInlineBrushPopover = false
+              state.showInlineStampPicker = false
+              state.activeResizeDrawBlockId = drawBlockId
+              state.isResizeMode = true
+            },
+            onDismissEditorOverlays = { state.dismissEditorOverlays() },
+            onInlineResize = { drawBlockId, h, w -> state.resizeDrawBlock(drawBlockId, h, w) },
+            onInlineResizeEnd = { state.persistNote() },
+            onAddInlineStroke = { drawBlockId, stroke -> state.addStrokeToDrawBlock(drawBlockId, stroke) },
+            onReplaceLastInlineStroke = { drawBlockId, raw -> state.replaceLastStrokeInDrawBlock(drawBlockId, raw) },
+            onUpdateInlineStrokeAt = { drawBlockId, idx, updated -> state.updateStrokeAtInDrawBlock(drawBlockId, idx, updated) },
+            onDeleteInlineStrokeAt = { drawBlockId, idx -> state.deleteStrokeAtInDrawBlock(drawBlockId, idx) },
+            onAddOverlayStroke = {
+              state.overlayStrokes = state.overlayStrokes + it
+              state.undoneOverlayStrokes = emptyList()
+              state.persistNote()
+            },
+            isChecklistMode = state.isChecklistMode,
+            checklistItems = state.checklistItems,
+            moveTickedToBottom = moveTickedToBottom,
+            onToggleChecklistItem = { itemId ->
+              state.checklistItems = state.checklistItems.map { if (it.id == itemId) it.copy(checked = !it.checked) else it }
+            },
+            onUpdateChecklistItem = { itemId, newText ->
+              state.checklistItems = state.checklistItems.map { if (it.id == itemId) it.copy(text = newText) else it }
+            },
+            onDeleteChecklistItem = { itemId ->
+              val next = state.checklistItems.filterNot { it.id == itemId }
+              state.checklistItems = next
+              if (next.isEmpty()) {
+                state.isChecklistMode = false
+              }
+            },
+            onAddChecklistItem = {
+              val nextId = (state.checklistItems.maxOfOrNull { it.id } ?: 0L) + 1L
+              state.isChecklistMode = true
+              state.checklistItems = state.checklistItems + ChecklistItemData(nextId, "", false)
+            },
+            codeBlocks = state.codeBlocks,
+            onUpdateCodeBlock = { id, text -> state.updateCodeBlockText(id, text) },
+            onDeleteCodeBlock = { id ->
+              val removed = state.deleteCodeBlockWithSnapshot(id)
+              if (removed != null) {
+                scope.launch {
+                  val res = snackbarHostState.showSnackbar(
+                    message = "Code block deleted",
+                    actionLabel = "Undo",
+                    duration = SnackbarDuration.Short
+                  )
+                  if (res == SnackbarResult.ActionPerformed) {
+                    state.restoreCodeBlockSnapshot(removed.first, removed.second)
+                  }
                 }
               }
-            }
-          },
-          onUpdateScratchCard = { updated -> state.updateScratchCard(updated) },
-          onDeleteScratchCard = { scratchId -> state.deleteScratchCard(scratchId) },
-          onExpiredScratchCard = { card -> state.permanentlyVanishScratchCard(context, card) },
-          onOpenScratchImageLightbox = { card ->
-            if (card.imagePath.isNotBlank()) {
-              state.viewingScratchImagePath = card.imagePath
-              state.viewingScratchImageProtected = card.preventScreenshot || card.timerSeconds > 0
-            }
-          },
-          voiceNotes = state.voiceNotes,
-          onDeleteVoiceNote = { vn ->
-            if (com.example.ui.components.NoteVoicePlayer.state.value.playingPath == vn.filePath) {
-              com.example.ui.components.NoteVoicePlayer.stop()
-            }
-            runCatching { java.io.File(vn.filePath).delete() }
-            state.deleteVoiceNote(vn)
-          },
-          attachedMusic = state.attachedMusic,
-          isMusicCardDismissed = state.isMusicCardDismissed,
-          isMusicPlaying = ambientMusicState.isPlaying,
-          onToggleMusicPlay = { com.example.ui.components.NoteMusicEngine.togglePlayForNote(state.attachedMusic) },
-          onOpenMusicPicker = {
-            if (!state.isViewOnce && !state.isReceivedProtected) {
-              if (state.attachedMusic?.mode == "my_song") {
-                state.showSongPickerScreen = true
+            },
+            onUpdateScratchCard = { updated -> state.updateScratchCard(updated) },
+            onDeleteScratchCard = { scratchId -> state.deleteScratchCard(scratchId) },
+            onExpiredScratchCard = { card -> state.permanentlyVanishScratchCard(context, card) },
+            onOpenScratchImageLightbox = { card ->
+              if (card.imagePath.isNotBlank()) {
+                state.viewingScratchImagePath = card.imagePath
+                state.viewingScratchImageProtected = card.preventScreenshot || card.timerSeconds > 0
+              }
+            },
+            voiceNotes = state.voiceNotes,
+            onDeleteVoiceNote = { vn ->
+              if (com.example.ui.components.NoteVoicePlayer.state.value.playingPath == vn.filePath) {
+                com.example.ui.components.NoteVoicePlayer.stop()
+              }
+              runCatching { java.io.File(vn.filePath).delete() }
+              state.deleteVoiceNote(vn)
+            },
+            attachedMusic = state.attachedMusic,
+            isMusicCardDismissed = state.isMusicCardDismissed,
+            isMusicPlaying = ambientMusicState.isPlaying,
+            onToggleMusicPlay = { com.example.ui.components.NoteMusicEngine.togglePlayForNote(state.attachedMusic) },
+            onOpenMusicPicker = {
+              if (!state.isViewOnce && !state.isReceivedProtected) {
+                if (state.attachedMusic?.mode == "my_song") {
+                  state.showSongPickerScreen = true
+                } else {
+                  state.showMusicPickerScreen = true
+                }
+              }
+            },
+            onDismissMusicCard = {
+              if (!state.isViewOnce && !state.isReceivedProtected) {
+                state.isMusicCardDismissed = true
+              }
+            },
+            detectedUrls = if (state.isViewOnce) emptyList() else detectedUrls,
+            onOpenUrl = { url ->
+              haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+              runCatching { uriHandler.openUri(url) }.onFailure {
+                scope.launch { snackbarHostState.showSnackbar("Could not open link.") }
+              }
+            },
+            onCopyUrl = { url ->
+              if (!state.isViewOnce && !state.isReceivedProtected) {
+                val isSensitiveNote = state.isHidden || state.isBiometricLocked || state.hasScreenshotProtection || state.isReceivedProtected
+                NoteImageHelper.copyTextToClipboard(context, "Link", url, isSensitive = isSensitiveNote)
+                scope.launch { snackbarHostState.showSnackbar("Link copied") }
+              }
+            },
+            onBodyFocusChanged = { state.isBodyFocused = it },
+            tonalSurfaceColor = tonalSurfaceColor,
+            noteContentInk = noteContentInk,
+            noteMutedInk = noteMutedInk,
+            isColoredNote = isColoredNote,
+            scrollState = scrollState,
+            isInlineGestureLocked = state.isInlineGestureLocked,
+            isNoteReady = state.hasLoadedExistingNote,
+            isExistingOrImportedNote = noteId != 0L,
+            modifier = Modifier
+              .weight(1f)
+              .fillMaxWidth()
+          )
+        } else {
+          val pagerState = rememberPagerState(
+            initialPage = state.currentPageIndex.coerceIn(0, (state.pageCount - 1).coerceAtLeast(0)),
+            pageCount = { state.pageCount }
+          )
+          LaunchedEffect(state.currentPageIndex, state.pageCount) {
+            val target = state.currentPageIndex.coerceIn(0, (state.pageCount - 1).coerceAtLeast(0))
+            if (pagerState.currentPage != target && !pagerState.isScrollInProgress) {
+              if (reduceMotion) {
+                pagerState.scrollToPage(target)
               } else {
-                state.showMusicPickerScreen = true
+                pagerState.animateScrollToPage(target)
               }
             }
-          },
-          onDismissMusicCard = {
-            if (!state.isViewOnce && !state.isReceivedProtected) {
-              state.isMusicCardDismissed = true
+          }
+          LaunchedEffect(pagerState.settledPage) {
+            if (pagerState.settledPage != state.currentPageIndex &&
+              pagerState.settledPage in 0 until state.pageCount
+            ) {
+              formatting.dismissKeyboardAndSelection()
+              state.switchToPage(pagerState.settledPage)
             }
-          },
-          detectedUrls = if (state.isViewOnce) emptyList() else detectedUrls,
-          onOpenUrl = { url ->
-            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-            runCatching { uriHandler.openUri(url) }.onFailure {
-              scope.launch { snackbarHostState.showSnackbar("Could not open link.") }
+          }
+
+          HorizontalPager(
+            state = pagerState,
+            userScrollEnabled = !isDrawOrGestureLocked,
+            beyondViewportPageCount = 1,
+            key = { idx -> state.pages.getOrNull(idx)?.id ?: idx.toLong() },
+            modifier = Modifier
+              .weight(1f)
+              .fillMaxWidth()
+          ) { pageIdx ->
+            val pageScrollState = rememberScrollState()
+            val isActivePage = pageIdx == state.currentPageIndex
+            val pageData = state.pages.getOrNull(pageIdx)
+            val pageFindIdx = if (activeFindPageAndLocal.first == pageIdx) activeFindPageAndLocal.second else -1
+
+            if (isActivePage || pageData == null) {
+              NoteEditorBody(
+                title = state.title,
+                onTitleChange = { state.title = it },
+                bodyBlocks = state.bodyBlocks,
+                textFieldValues = state.textFieldValues,
+                pendingFocusTextBlockId = state.pendingFocusTextBlockId,
+                onConsumePendingFocus = { state.pendingFocusTextBlockId = null },
+                onFocusTextBlock = { blockId -> state.focusTextBlock(blockId) },
+                onTextBlockChange = { blockId, nextVal ->
+                  state.focusTextBlock(blockId)
+                  formatting.handleBodyChange(nextVal)
+                },
+                showFindBar = state.showFindBar && !state.isViewOnce && !state.isReceivedProtected,
+                findQuery = state.findQuery,
+                activeFindIndex = pageFindIdx,
+                isReadOnlyMode = effectiveReadOnly,
+                isPagedReadMode = false,
+                isViewOnce = state.isViewOnce,
+                isReceivedNote = state.isReceivedNote,
+                receivedAtMs = if (state.receivedAtMs > 0L) state.receivedAtMs else (state.note?.createdAt ?: 0L),
+                isReceivedProtected = state.isReceivedProtected,
+                signature = state.signature,
+                signatureCurrentBody = allPagesCombinedText,
+                showInlineSignatureDiff = state.showInlineSignatureDiff,
+                onOpenSignatureDiff = {
+                  val sig = state.signature
+                  if (sig != null && sig.isModifiedAgainst(state.title, allPagesCombinedText)) {
+                    state.showInlineSignatureDiff = !state.showInlineSignatureDiff
+                  } else {
+                    state.showSignatureDiffDialog = true
+                  }
+                },
+                orderedImagePaths = state.imagePaths,
+                imageCropBiases = state.imageCropBiases,
+                imagePans = state.imagePans,
+                selectedImagePath = state.selectedImagePath,
+                isCropPanActive = state.isCropPanActive,
+                onSelectImage = { path ->
+                  val wasPanActive = state.isCropPanActive
+                  if (path != null) {
+                    state.activePanel = ActiveEditorPanel.NONE
+                    state.showFormatBar = false
+                    state.selectedDrawBlockId = null
+                    state.dismissInlineDrawFocus()
+                    if (state.selectedImagePath != path) {
+                      state.isCropPanActive = false
+                      if (wasPanActive) state.persistNote()
+                    }
+                  } else {
+                    state.isCropPanActive = false
+                    if (wasPanActive) state.persistNote()
+                  }
+                  state.selectedImagePath = path
+                },
+                onToggleCropPan = {
+                  val next = !state.isCropPanActive
+                  state.isCropPanActive = next
+                  if (!next) state.persistNote()
+                },
+                onImageCropBiasChange = { imgPath, bias ->
+                  state.imageCropBiases = state.imageCropBiases + (imgPath to bias.coerceIn(-1f, 1f))
+                },
+                onImagePanChange = { imgPath, pan ->
+                  state.imagePans = state.imagePans + (imgPath to pan)
+                },
+                onImageResizeHeight = { imgPath, h ->
+                  state.resizeImageBlock(imgPath, h)
+                },
+                onOpenImageMenu = { imgPath ->
+                  state.menuImagePath = imgPath
+                },
+                onImageClick = {
+                  state.viewingImageAutoOcr = false
+                  state.viewingImageIndex = it
+                },
+                countdownBadge = countdownBadge,
+                reminderLabel = reminderLabel,
+                reminderIsPast = reminderIsPast,
+                isPinnedNotification = state.isPinnedNotification,
+                isBiometricLocked = state.isBiometricLocked,
+                assignedLabels = state.assignedLabels,
+                onCountdownClick = { if (!state.isViewOnce && !state.isReceivedProtected) state.activePanel = ActiveEditorPanel.TIMER },
+                onReminderClick = { if (!state.isViewOnce && !state.isReceivedProtected) state.showReminderDialog = true },
+                onPinnedNotifClick = { if (!state.isViewOnce && !state.isReceivedProtected) actions.onTogglePinNotification() },
+                onBiometricLockClick = { if (!state.isViewOnce && !state.isReceivedProtected) actions.onToggleBiometricLock() },
+                onLabelClick = { if (!state.isViewOnce && !state.isReceivedProtected) state.showLabelDialog = true },
+                activeDrawBlockId = state.activeDrawBlockId,
+                activeResizeDrawBlockId = state.activeResizeDrawBlockId,
+                selectedDrawBlockId = state.selectedDrawBlockId,
+                isAnnotatingOverNote = state.isAnnotatingOverNote,
+                selectedTool = state.selectedTool,
+                selectedStrokeStyle = state.selectedStrokeStyle,
+                selectedColorIndex = state.selectedColorIndex,
+                customColorArgb = state.customDrawColorArgb,
+                toolStrokeSizes = state.toolStrokeSizes,
+                activeStamp = state.activeStamp,
+                stampSizeNorm = state.stampSizeNorm,
+                overlayStrokes = state.overlayStrokes,
+                onInlineGestureLockChanged = { state.isInlineGestureLocked = it },
+                onInlineDrawStart = {
+                  state.showInlineBrushPopover = false
+                  state.showInlineStampPicker = false
+                },
+                onSelectDrawBlock = { drawId ->
+                  if (drawId != null) {
+                    state.activePanel = ActiveEditorPanel.NONE
+                    state.showFormatBar = false
+                    state.selectedImagePath = null
+                    state.isCropPanActive = false
+                  }
+                  state.selectedDrawBlockId = drawId
+                },
+                onOpenDrawMenu = { drawId ->
+                  state.menuDrawBlockId = drawId
+                },
+                onEnterInlineDrawMode = { drawBlockId ->
+                  state.selectedImagePath = null
+                  state.selectedDrawBlockId = null
+                  state.isCropPanActive = false
+                  state.activePanel = ActiveEditorPanel.NONE
+                  state.showFormatBar = false
+                  state.isAnnotatingOverNote = false
+                  state.isResizeMode = false
+                  state.activeResizeDrawBlockId = null
+                  state.activeDrawBlockId = drawBlockId
+                  state.isInlineDrawActive = true
+                  state.showInlineBrushPopover = false
+                  state.showInlineStampPicker = false
+                },
+                onEnterInlineResizeMode = { drawBlockId ->
+                  state.selectedImagePath = null
+                  state.selectedDrawBlockId = null
+                  state.isCropPanActive = false
+                  state.activePanel = ActiveEditorPanel.NONE
+                  state.showFormatBar = false
+                  state.isAnnotatingOverNote = false
+                  state.isInlineDrawActive = false
+                  state.activeDrawBlockId = null
+                  state.showInlineBrushPopover = false
+                  state.showInlineStampPicker = false
+                  state.activeResizeDrawBlockId = drawBlockId
+                  state.isResizeMode = true
+                },
+                onDismissEditorOverlays = { state.dismissEditorOverlays() },
+                onInlineResize = { drawBlockId, h, w -> state.resizeDrawBlock(drawBlockId, h, w) },
+                onInlineResizeEnd = { state.persistNote() },
+                onAddInlineStroke = { drawBlockId, stroke -> state.addStrokeToDrawBlock(drawBlockId, stroke) },
+                onReplaceLastInlineStroke = { drawBlockId, raw -> state.replaceLastStrokeInDrawBlock(drawBlockId, raw) },
+                onUpdateInlineStrokeAt = { drawBlockId, idx, updated -> state.updateStrokeAtInDrawBlock(drawBlockId, idx, updated) },
+                onDeleteInlineStrokeAt = { drawBlockId, idx -> state.deleteStrokeAtInDrawBlock(drawBlockId, idx) },
+                onAddOverlayStroke = {
+                  state.overlayStrokes = state.overlayStrokes + it
+                  state.undoneOverlayStrokes = emptyList()
+                  state.persistNote()
+                },
+                isChecklistMode = state.isChecklistMode,
+                checklistItems = state.checklistItems,
+                moveTickedToBottom = moveTickedToBottom,
+                onToggleChecklistItem = { itemId ->
+                  state.checklistItems = state.checklistItems.map { if (it.id == itemId) it.copy(checked = !it.checked) else it }
+                },
+                onUpdateChecklistItem = { itemId, newText ->
+                  state.checklistItems = state.checklistItems.map { if (it.id == itemId) it.copy(text = newText) else it }
+                },
+                onDeleteChecklistItem = { itemId ->
+                  val next = state.checklistItems.filterNot { it.id == itemId }
+                  state.checklistItems = next
+                  if (next.isEmpty()) {
+                    state.isChecklistMode = false
+                  }
+                },
+                onAddChecklistItem = {
+                  val nextId = (state.checklistItems.maxOfOrNull { it.id } ?: 0L) + 1L
+                  state.isChecklistMode = true
+                  state.checklistItems = state.checklistItems + ChecklistItemData(nextId, "", false)
+                },
+                codeBlocks = state.codeBlocks,
+                onUpdateCodeBlock = { id, text -> state.updateCodeBlockText(id, text) },
+                onDeleteCodeBlock = { id ->
+                  val removed = state.deleteCodeBlockWithSnapshot(id)
+                  if (removed != null) {
+                    scope.launch {
+                      val res = snackbarHostState.showSnackbar(
+                        message = "Code block deleted",
+                        actionLabel = "Undo",
+                        duration = SnackbarDuration.Short
+                      )
+                      if (res == SnackbarResult.ActionPerformed) {
+                        state.restoreCodeBlockSnapshot(removed.first, removed.second)
+                      }
+                    }
+                  }
+                },
+                onUpdateScratchCard = { updated -> state.updateScratchCard(updated) },
+                onDeleteScratchCard = { scratchId -> state.deleteScratchCard(scratchId) },
+                onExpiredScratchCard = { card -> state.permanentlyVanishScratchCard(context, card) },
+                onOpenScratchImageLightbox = { card ->
+                  if (card.imagePath.isNotBlank()) {
+                    state.viewingScratchImagePath = card.imagePath
+                    state.viewingScratchImageProtected = card.preventScreenshot || card.timerSeconds > 0
+                  }
+                },
+                voiceNotes = state.voiceNotes,
+                onDeleteVoiceNote = { vn ->
+                  if (com.example.ui.components.NoteVoicePlayer.state.value.playingPath == vn.filePath) {
+                    com.example.ui.components.NoteVoicePlayer.stop()
+                  }
+                  runCatching { java.io.File(vn.filePath).delete() }
+                  state.deleteVoiceNote(vn)
+                },
+                attachedMusic = state.attachedMusic,
+                isMusicCardDismissed = state.isMusicCardDismissed,
+                isMusicPlaying = ambientMusicState.isPlaying,
+                onToggleMusicPlay = { com.example.ui.components.NoteMusicEngine.togglePlayForNote(state.attachedMusic) },
+                onOpenMusicPicker = {
+                  if (!state.isViewOnce && !state.isReceivedProtected) {
+                    if (state.attachedMusic?.mode == "my_song") {
+                      state.showSongPickerScreen = true
+                    } else {
+                      state.showMusicPickerScreen = true
+                    }
+                  }
+                },
+                onDismissMusicCard = {
+                  if (!state.isViewOnce && !state.isReceivedProtected) {
+                    state.isMusicCardDismissed = true
+                  }
+                },
+                detectedUrls = if (state.isViewOnce) emptyList() else detectedUrls,
+                onOpenUrl = { url ->
+                  haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                  runCatching { uriHandler.openUri(url) }.onFailure {
+                    scope.launch { snackbarHostState.showSnackbar("Could not open link.") }
+                  }
+                },
+                onCopyUrl = { url ->
+                  if (!state.isViewOnce && !state.isReceivedProtected) {
+                    val isSensitiveNote = state.isHidden || state.isBiometricLocked || state.hasScreenshotProtection || state.isReceivedProtected
+                    NoteImageHelper.copyTextToClipboard(context, "Link", url, isSensitive = isSensitiveNote)
+                    scope.launch { snackbarHostState.showSnackbar("Link copied") }
+                  }
+                },
+                onBodyFocusChanged = { state.isBodyFocused = it },
+                tonalSurfaceColor = tonalSurfaceColor,
+                noteContentInk = noteContentInk,
+                noteMutedInk = noteMutedInk,
+                isColoredNote = isColoredNote,
+                scrollState = if (isActivePage) scrollState else pageScrollState,
+                isInlineGestureLocked = state.isInlineGestureLocked,
+                isNoteReady = state.hasLoadedExistingNote,
+                isExistingOrImportedNote = noteId != 0L,
+                showHeaderSection = pageIdx == 0,
+                showFooterSection = pageIdx == state.pageCount - 1,
+                modifier = Modifier.fillMaxSize()
+              )
+            } else {
+              val previewBlocks = remember(pageData.bodyBlocks, pageData.text) {
+                if (pageData.bodyBlocks.isNotEmpty()) {
+                  pageData.bodyBlocks
+                } else {
+                  listOf(
+                    NoteBodyBlock.TextBlock(
+                      id = 1L,
+                      text = pageData.text,
+                      richSpans = pageData.richSpans,
+                      lineHeadings = pageData.lineHeadings
+                    )
+                  )
+                }
+              }
+              val previewTextValues = remember(previewBlocks) {
+                previewBlocks.filterIsInstance<NoteBodyBlock.TextBlock>().associate { block ->
+                  block.id to TextFieldValue(block.text)
+                }
+              }
+              val previewUrls = remember(pageData.text, previewBlocks) {
+                detectUrls(pageData.plainText())
+              }
+              NoteEditorBody(
+                title = state.title,
+                onTitleChange = {},
+                bodyBlocks = previewBlocks,
+                textFieldValues = previewTextValues,
+                pendingFocusTextBlockId = null,
+                onConsumePendingFocus = {},
+                onFocusTextBlock = {},
+                onTextBlockChange = { _, _ -> },
+                showFindBar = state.showFindBar && !state.isViewOnce && !state.isReceivedProtected,
+                findQuery = state.findQuery,
+                activeFindIndex = pageFindIdx,
+                isReadOnlyMode = true,
+                isPagedReadMode = false,
+                isViewOnce = state.isViewOnce,
+                isReceivedNote = state.isReceivedNote,
+                receivedAtMs = if (state.receivedAtMs > 0L) state.receivedAtMs else (state.note?.createdAt ?: 0L),
+                isReceivedProtected = state.isReceivedProtected,
+                signature = state.signature,
+                signatureCurrentBody = allPagesCombinedText,
+                showInlineSignatureDiff = state.showInlineSignatureDiff,
+                onOpenSignatureDiff = {},
+                orderedImagePaths = pageData.images,
+                imageCropBiases = pageData.imageCropBiases,
+                imagePans = pageData.imagePans,
+                onImageClick = {},
+                countdownBadge = countdownBadge,
+                reminderLabel = reminderLabel,
+                reminderIsPast = reminderIsPast,
+                isPinnedNotification = state.isPinnedNotification,
+                isBiometricLocked = state.isBiometricLocked,
+                assignedLabels = state.assignedLabels,
+                onCountdownClick = {},
+                onReminderClick = {},
+                onPinnedNotifClick = {},
+                onBiometricLockClick = {},
+                onLabelClick = {},
+                activeDrawBlockId = null,
+                activeResizeDrawBlockId = null,
+                selectedTool = state.selectedTool,
+                selectedColorIndex = state.selectedColorIndex,
+                toolStrokeSizes = state.toolStrokeSizes,
+                overlayStrokes = pageData.overlayStrokes,
+                onInlineGestureLockChanged = {},
+                onInlineDrawStart = {},
+                onEnterInlineDrawMode = {},
+                onEnterInlineResizeMode = {},
+                onInlineResize = { _, _, _ -> },
+                onAddInlineStroke = { _, _ -> },
+                isChecklistMode = state.isChecklistMode,
+                checklistItems = state.checklistItems,
+                moveTickedToBottom = moveTickedToBottom,
+                onToggleChecklistItem = {},
+                onUpdateChecklistItem = { _, _ -> },
+                onDeleteChecklistItem = {},
+                onAddChecklistItem = {},
+                codeBlocks = pageData.codeBlocks,
+                onUpdateCodeBlock = { _, _ -> },
+                onDeleteCodeBlock = {},
+                voiceNotes = pageData.voiceNotes,
+                attachedMusic = state.attachedMusic,
+                isMusicCardDismissed = state.isMusicCardDismissed,
+                detectedUrls = if (state.isViewOnce) emptyList() else previewUrls,
+                onOpenUrl = {},
+                onCopyUrl = {},
+                onBodyFocusChanged = {},
+                tonalSurfaceColor = tonalSurfaceColor,
+                noteContentInk = noteContentInk,
+                noteMutedInk = noteMutedInk,
+                isColoredNote = isColoredNote,
+                scrollState = pageScrollState,
+                isInlineGestureLocked = false,
+                isNoteReady = state.hasLoadedExistingNote,
+                isExistingOrImportedNote = noteId != 0L,
+                showHeaderSection = pageIdx == 0,
+                showFooterSection = pageIdx == state.pageCount - 1,
+                modifier = Modifier.fillMaxSize()
+              )
             }
-          },
-          onCopyUrl = { url ->
-            if (!state.isViewOnce && !state.isReceivedProtected) {
-              val isSensitiveNote = state.isHidden || state.isBiometricLocked || state.hasScreenshotProtection || state.isReceivedProtected
-              NoteImageHelper.copyTextToClipboard(context, "Link", url, isSensitive = isSensitiveNote)
-              scope.launch { snackbarHostState.showSnackbar("Link copied") }
-            }
-          },
-          onBodyFocusChanged = { state.isBodyFocused = it },
-          tonalSurfaceColor = tonalSurfaceColor,
-          noteContentInk = noteContentInk,
-          noteMutedInk = noteMutedInk,
-          isColoredNote = isColoredNote,
-          scrollState = scrollState,
-          isInlineGestureLocked = state.isInlineGestureLocked,
-          isNoteReady = state.hasLoadedExistingNote,
-          isExistingOrImportedNote = noteId != 0L,
-          modifier = Modifier
-            .weight(1f)
-            .fillMaxWidth()
-        )
+          }
+        }
           }
         }
 
@@ -851,6 +1349,7 @@ fun NoteEditorScreen(
           isPinnedNotification = state.isPinnedNotification,
           showBiometricLockOption = proFeatures.biometricLockEnabled && !state.isReceivedProtected,
           isBiometricLocked = state.isBiometricLocked,
+          showAddPageOption = !state.isViewOnce && !state.isReceivedProtected && !state.isReadOnlyMode && !state.isReceivedNote,
           activeHeadingLevel = activeHeadingLevel,
           activeInlineStyles = activeInlineStyles,
           activeHighlightStyle = state.activeHighlightStyle,

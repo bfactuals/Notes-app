@@ -1498,4 +1498,31 @@ object VeilIcons {
       drawPath(down, tint, style = stroke)
     }
   }
+
+  @Composable
+  fun AddPageOutline(tint: Color, modifier: Modifier = Modifier, size: Dp = 20.dp) {
+    Canvas(modifier = modifier.size(size)) {
+      val s = this.size.width / 24f
+      val stroke = Stroke(width = 1.9.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
+      // Stacked back page corner
+      val backPage = Path().apply {
+        moveTo(8f * s, 3.2f * s)
+        lineTo(17.5f * s, 3.2f * s)
+        quadraticTo(19.5f * s, 3.2f * s, 19.5f * s, 5.2f * s)
+        lineTo(19.5f * s, 16.5f * s)
+      }
+      drawPath(backPage, tint.copy(alpha = 0.45f), style = stroke)
+      // Front page rounded rectangle
+      drawRoundRect(
+        color = tint,
+        topLeft = Offset(4.5f * s, 6.2f * s),
+        size = Size(12.2f * s, 14.6f * s),
+        cornerRadius = CornerRadius(2.4f * s, 2.4f * s),
+        style = stroke
+      )
+      // Plus sign inside front page
+      drawLine(tint, Offset(10.6f * s, 10.6f * s), Offset(10.6f * s, 16.4f * s), strokeWidth = stroke.width, cap = StrokeCap.Round)
+      drawLine(tint, Offset(7.7f * s, 13.5f * s), Offset(13.5f * s, 13.5f * s), strokeWidth = stroke.width, cap = StrokeCap.Round)
+    }
+  }
 }

@@ -244,10 +244,10 @@ object BackupManager {
     val notesArr = JSONArray()
     notes.forEach { n ->
       val ex = NoteExtrasCodec.decode(n.checklistJson)
-      ex.images.forEach { recordMedia(it, "note_images", "jpg") }
-      ex.voiceNotes.forEach { recordMedia(it.filePath, "note_voice", "m4a") }
+      ex.allImages().forEach { recordMedia(it, "note_images", "jpg") }
+      ex.allVoiceNotes().forEach { recordMedia(it.filePath, "note_voice", "m4a") }
       ex.attachedMusic?.let { m -> if (m.mode == "my_song") recordMedia(m.songPath, "note_music", "mp3") }
-      ex.scratchCards.forEach { sc -> if (sc.contentType == "image") recordMedia(sc.imagePath, "note_images", "jpg") }
+      ex.allScratchCards().forEach { sc -> if (sc.contentType == "image") recordMedia(sc.imagePath, "note_images", "jpg") }
       notesArr.put(
         JSONObject().apply {
           put("title", n.title); put("content", n.content); put("color", n.color)

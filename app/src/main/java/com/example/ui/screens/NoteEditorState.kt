@@ -21,6 +21,7 @@ import com.example.data.NoteEntity
 import com.example.data.NoteExtrasCodec
 import com.example.data.NoteExtrasData
 import com.example.data.NoteMusicData
+import com.example.data.NotePageData
 import com.example.data.NoteVersionSnapshot
 import com.example.data.RichSpanData
 import com.example.data.SavedLinkData
@@ -63,6 +64,13 @@ class NoteEditorState(
   var textFieldValues by mutableStateOf<Map<Long, TextFieldValue>>(mapOf(1L to TextFieldValue("")))
   var activeTextBlockId by mutableLongStateOf(1L)
   var pendingFocusTextBlockId by mutableStateOf<Long?>(null)
+
+  // Multi-page note state (empty = classic 1-page note; size >= 2 = multi-page note)
+  var pages by mutableStateOf<List<NotePageData>>(emptyList())
+  var currentPageIndex by mutableIntStateOf(0)
+  var showPageGridSheet by mutableStateOf(false)
+  val hasMultiPages: Boolean get() = pages.size >= 2
+  val pageCount: Int get() = pages.size.coerceAtLeast(1)
 
   // Active text block mirrors for formatting controller / undo-redo / top bar
   var contentField by mutableStateOf(TextFieldValue(""))
@@ -214,6 +222,280 @@ class NoteEditorState(
   }
 
   fun combinedBodyText(): String = NoteBodyBlockOps.combinedPlainText(bodyBlocks)
+
+  fun allPagesPlainText(): String {
+    if (pages.size < 2) return combinedBodyText()
+    return buildUpdatedPagesSnapshot()
+      .map { it.plainText() }
+      .filter { it.isNotBlank() }
+      .joinToString("\n\n")
+  }
+
+  fun pagePlainText(index: Int): String {
+    if (pages.size < 2 || index == currentPageIndex) return combinedBodyText()
+    return pages.getOrNull(index)?.plainText().orEmpty()
+  }
+
+  fun allPagesBodyBlocksForReadMode(): List<NoteBodyBlock> {
+    if (pages.size < 2) return bodyBlocks
+    return buildUpdatedPagesSnapshot().flatMap { it.bodyBlocks }
+  }
+
+  fun allNoteImagePaths(): List<String> {
+    if (pages.size < 2) return imagePaths
+    return buildUpdatedPagesSnapshot()
+      .flatMap { pg ->
+        (pg.images + pg.bodyBlocks.filterIsInstance<NoteBodyBlock.ImageBlock>().map { it.imagePath })
+      }
+      .distinct()
+  }
+
+  fun snapshotLiveStateIntoPage(pageId: Long): NotePageData {
+    val syncedCodeBlocks = bodyBlocks.filterIsInstance<NoteBodyBlock.CodeBlock>().map { it.codeBlock }
+    val cleanCodeBlocks = (if (syncedCodeBlocks.isNotEmpty()) syncedCodeBlocks else codeBlocks).filter { it.text.isNotBlank() }
+    val syncedVoiceNotes = bodyBlocks.filterIsInstance<NoteBodyBlock.VoiceBlock>().map { it.voiceNote }
+    val cleanVoiceNotes = (if (syncedVoiceNotes.isNotEmpty()) syncedVoiceNotes else voiceNotes).filter { File(it.filePath).exists() }
+    val orderedImgs = NoteBodyBlockOps.orderedImagePaths(bodyBlocks)
+    val drawBlocks = bodyBlocks.filterIsInstance<NoteBodyBlock.DrawBlock>()
+    val firstDraw = drawBlocks.firstOrNull()
+    val plainText = combinedBodyText()
+
+    val doodleData = when {
+      isFullPageDraw && plainText.isBlank() && orderedImgs.isEmpty() && cleanCodeBlocks.isEmpty() -> {
+        DoodleBlockData(
+          strokes = strokes,
+          heightDp = inlineBoxHeightDp.coerceIn(120f, 520f),
+          widthFraction = inlineBoxWidthFrac.coerceIn(0.45f, 1f),
+          isFullPage = true,
+          aspectRatio = fullPageCanvasAspectRatio.takeIf { it > 0.1f } ?: 0.56f
+        )
+      }
+      firstDraw != null -> {
+        DoodleBlockData(
+          strokes = firstDraw.strokes,
+          heightDp = firstDraw.heightDp.coerceIn(120f, 520f),
+          widthFraction = firstDraw.widthFraction.coerceIn(0.45f, 1f),
+          isFullPage = false,
+          aspectRatio = firstDraw.aspectRatio,
+          isFrameless = firstDraw.isFrameless
+        )
+      }
+      strokes.isNotEmpty() -> {
+        DoodleBlockData(
+          strokes = strokes,
+          heightDp = inlineBoxHeightDp.coerceIn(120f, 520f),
+          widthFraction = inlineBoxWidthFrac.coerceIn(0.45f, 1f),
+          isFullPage = false,
+          aspectRatio = fullPageCanvasAspectRatio.takeIf { it > 0.1f } ?: 0f
+        )
+      }
+      else -> null
+    }
+    val singleTextBlock = bodyBlocks.filterIsInstance<NoteBodyBlock.TextBlock>().singleOrNull()
+    val syncedScratchCards = bodyBlocks.filterIsInstance<NoteBodyBlock.ScratchBlock>().map { it.scratchCard }
+    return NotePageData(
+      id = pageId,
+      text = plainText,
+      richSpans = singleTextBlock?.richSpans ?: richSpans,
+      lineHeadings = singleTextBlock?.lineHeadings ?: lineHeadings,
+      bodyBlocks = bodyBlocks,
+      overlayStrokes = overlayStrokes,
+      doodle = doodleData,
+      images = orderedImgs,
+      imageFitModes = imageFitModes.filter { orderedImgs.contains(it) }.toSet(),
+      imageCropBiases = imageCropBiases.filterKeys { orderedImgs.contains(it) },
+      imagePans = imagePans.filter { (p, pan) -> orderedImgs.contains(p) && !pan.isDefault },
+      codeBlocks = cleanCodeBlocks,
+      scratchCards = syncedScratchCards,
+      voiceNotes = cleanVoiceNotes
+    )
+  }
+
+  fun buildUpdatedPagesSnapshot(): List<NotePageData> {
+    if (pages.size < 2) return emptyList()
+    val safeIdx = currentPageIndex.coerceIn(0, pages.lastIndex)
+    return pages.mapIndexed { i, pg ->
+      if (i == safeIdx) snapshotLiveStateIntoPage(pg.id) else pg
+    }
+  }
+
+  private fun applyPageToLiveState(page: NotePageData) {
+    val cleanRaw = stripDoodleMarkers(page.text)
+    val (migratedText, migratedSpans, migratedHeadings) = migrateLegacyMarkdownIfNeeded(
+      rawText = cleanRaw,
+      existingSpans = page.richSpans,
+      existingHeadings = page.lineHeadings
+    )
+    val existingImages = page.images.filter { File(it).exists() }
+    val existingVoiceNotes = page.voiceNotes.filter { File(it.filePath).exists() }
+    overlayStrokes = page.overlayStrokes
+    undoneOverlayStrokes = emptyList()
+    codeBlocks = page.codeBlocks
+    scratchCards = page.scratchCards
+    voiceNotes = existingVoiceNotes
+
+    val loadedBlocks: List<NoteBodyBlock> = if (page.bodyBlocks.isNotEmpty()) {
+      val filtered = page.bodyBlocks.filter { block ->
+        when (block) {
+          is NoteBodyBlock.ImageBlock -> File(block.imagePath).exists()
+          is NoteBodyBlock.VoiceBlock -> File(block.voiceNote.filePath).exists()
+          else -> true
+        }
+      }.toMutableList()
+      NoteBodyBlockOps.ensureTrailingTextBlock(filtered, ::allocateBlockId)
+    } else {
+      val built = mutableListOf<NoteBodyBlock>()
+      existingVoiceNotes.forEach { vn -> built.add(NoteBodyBlock.VoiceBlock(id = allocateBlockId(), voiceNote = vn)) }
+      existingImages.forEach { p -> built.add(NoteBodyBlock.ImageBlock(id = allocateBlockId(), imagePath = p)) }
+      val d = page.doodle
+      val treatAsFull = d != null && d.isFullPage && migratedText.isBlank() &&
+        existingImages.isEmpty() && page.codeBlocks.isEmpty() && page.overlayStrokes.isEmpty() && existingVoiceNotes.isEmpty()
+      if (d != null && !treatAsFull) {
+        built.add(
+          NoteBodyBlock.DrawBlock(
+            id = allocateBlockId(),
+            strokes = d.strokes,
+            heightDp = d.heightDp.coerceIn(120f, 520f),
+            widthFraction = d.widthFraction.coerceIn(0.45f, 1f),
+            aspectRatio = if (d.aspectRatio > 0f) d.aspectRatio else if (d.isFullPage) 0.56f else 0f,
+            isFrameless = d.isFrameless
+          )
+        )
+      }
+      built.add(
+        NoteBodyBlock.TextBlock(
+          id = allocateBlockId(),
+          text = migratedText,
+          richSpans = migratedSpans,
+          lineHeadings = migratedHeadings
+        )
+      )
+      page.codeBlocks.filter { it.text.isNotBlank() }.forEach { cb ->
+        built.add(NoteBodyBlock.CodeBlock(id = allocateBlockId(), codeBlock = cb))
+      }
+      page.scratchCards.forEach { sc ->
+        built.add(NoteBodyBlock.ScratchBlock(id = allocateBlockId(), scratchCard = sc))
+      }
+      NoteBodyBlockOps.ensureTrailingTextBlock(built, ::allocateBlockId)
+    }
+
+    bodyBlocks = loadedBlocks
+    syncDerivedVoiceAndCodeLists()
+    val fieldMap = mutableMapOf<Long, TextFieldValue>()
+    loadedBlocks.filterIsInstance<NoteBodyBlock.TextBlock>().forEach { tb ->
+      fieldMap[tb.id] = TextFieldValue(tb.text, TextRange(tb.text.length))
+    }
+    textFieldValues = fieldMap
+    val firstText = loadedBlocks.filterIsInstance<NoteBodyBlock.TextBlock>().first()
+    activeTextBlockId = firstText.id
+    contentField = fieldMap[firstText.id] ?: TextFieldValue("")
+    richSpans = firstText.richSpans
+    lineHeadings = firstText.lineHeadings
+    pendingInlineStyles = emptySet()
+    textUndoStack = emptyList()
+    textRedoStack = emptyList()
+
+    imagePaths = NoteBodyBlockOps.orderedImagePaths(loadedBlocks)
+    imageFitModes = page.imageFitModes.filter { p -> imagePaths.contains(p) }.toSet()
+    imageCropBiases = page.imageCropBiases.filterKeys { p -> imagePaths.contains(p) }
+    imagePans = page.imagePans.filterKeys { p -> imagePaths.contains(p) }
+    selectedImagePath = null
+    menuImagePath = null
+    isCropPanActive = false
+
+    val drawBlocks = loadedBlocks.filterIsInstance<NoteBodyBlock.DrawBlock>()
+    hasInlineDrawBox = drawBlocks.isNotEmpty()
+    activeDrawBlockId = null
+    fullPageTargetDrawBlockId = null
+    activeResizeDrawBlockId = null
+    selectedDrawBlockId = null
+    menuDrawBlockId = null
+    drawUndoneStacks = emptyMap()
+    isInlineDrawActive = false
+    isResizeMode = false
+    isAnnotatingOverNote = false
+
+    val d = page.doodle
+    if (d != null) {
+      strokes = d.strokes
+      inlineBoxHeightDp = d.heightDp.coerceIn(120f, 520f)
+      inlineBoxWidthFrac = d.widthFraction.coerceIn(0.45f, 1f)
+      if (d.aspectRatio > 0.1f) fullPageCanvasAspectRatio = d.aspectRatio
+      isFullPageDraw = d.isFullPage && migratedText.isBlank() && imagePaths.isEmpty() &&
+        codeBlocks.isEmpty() && overlayStrokes.isEmpty() && drawBlocks.isEmpty()
+    } else {
+      strokes = emptyList()
+      isFullPageDraw = false
+    }
+  }
+
+  fun addNewPage() {
+    if (isReadOnlyMode || isReceivedProtected || isViewOnce) return
+    dismissEditorOverlays()
+    isAnnotatingOverNote = false
+    val currentUpdated = if (pages.size < 2) {
+      listOf(snapshotLiveStateIntoPage(allocateBlockId()))
+    } else {
+      buildUpdatedPagesSnapshot()
+    }
+    val newPageTextId = allocateBlockId()
+    val newPage = NotePageData(
+      id = allocateBlockId(),
+      bodyBlocks = listOf(NoteBodyBlock.TextBlock(id = newPageTextId))
+    )
+    pages = currentUpdated + newPage
+    currentPageIndex = pages.lastIndex
+    applyPageToLiveState(newPage)
+    pendingFocusTextBlockId = newPageTextId
+    persistNote()
+  }
+
+  fun switchToPage(targetIndex: Int) {
+    if (pages.size < 2 || targetIndex !in pages.indices || targetIndex == currentPageIndex) return
+    dismissEditorOverlays()
+    isAnnotatingOverNote = false
+    val updated = buildUpdatedPagesSnapshot()
+    pages = updated
+    currentPageIndex = targetIndex
+    applyPageToLiveState(updated[targetIndex])
+    persistNote()
+  }
+
+  fun reorderPage(fromIndex: Int, toIndex: Int) {
+    if (pages.size < 2 || fromIndex !in pages.indices || toIndex !in pages.indices || fromIndex == toIndex) return
+    val snapshot = buildUpdatedPagesSnapshot().toMutableList()
+    val activeId = snapshot[currentPageIndex].id
+    val moved = snapshot.removeAt(fromIndex)
+    snapshot.add(toIndex, moved)
+    pages = snapshot
+    currentPageIndex = snapshot.indexOfFirst { it.id == activeId }.coerceAtLeast(0)
+    persistNote()
+  }
+
+  fun deletePage(index: Int) {
+    if (pages.size < 2 || index !in pages.indices) return
+    dismissEditorOverlays()
+    isAnnotatingOverNote = false
+    val snapshot = buildUpdatedPagesSnapshot().toMutableList()
+    val activeId = snapshot[currentPageIndex].id
+    val removed = snapshot.removeAt(index)
+    if (snapshot.size == 1) {
+      val remaining = snapshot.first()
+      pages = emptyList()
+      currentPageIndex = 0
+      applyPageToLiveState(remaining)
+    } else {
+      val nextIdx = if (removed.id == activeId) {
+        index.coerceAtMost(snapshot.lastIndex)
+      } else {
+        snapshot.indexOfFirst { it.id == activeId }.coerceAtLeast(0)
+      }
+      pages = snapshot
+      currentPageIndex = nextIdx
+      applyPageToLiveState(snapshot[nextIdx])
+    }
+    persistNote()
+  }
 
   fun focusTextBlock(blockId: Long) {
     val target = bodyBlocks.filterIsInstance<NoteBodyBlock.TextBlock>().firstOrNull { it.id == blockId } ?: return
@@ -996,118 +1278,132 @@ class NoteEditorState(
     }
     savedLink = existing.toSavedLinkData(extras)
 
-    val existingVoiceNotes = extras.voiceNotes.filter { File(it.filePath).exists() }
-    val loadedBlocks: List<NoteBodyBlock> = if (extras.bodyBlocks.isNotEmpty()) {
-      val filtered = extras.bodyBlocks.filter { block ->
-        when (block) {
-          is NoteBodyBlock.ImageBlock -> File(block.imagePath).exists()
-          is NoteBodyBlock.VoiceBlock -> File(block.voiceNote.filePath).exists()
-          else -> true
-        }
-      }.toMutableList()
-      val maxId = filtered.maxOfOrNull { it.id } ?: 1L
-      nextBlockIdCounter = maxId + 1L
-      // Migrate any legacy voiceNotes not yet in bodyBlocks to top
-      val existingVoicePaths = filtered.filterIsInstance<NoteBodyBlock.VoiceBlock>().map { it.voiceNote.filePath }.toSet()
-      val missingVoices = existingVoiceNotes.filter { it.filePath !in existingVoicePaths }
-      if (missingVoices.isNotEmpty()) {
-        val voiceBlocks = missingVoices.map { NoteBodyBlock.VoiceBlock(id = allocateBlockId(), voiceNote = it) }
-        filtered.addAll(0, voiceBlocks)
-      }
-      // Migrate any legacy codeBlocks not yet in bodyBlocks to bottom
-      val existingCodeIds = filtered.filterIsInstance<NoteBodyBlock.CodeBlock>().map { it.codeBlock.id }.toSet()
-      val missingCodes = extras.codeBlocks.filter { it.text.isNotBlank() && it.id !in existingCodeIds }
-      missingCodes.forEach { cb ->
-        filtered.add(NoteBodyBlock.CodeBlock(id = allocateBlockId(), codeBlock = cb))
-      }
-      val existingScratchIds = filtered.filterIsInstance<NoteBodyBlock.ScratchBlock>().map { it.scratchCard.id }.toSet()
-      val missingScratches = extras.scratchCards.filter { it.id !in existingScratchIds }
-      missingScratches.forEach { sc ->
-        filtered.add(NoteBodyBlock.ScratchBlock(id = allocateBlockId(), scratchCard = sc))
-      }
-      NoteBodyBlockOps.ensureTrailingTextBlock(filtered, ::allocateBlockId)
+    val maxAcrossExtras = maxOf(
+      extras.bodyBlocks.maxOfOrNull { it.id } ?: 1L,
+      extras.pages.maxOfOrNull { pg -> maxOf(pg.id, pg.bodyBlocks.maxOfOrNull { it.id } ?: 1L) } ?: 1L
+    )
+    if (extras.pages.size >= 2) {
+      nextBlockIdCounter = maxAcrossExtras + 1L
+      pages = extras.pages
+      val resumeIdx = extras.lastPageIndex.coerceIn(0, extras.pages.lastIndex)
+      currentPageIndex = resumeIdx
+      applyPageToLiveState(extras.pages[resumeIdx])
     } else {
-      nextBlockIdCounter = 1L
-      val legacy = mutableListOf<NoteBodyBlock>()
-      existingVoiceNotes.forEach { vn ->
-        legacy.add(NoteBodyBlock.VoiceBlock(id = allocateBlockId(), voiceNote = vn))
-      }
-      existingImages.forEach { path ->
-        legacy.add(NoteBodyBlock.ImageBlock(id = allocateBlockId(), imagePath = path))
-      }
-      val d = extras.doodle
-      val treatAsFullPage = d != null && d.isFullPage &&
-        migratedText.isBlank() && checklistItems.isEmpty() && existingImages.isEmpty() &&
-        codeBlocks.isEmpty() && overlayStrokes.isEmpty() && existingVoiceNotes.isEmpty()
-      if (d != null && !treatAsFullPage) {
+      pages = emptyList()
+      currentPageIndex = 0
+      val existingVoiceNotes = extras.voiceNotes.filter { File(it.filePath).exists() }
+      val loadedBlocks: List<NoteBodyBlock> = if (extras.bodyBlocks.isNotEmpty()) {
+        val filtered = extras.bodyBlocks.filter { block ->
+          when (block) {
+            is NoteBodyBlock.ImageBlock -> File(block.imagePath).exists()
+            is NoteBodyBlock.VoiceBlock -> File(block.voiceNote.filePath).exists()
+            else -> true
+          }
+        }.toMutableList()
+        val maxId = filtered.maxOfOrNull { it.id } ?: 1L
+        nextBlockIdCounter = maxOf(maxId, maxAcrossExtras) + 1L
+        // Migrate any legacy voiceNotes not yet in bodyBlocks to top
+        val existingVoicePaths = filtered.filterIsInstance<NoteBodyBlock.VoiceBlock>().map { it.voiceNote.filePath }.toSet()
+        val missingVoices = existingVoiceNotes.filter { it.filePath !in existingVoicePaths }
+        if (missingVoices.isNotEmpty()) {
+          val voiceBlocks = missingVoices.map { NoteBodyBlock.VoiceBlock(id = allocateBlockId(), voiceNote = it) }
+          filtered.addAll(0, voiceBlocks)
+        }
+        // Migrate any legacy codeBlocks not yet in bodyBlocks to bottom
+        val existingCodeIds = filtered.filterIsInstance<NoteBodyBlock.CodeBlock>().map { it.codeBlock.id }.toSet()
+        val missingCodes = extras.codeBlocks.filter { it.text.isNotBlank() && it.id !in existingCodeIds }
+        missingCodes.forEach { cb ->
+          filtered.add(NoteBodyBlock.CodeBlock(id = allocateBlockId(), codeBlock = cb))
+        }
+        val existingScratchIds = filtered.filterIsInstance<NoteBodyBlock.ScratchBlock>().map { it.scratchCard.id }.toSet()
+        val missingScratches = extras.scratchCards.filter { it.id !in existingScratchIds }
+        missingScratches.forEach { sc ->
+          filtered.add(NoteBodyBlock.ScratchBlock(id = allocateBlockId(), scratchCard = sc))
+        }
+        NoteBodyBlockOps.ensureTrailingTextBlock(filtered, ::allocateBlockId)
+      } else {
+        nextBlockIdCounter = 1L
+        val legacy = mutableListOf<NoteBodyBlock>()
+        existingVoiceNotes.forEach { vn ->
+          legacy.add(NoteBodyBlock.VoiceBlock(id = allocateBlockId(), voiceNote = vn))
+        }
+        existingImages.forEach { path ->
+          legacy.add(NoteBodyBlock.ImageBlock(id = allocateBlockId(), imagePath = path))
+        }
+        val d = extras.doodle
+        val treatAsFullPage = d != null && d.isFullPage &&
+          migratedText.isBlank() && checklistItems.isEmpty() && existingImages.isEmpty() &&
+          codeBlocks.isEmpty() && overlayStrokes.isEmpty() && existingVoiceNotes.isEmpty()
+        if (d != null && !treatAsFullPage) {
+          legacy.add(
+            NoteBodyBlock.DrawBlock(
+              id = allocateBlockId(),
+              strokes = d.strokes,
+              heightDp = d.heightDp.coerceIn(120f, 520f),
+              widthFraction = d.widthFraction.coerceIn(0.45f, 1f),
+              aspectRatio = if (d.aspectRatio > 0f) d.aspectRatio else if (d.isFullPage) 0.56f else 0f,
+              isFrameless = d.isFrameless
+            )
+          )
+        }
         legacy.add(
-          NoteBodyBlock.DrawBlock(
+          NoteBodyBlock.TextBlock(
             id = allocateBlockId(),
-            strokes = d.strokes,
-            heightDp = d.heightDp.coerceIn(120f, 520f),
-            widthFraction = d.widthFraction.coerceIn(0.45f, 1f),
-            aspectRatio = if (d.aspectRatio > 0f) d.aspectRatio else if (d.isFullPage) 0.56f else 0f,
-            isFrameless = d.isFrameless
+            text = migratedText,
+            richSpans = migratedSpans,
+            lineHeadings = migratedHeadings
           )
         )
+        extras.codeBlocks.filter { it.text.isNotBlank() }.forEach { cb ->
+          legacy.add(NoteBodyBlock.CodeBlock(id = allocateBlockId(), codeBlock = cb))
+        }
+        extras.scratchCards.forEach { sc ->
+          legacy.add(NoteBodyBlock.ScratchBlock(id = allocateBlockId(), scratchCard = sc))
+        }
+        NoteBodyBlockOps.ensureTrailingTextBlock(legacy, ::allocateBlockId)
       }
-      legacy.add(
-        NoteBodyBlock.TextBlock(
-          id = allocateBlockId(),
-          text = migratedText,
-          richSpans = migratedSpans,
-          lineHeadings = migratedHeadings
-        )
-      )
-      extras.codeBlocks.filter { it.text.isNotBlank() }.forEach { cb ->
-        legacy.add(NoteBodyBlock.CodeBlock(id = allocateBlockId(), codeBlock = cb))
-      }
-      extras.scratchCards.forEach { sc ->
-        legacy.add(NoteBodyBlock.ScratchBlock(id = allocateBlockId(), scratchCard = sc))
-      }
-      NoteBodyBlockOps.ensureTrailingTextBlock(legacy, ::allocateBlockId)
-    }
 
-    bodyBlocks = loadedBlocks
-    syncDerivedVoiceAndCodeLists()
-    val fieldMap = mutableMapOf<Long, TextFieldValue>()
-    loadedBlocks.filterIsInstance<NoteBodyBlock.TextBlock>().forEach { tb ->
-      fieldMap[tb.id] = TextFieldValue(tb.text, TextRange(tb.text.length))
-    }
-    textFieldValues = fieldMap
-    val firstText = loadedBlocks.filterIsInstance<NoteBodyBlock.TextBlock>().first()
-    activeTextBlockId = firstText.id
-    contentField = fieldMap[firstText.id] ?: TextFieldValue("")
-    richSpans = firstText.richSpans
-    lineHeadings = firstText.lineHeadings
-    pendingInlineStyles = emptySet()
-    textUndoStack = emptyList()
-    textRedoStack = emptyList()
-
-    imagePaths = NoteBodyBlockOps.orderedImagePaths(loadedBlocks)
-    imageFitModes = extras.imageFitModes.filter { p -> imagePaths.contains(p) }.toSet()
-    imageCropBiases = extras.imageCropBiases.filterKeys { p -> imagePaths.contains(p) }
-    imagePans = extras.imagePans.filterKeys { p -> imagePaths.contains(p) }
-    selectedImagePath = null
-    isCropPanActive = false
-
-    val drawBlocks = loadedBlocks.filterIsInstance<NoteBodyBlock.DrawBlock>()
-    hasInlineDrawBox = drawBlocks.isNotEmpty()
-    activeDrawBlockId = null
-    fullPageTargetDrawBlockId = null
-    activeResizeDrawBlockId = null
-    drawUndoneStacks = emptyMap()
-    extras.doodle?.let { d ->
-      strokes = d.strokes
-      inlineBoxHeightDp = d.heightDp.coerceIn(120f, 520f)
-      inlineBoxWidthFrac = d.widthFraction.coerceIn(0.45f, 1f)
-      if (d.aspectRatio > 0.1f) {
-        fullPageCanvasAspectRatio = d.aspectRatio
+      bodyBlocks = loadedBlocks
+      syncDerivedVoiceAndCodeLists()
+      val fieldMap = mutableMapOf<Long, TextFieldValue>()
+      loadedBlocks.filterIsInstance<NoteBodyBlock.TextBlock>().forEach { tb ->
+        fieldMap[tb.id] = TextFieldValue(tb.text, TextRange(tb.text.length))
       }
-      if (d.isFullPage && migratedText.isBlank() && checklistItems.isEmpty() && imagePaths.isEmpty() &&
-        codeBlocks.isEmpty() && overlayStrokes.isEmpty() && drawBlocks.isEmpty()
-      ) {
-        isFullPageDraw = true
+      textFieldValues = fieldMap
+      val firstText = loadedBlocks.filterIsInstance<NoteBodyBlock.TextBlock>().first()
+      activeTextBlockId = firstText.id
+      contentField = fieldMap[firstText.id] ?: TextFieldValue("")
+      richSpans = firstText.richSpans
+      lineHeadings = firstText.lineHeadings
+      pendingInlineStyles = emptySet()
+      textUndoStack = emptyList()
+      textRedoStack = emptyList()
+
+      imagePaths = NoteBodyBlockOps.orderedImagePaths(loadedBlocks)
+      imageFitModes = extras.imageFitModes.filter { p -> imagePaths.contains(p) }.toSet()
+      imageCropBiases = extras.imageCropBiases.filterKeys { p -> imagePaths.contains(p) }
+      imagePans = extras.imagePans.filterKeys { p -> imagePaths.contains(p) }
+      selectedImagePath = null
+      isCropPanActive = false
+
+      val drawBlocks = loadedBlocks.filterIsInstance<NoteBodyBlock.DrawBlock>()
+      hasInlineDrawBox = drawBlocks.isNotEmpty()
+      activeDrawBlockId = null
+      fullPageTargetDrawBlockId = null
+      activeResizeDrawBlockId = null
+      drawUndoneStacks = emptyMap()
+      extras.doodle?.let { d ->
+        strokes = d.strokes
+        inlineBoxHeightDp = d.heightDp.coerceIn(120f, 520f)
+        inlineBoxWidthFrac = d.widthFraction.coerceIn(0.45f, 1f)
+        if (d.aspectRatio > 0.1f) {
+          fullPageCanvasAspectRatio = d.aspectRatio
+        }
+        if (d.isFullPage && migratedText.isBlank() && checklistItems.isEmpty() && imagePaths.isEmpty() &&
+          codeBlocks.isEmpty() && overlayStrokes.isEmpty() && drawBlocks.isEmpty()
+        ) {
+          isFullPageDraw = true
+        }
       }
     }
   }
@@ -1160,6 +1456,7 @@ class NoteEditorState(
       bodyBlocks.count { it is NoteBodyBlock.TextBlock } > 1
 
     val syncedScratchCards = bodyBlocks.filterIsInstance<NoteBodyBlock.ScratchBlock>().map { it.scratchCard }
+    val updatedPages = buildUpdatedPagesSnapshot()
     return NoteExtrasCodec.encode(
       NoteExtrasData(
         isChecklistMode = cleanChecklist.isNotEmpty(),
@@ -1188,7 +1485,9 @@ class NoteEditorState(
         preventScreenshot = preventScreenshot,
         isReceivedNote = isReceivedNote,
         receivedAtMs = receivedAtMs,
-        signature = signature
+        signature = signature,
+        pages = if (updatedPages.size >= 2) updatedPages else emptyList(),
+        lastPageIndex = if (updatedPages.size >= 2) currentPageIndex.coerceIn(0, updatedPages.lastIndex) else 0
       )
     )
   }
@@ -1201,7 +1500,7 @@ class NoteEditorState(
       strokes = clean,
       signedAtMs = System.currentTimeMillis(),
       signedTitle = title,
-      signedContent = combinedBodyText()
+      signedContent = allPagesPlainText()
     )
     showInlineSignatureDiff = true
     persistNote()
@@ -1209,15 +1508,27 @@ class NoteEditorState(
 
   fun isCompletelyBlank(): Boolean {
     val hasChecklistText = checklistItems.any { it.text.isNotBlank() || it.checked }
+    val hasAttachedMusic = attachedMusic != null
+    val hasSignature = signature != null
+    val isLink = savedLink != null || note?.isLinkCard == true
+    if (hasMultiPages) {
+      val updatedPages = buildUpdatedPagesSnapshot()
+      val anyPageContent = updatedPages.any { pg ->
+        pg.plainText().isNotBlank() ||
+          pg.allDrawStrokesCount() > 0 ||
+          pg.images.isNotEmpty() ||
+          pg.voiceNotes.isNotEmpty() ||
+          pg.codeBlocks.any { it.text.isNotBlank() } ||
+          pg.scratchCards.isNotEmpty()
+      }
+      return !isLink && title.isBlank() && !hasChecklistText && !hasAttachedMusic && !hasSignature && !anyPageContent
+    }
     val hasCodeBlockText = codeBlocks.any { it.text.isNotBlank() }
     val hasScratchCards = scratchCards.isNotEmpty()
     val hasAnyDrawStrokes = strokes.isNotEmpty() ||
       bodyBlocks.filterIsInstance<NoteBodyBlock.DrawBlock>().any { it.strokes.isNotEmpty() }
     val hasAnyImages = bodyBlocks.any { it is NoteBodyBlock.ImageBlock } || imagePaths.isNotEmpty()
     val hasVoiceNotes = voiceNotes.isNotEmpty()
-    val hasAttachedMusic = attachedMusic != null
-    val hasSignature = signature != null
-    val isLink = savedLink != null || note?.isLinkCard == true
     return !isLink &&
       title.isBlank() &&
       combinedBodyText().isBlank() &&
@@ -1271,7 +1582,7 @@ class NoteEditorState(
     }
     val isBlankSnapshot = isCompletelyBlank()
     val titleSnapshot = title
-    val bodySnapshot = combinedBodyText()
+    val bodySnapshot = allPagesPlainText()
     val colorSnapshot = color
     val pinnedSnapshot = isPinned
     val labelsSnapshot = assignedLabels.joinToString(", ")

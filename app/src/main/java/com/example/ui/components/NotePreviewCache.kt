@@ -113,37 +113,65 @@ object NotePreviewCache {
       )
     } else {
       val resolvedLink = resolveSavedLinkForCard(note, extras.savedLink, smartLinkSaverEnabled)
-      val blockImages = extras.bodyBlocks.filterIsInstance<NoteBodyBlock.ImageBlock>().map { it.imagePath }
-      val candidateImages = if (blockImages.isNotEmpty()) blockImages else extras.images
+      val isMultiPage = extras.pages.size >= 2
+      val candidateImages = if (isMultiPage) {
+        extras.allImages()
+      } else {
+        val blockImages = extras.bodyBlocks.filterIsInstance<NoteBodyBlock.ImageBlock>().map { it.imagePath }
+        if (blockImages.isNotEmpty()) blockImages else extras.images
+      }
       val validImages = candidateImages
         .asSequence()
         .filter { path -> path.isNotBlank() && File(path).let { f -> f.exists() && f.isFile && f.length() > 0L } }
         .distinct()
         .take(2)
         .toList()
-      val firstDrawBlock = extras.bodyBlocks.filterIsInstance<NoteBodyBlock.DrawBlock>()
+      val allBlocks = if (isMultiPage) {
+        extras.pages.flatMap { it.bodyBlocks } + extras.bodyBlocks
+      } else {
+        extras.bodyBlocks
+      }
+      val firstDrawBlock = allBlocks.filterIsInstance<NoteBodyBlock.DrawBlock>()
         .firstOrNull { it.strokes.isNotEmpty() }
+      val firstPageDoodle = if (isMultiPage) {
+        extras.pages.firstOrNull { it.doodle?.strokes?.isNotEmpty() == true }?.doodle
+      } else {
+        null
+      } ?: extras.doodle
+      val firstPageOverlay = if (isMultiPage) {
+        extras.pages.firstOrNull { it.overlayStrokes.isNotEmpty() }?.overlayStrokes.orEmpty()
+      } else {
+        emptyList()
+      }.ifEmpty { extras.overlayStrokes }
       val doodleStrokes = when {
         firstDrawBlock != null -> firstDrawBlock.strokes
-        extras.doodle?.strokes?.isNotEmpty() == true -> extras.doodle.strokes
-        extras.overlayStrokes.isNotEmpty() -> extras.overlayStrokes
+        firstPageDoodle?.strokes?.isNotEmpty() == true -> firstPageDoodle.strokes
+        firstPageOverlay.isNotEmpty() -> firstPageOverlay
         else -> emptyList()
       }
       val resolvedAspect = when {
         firstDrawBlock != null && firstDrawBlock.aspectRatio > 0.05f -> firstDrawBlock.aspectRatio
-        extras.doodle != null && extras.doodle.aspectRatio > 0.05f -> extras.doodle.aspectRatio
-        extras.doodle?.isFullPage == true -> 0.56f
+        firstPageDoodle != null && firstPageDoodle.aspectRatio > 0.05f -> firstPageDoodle.aspectRatio
+        firstPageDoodle?.isFullPage == true -> 0.56f
         firstDrawBlock != null -> (340f / firstDrawBlock.heightDp.coerceIn(120f, 520f))
         else -> 0f
       }
-      val isTallDoodle = (extras.doodle?.isFullPage == true && firstDrawBlock == null) ||
+      val isTallDoodle = (firstPageDoodle?.isFullPage == true && firstDrawBlock == null) ||
         (resolvedAspect in 0.25f..0.95f)
       val hasDoodle = doodleStrokes.isNotEmpty() || extractDoodleCount(note.content) > 0
-      val rawBodyPreview = buildFastPlainPreview(note.content)
+      val rawBodyPreview = if (isMultiPage) {
+        extras.pages.asSequence()
+          .map { buildFastPlainPreview(it.plainText()) }
+          .firstOrNull { it.isNotEmpty() }
+          ?: buildFastPlainPreview(note.content)
+      } else {
+        buildFastPlainPreview(note.content)
+      }
       val plainBodyPreview = if (rawBodyPreview.isNotEmpty()) {
         rawBodyPreview
       } else {
-        extras.codeBlocks.firstOrNull { it.text.isNotBlank() }?.let { buildRawCodeBlockPreview(it.text) }.orEmpty()
+        val codes = if (isMultiPage) extras.allCodeBlocks() else extras.codeBlocks
+        codes.firstOrNull { it.text.isNotBlank() }?.let { buildRawCodeBlockPreview(it.text) }.orEmpty()
       }
       val orderedChecklist = if (moveTickedToBottom) {
         (extras.checklist.filter { !it.checked } + extras.checklist.filter { it.checked }).take(5)

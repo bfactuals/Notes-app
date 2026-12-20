@@ -204,9 +204,17 @@ fun NoteShareSheet(
         icon = { tint -> VeilIcons.ShareOutline(tint = tint, size = 20.dp) },
         onClick = {
           val extras = NoteExtrasCodec.decode(currentNote.checklistJson)
-          val text = NoteImageHelper.formatNotePlainText(currentNote.title, currentNote.content, extras.checklist)
-            .ifBlank { currentNote.cleanUrl }
-          NoteImageHelper.shareNote(context, title = currentNote.title, bodyText = text, imagePaths = extras.images)
+          val text = NoteImageHelper.formatNotePlainText(
+            currentNote.title,
+            extras.allPlainText(currentNote.content),
+            extras.checklist
+          ).ifBlank { currentNote.cleanUrl }
+          NoteImageHelper.shareNote(
+            context,
+            title = currentNote.title,
+            bodyText = text,
+            imagePaths = extras.allImages()
+          )
           onDismiss()
         }
       )

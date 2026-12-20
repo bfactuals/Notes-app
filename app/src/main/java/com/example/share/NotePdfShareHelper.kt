@@ -29,7 +29,9 @@ import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.graphics.drawscope.CanvasDrawScope
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.LayoutDirection
+import com.example.backup.CryptoVaultManager
 import com.example.data.ChecklistItemData
+import com.example.data.DoodleBlockData
 import com.example.data.DoodleStrokeData
 import com.example.data.NoteBodyBlock
 import com.example.data.NoteEntity
@@ -127,92 +129,139 @@ object NotePdfShareHelper {
       }
 
       var drewAnyContent = trimmedTitle.isNotEmpty()
-      val hasBlocks = extras.bodyBlocks.isNotEmpty()
 
-      if (hasBlocks) {
-        for (block in extras.bodyBlocks) {
-          when (block) {
-            is NoteBodyBlock.TextBlock -> {
-              if (block.text.isNotEmpty()) {
-                val spannable = buildPdfTextSpannable(block.text, block.richSpans, block.lineHeadings)
-                writer.drawSpannable(spannable, bodyPaint, 1.42f)
-                writer.advanceOrBreak(10f)
-                drewAnyContent = true
-              }
-            }
-            is NoteBodyBlock.DrawBlock -> {
-              if (block.strokes.isNotEmpty()) {
-                val aspect = if (block.aspectRatio > 0.05f) {
-                  block.aspectRatio
-                } else {
-                  320f / block.heightDp.coerceIn(120f, 520f)
+      fun renderPageContent(
+        bodyBlocks: List<NoteBodyBlock>,
+        fallbackText: String,
+        fallbackSpans: List<RichSpanData>,
+        fallbackHeadings: Map<Int, Int>,
+        fallbackDoodle: DoodleBlockData?,
+        fallbackImages: List<String>,
+        overlayStrokes: List<DoodleStrokeData>
+      ): Boolean {
+        var pageHasContent = false
+        if (bodyBlocks.isNotEmpty()) {
+          for (block in bodyBlocks) {
+            when (block) {
+              is NoteBodyBlock.TextBlock -> {
+                if (block.text.isNotEmpty()) {
+                  val spannable = buildPdfTextSpannable(block.text, block.richSpans, block.lineHeadings)
+                  writer.drawSpannable(spannable, bodyPaint, 1.42f)
+                  writer.advanceOrBreak(10f)
+                  pageHasContent = true
                 }
-                writer.drawStrokesBlock(
-                  strokes = block.strokes,
-                  palette = palette,
-                  aspectRatio = aspect,
-                  widthFraction = block.widthFraction,
-                  framed = !block.isFrameless
-                )
-                writer.advanceOrBreak(12f)
-                drewAnyContent = true
               }
-            }
-            is NoteBodyBlock.ImageBlock -> {
-              if (writer.drawImageFile(block.imagePath)) {
-                writer.advanceOrBreak(12f)
-                drewAnyContent = true
+              is NoteBodyBlock.DrawBlock -> {
+                if (block.strokes.isNotEmpty()) {
+                  val aspect = if (block.aspectRatio > 0.05f) {
+                    block.aspectRatio
+                  } else {
+                    320f / block.heightDp.coerceIn(120f, 520f)
+                  }
+                  writer.drawStrokesBlock(
+                    strokes = block.strokes,
+                    palette = palette,
+                    aspectRatio = aspect,
+                    widthFraction = block.widthFraction,
+                    framed = !block.isFrameless
+                  )
+                  writer.advanceOrBreak(12f)
+                  pageHasContent = true
+                }
               }
-            }
-            is NoteBodyBlock.CodeBlock -> {
-              if (block.codeBlock.text.isNotBlank()) {
-                writer.drawCodeText(block.codeBlock.text)
-                writer.advanceOrBreak(12f)
-                drewAnyContent = true
+              is NoteBodyBlock.ImageBlock -> {
+                if (writer.drawImageFile(context, block.imagePath)) {
+                  writer.advanceOrBreak(12f)
+                  pageHasContent = true
+                }
               }
+              is NoteBodyBlock.CodeBlock -> {
+                if (block.codeBlock.text.isNotBlank()) {
+                  writer.drawCodeText(block.codeBlock.text)
+                  writer.advanceOrBreak(12f)
+                  pageHasContent = true
+                }
+              }
+              is NoteBodyBlock.VoiceBlock,
+              is NoteBodyBlock.ScratchBlock -> Unit
             }
-            is NoteBodyBlock.VoiceBlock,
-            is NoteBodyBlock.ScratchBlock -> Unit
+          }
+        } else {
+          if (fallbackText.isNotBlank()) {
+            val spannable = buildPdfTextSpannable(fallbackText, fallbackSpans, fallbackHeadings)
+            writer.drawSpannable(spannable, bodyPaint, 1.42f)
+            writer.advanceOrBreak(12f)
+            pageHasContent = true
+          }
+          if (fallbackDoodle != null && fallbackDoodle.strokes.isNotEmpty()) {
+            writer.drawStrokesBlock(
+              strokes = fallbackDoodle.strokes,
+              palette = palette,
+              aspectRatio = fallbackDoodle.aspectRatio.takeIf { it > 0.05f }
+                ?: if (fallbackDoodle.isFullPage) 0.72f else 1.6f,
+              widthFraction = fallbackDoodle.widthFraction,
+              framed = !fallbackDoodle.isFrameless
+            )
+            writer.advanceOrBreak(12f)
+            pageHasContent = true
+          }
+          for (path in fallbackImages) {
+            if (writer.drawImageFile(context, path)) {
+              writer.advanceOrBreak(12f)
+              pageHasContent = true
+            }
           }
         }
-      } else {
-        if (note.content.isNotBlank()) {
-          val spannable = buildPdfTextSpannable(note.content, extras.richSpans, extras.lineHeadings)
-          writer.drawSpannable(spannable, bodyPaint, 1.42f)
-          writer.advanceOrBreak(12f)
-          drewAnyContent = true
-        }
-        val legacyDoodle = extras.doodle
-        if (legacyDoodle != null && legacyDoodle.strokes.isNotEmpty()) {
+
+        if (overlayStrokes.isNotEmpty()) {
           writer.drawStrokesBlock(
-            strokes = legacyDoodle.strokes,
+            strokes = overlayStrokes,
             palette = palette,
-            aspectRatio = legacyDoodle.aspectRatio.takeIf { it > 0.05f }
-              ?: if (legacyDoodle.isFullPage) 0.72f else 1.6f,
-            widthFraction = legacyDoodle.widthFraction,
-            framed = !legacyDoodle.isFrameless
+            aspectRatio = 1.45f,
+            widthFraction = 1f,
+            framed = true
           )
           writer.advanceOrBreak(12f)
-          drewAnyContent = true
+          pageHasContent = true
         }
-        for (path in extras.images) {
-          if (writer.drawImageFile(path)) {
-            writer.advanceOrBreak(12f)
-            drewAnyContent = true
-          }
-        }
+        return pageHasContent
       }
 
-      if (extras.overlayStrokes.isNotEmpty()) {
-        writer.drawStrokesBlock(
-          strokes = extras.overlayStrokes,
-          palette = palette,
-          aspectRatio = 1.45f,
-          widthFraction = 1f,
-          framed = true
+      if (extras.pages.size >= 2) {
+        val pageLabelPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+          color = INK_MUTED
+          textSize = 9.5f
+          typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+        }
+        extras.pages.forEachIndexed { pageIndex, pg ->
+          if (pageIndex > 0) {
+            writer.startNewPage()
+          }
+          val headerText = "Page ${pageIndex + 1} of ${extras.pages.size}"
+          writer.drawSpannable(headerText, pageLabelPaint, 1.2f)
+          writer.advanceOrBreak(8f)
+          val pageDrew = renderPageContent(
+            bodyBlocks = pg.bodyBlocks,
+            fallbackText = pg.text,
+            fallbackSpans = pg.richSpans,
+            fallbackHeadings = pg.lineHeadings,
+            fallbackDoodle = pg.doodle,
+            fallbackImages = pg.images,
+            overlayStrokes = pg.overlayStrokes
+          )
+          if (pageDrew) drewAnyContent = true
+        }
+      } else {
+        val singleDrew = renderPageContent(
+          bodyBlocks = extras.bodyBlocks,
+          fallbackText = note.content,
+          fallbackSpans = extras.richSpans,
+          fallbackHeadings = extras.lineHeadings,
+          fallbackDoodle = extras.doodle,
+          fallbackImages = extras.images,
+          overlayStrokes = extras.overlayStrokes
         )
-        writer.advanceOrBreak(12f)
-        drewAnyContent = true
+        if (singleDrew) drewAnyContent = true
       }
 
       if (extras.checklist.isNotEmpty()) {
@@ -527,8 +576,8 @@ object NotePdfShareHelper {
       cursorY += sigH
     }
 
-    fun drawImageFile(path: String): Boolean {
-      val file = File(path)
+    fun drawImageFile(context: Context, path: String): Boolean {
+      val file = CryptoVaultManager.resolveReadableFile(context, path)
       if (!file.exists()) return false
       val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
       BitmapFactory.decodeFile(file.absolutePath, bounds)

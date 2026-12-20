@@ -228,38 +228,81 @@ object CryptoVaultManager {
     val transform: (String) -> String = { p ->
       if (isHidden) encryptVaultFileAtRest(context, p) else decryptVaultFileToPlainAtRest(context, p)
     }
+    val pathCache = HashMap<String, String>()
     var changed = false
-    val nextImages = extras.images.map { old -> transform(old).also { if (it != old) changed = true } }
-    val nextFits = extras.imageFitModes.map { old ->
-      val idx = extras.images.indexOf(old)
-      if (idx >= 0) nextImages[idx] else old
-    }.toSet()
-    val nextBiases = extras.imageCropBiases.entries.associate { (old, v) ->
-      val idx = extras.images.indexOf(old)
-      (if (idx >= 0) nextImages[idx] else old) to v
+    fun mapPath(old: String): String {
+      if (old.isBlank()) return old
+      return pathCache.getOrPut(old) {
+        transform(old).also { if (it != old) changed = true }
+      }
     }
-    val nextPans = extras.imagePans.entries.associate { (old, v) ->
-      val idx = extras.images.indexOf(old)
-      (if (idx >= 0) nextImages[idx] else old) to v
-    }
-    val nextVoices = extras.voiceNotes.map { vn ->
-      vn.copy(filePath = transform(vn.filePath).also { if (it != vn.filePath) changed = true })
-    }
+
+    fun syncImages(imgs: List<String>): List<String> = imgs.map(::mapPath)
+    fun syncFits(fits: Set<String>): Set<String> = fits.map(::mapPath).toSet()
+    fun syncBiases(biases: Map<String, Float>): Map<String, Float> =
+      biases.entries.associate { (old, v) -> mapPath(old) to v }
+    fun syncPans(pans: Map<String, com.example.data.ImagePanData>): Map<String, com.example.data.ImagePanData> =
+      pans.entries.associate { (old, v) -> mapPath(old) to v }
+    fun syncVoices(voices: List<com.example.data.VoiceNoteData>): List<com.example.data.VoiceNoteData> =
+      voices.map { vn -> vn.copy(filePath = mapPath(vn.filePath)) }
+    fun syncScratches(scratches: List<com.example.data.ScratchCardData>): List<com.example.data.ScratchCardData> =
+      scratches.map { sc ->
+        if (sc.contentType == "image" && sc.imagePath.isNotBlank()) {
+          sc.copy(imagePath = mapPath(sc.imagePath))
+        } else sc
+      }
+    fun syncBlocks(blocks: List<com.example.data.NoteBodyBlock>): List<com.example.data.NoteBodyBlock> =
+      blocks.map { blk ->
+        when (blk) {
+          is com.example.data.NoteBodyBlock.ImageBlock -> blk.copy(imagePath = mapPath(blk.imagePath))
+          is com.example.data.NoteBodyBlock.VoiceBlock -> blk.copy(
+            voiceNote = blk.voiceNote.copy(filePath = mapPath(blk.voiceNote.filePath))
+          )
+          is com.example.data.NoteBodyBlock.ScratchBlock -> if (
+            blk.scratchCard.contentType == "image" && blk.scratchCard.imagePath.isNotBlank()
+          ) {
+            blk.copy(scratchCard = blk.scratchCard.copy(imagePath = mapPath(blk.scratchCard.imagePath)))
+          } else blk
+          else -> blk
+        }
+      }
+
+    val nextImages = syncImages(extras.images)
+    val nextFits = syncFits(extras.imageFitModes)
+    val nextBiases = syncBiases(extras.imageCropBiases)
+    val nextPans = syncPans(extras.imagePans)
+    val nextVoices = syncVoices(extras.voiceNotes)
     val nextMusic = extras.attachedMusic?.let { m ->
       if (m.mode == "my_song" && m.songPath.isNotBlank()) {
-        m.copy(songPath = transform(m.songPath).also { if (it != m.songPath) changed = true })
+        m.copy(songPath = mapPath(m.songPath))
       } else m
     }
-    val nextScratches = extras.scratchCards.map { sc ->
-      if (sc.contentType == "image" && sc.imagePath.isNotBlank()) {
-        sc.copy(imagePath = transform(sc.imagePath).also { if (it != sc.imagePath) changed = true })
-      } else sc
+    val nextScratches = syncScratches(extras.scratchCards)
+    val nextBodyBlocks = syncBlocks(extras.bodyBlocks)
+    val nextPages = extras.pages.map { pg ->
+      pg.copy(
+        images = syncImages(pg.images),
+        imageFitModes = syncFits(pg.imageFitModes),
+        imageCropBiases = syncBiases(pg.imageCropBiases),
+        imagePans = syncPans(pg.imagePans),
+        voiceNotes = syncVoices(pg.voiceNotes),
+        scratchCards = syncScratches(pg.scratchCards),
+        bodyBlocks = syncBlocks(pg.bodyBlocks)
+      )
     }
+
     if (!changed) return checklistJson
     return NoteExtrasCodec.encode(
       extras.copy(
-        images = nextImages, imageFitModes = nextFits, imageCropBiases = nextBiases,
-        imagePans = nextPans, voiceNotes = nextVoices, attachedMusic = nextMusic, scratchCards = nextScratches
+        images = nextImages,
+        imageFitModes = nextFits,
+        imageCropBiases = nextBiases,
+        imagePans = nextPans,
+        voiceNotes = nextVoices,
+        attachedMusic = nextMusic,
+        scratchCards = nextScratches,
+        bodyBlocks = nextBodyBlocks,
+        pages = nextPages
       )
     )
   }

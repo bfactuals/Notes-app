@@ -60,6 +60,7 @@ object VeilShareManager {
     val extras = NoteExtrasCodec.decode(note.checklistJson)
     return !extras.isBiometricLocked &&
       !note.isHidden &&
+      extras.pages.size < 2 &&
       !extras.isChecklistMode &&
       extras.checklist.isEmpty() &&
       extras.doodle == null &&

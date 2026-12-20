@@ -105,6 +105,10 @@ fun rememberHomeFilteredNotes(
             note.labels.contains(searchQuery, ignoreCase = true)
           val checklistMatch = extras.checklist.any { it.text.contains(searchQuery, ignoreCase = true) }
           val codeMatch = extras.codeBlocks.any { it.text.contains(searchQuery, ignoreCase = true) }
+          val pagesMatch = extras.pages.any { pg ->
+            pg.plainText().contains(searchQuery, ignoreCase = true) ||
+              pg.codeBlocks.any { it.text.contains(searchQuery, ignoreCase = true) }
+          }
           val roomLinkMatch = note.isLinkCard && (
             note.reasonNote.contains(searchQuery, ignoreCase = true) ||
               note.cleanUrl.contains(searchQuery, ignoreCase = true) ||
@@ -121,6 +125,7 @@ fun rememberHomeFilteredNotes(
             note.content.contains(searchQuery, ignoreCase = true) ||
             checklistMatch ||
             codeMatch ||
+            pagesMatch ||
             linkMatch
         }
       }

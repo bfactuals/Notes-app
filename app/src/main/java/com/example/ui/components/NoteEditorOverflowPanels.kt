@@ -51,7 +51,9 @@ fun NoteOverflowMenuPanel(
   isPinnedNotification: Boolean = false,
   showBiometricLockOption: Boolean = false,
   isBiometricLocked: Boolean = false,
+  showAddPageOption: Boolean = false,
   onToggleReadMode: () -> Unit,
+  onAddPage: () -> Unit = {},
   onSignNote: () -> Unit = {},
   onTogglePinNotification: () -> Unit = {},
   onToggleBiometricLock: () -> Unit = {},
@@ -153,6 +155,17 @@ fun NoteOverflowMenuPanel(
           icon = { VeilIcons.ReadBookOutline(tint = if (isReadOnlyMode) activeTint else contentInk, size = 18.dp) }
         )
       )
+      if (showAddPageOption) {
+        add(
+          CompactOverflowItem(
+            label = "Add page",
+            active = false,
+            tag = "overflow_add_page",
+            onClick = onAddPage,
+            icon = { VeilIcons.AddPageOutline(tint = contentInk, size = 18.dp) }
+          )
+        )
+      }
       if (showPinNotificationOption) {
         add(
           CompactOverflowItem(

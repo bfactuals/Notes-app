@@ -562,7 +562,7 @@ object NoteImageHelper {
   fun formatNotesPlainText(notes: List<NoteEntity>): String {
     return notes.mapNotNull { note ->
       val extras = NoteExtrasCodec.decode(note.checklistJson)
-      val formatted = formatNotePlainText(note.title, note.content, extras.checklist)
+      val formatted = formatNotePlainText(note.title, extras.allPlainText(note.content), extras.checklist)
       formatted.ifBlank { null }
     }.joinToString("\n\n---\n\n")
   }

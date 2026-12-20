@@ -34,6 +34,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.sp
@@ -73,6 +74,9 @@ fun NoteEditorTopBar(
   currentReadPage: Int = 0,
   totalReadPages: Int = 1,
   onToggleReadViewMode: () -> Unit = {},
+  notePageIndex: Int = 0,
+  notePageCount: Int = 1,
+  onOpenPageGrid: () -> Unit = {},
   musicLabel: String = "",
   isMusicPlaying: Boolean = false,
   onToggleMusicPill: () -> Unit = {},
@@ -88,6 +92,9 @@ fun NoteEditorTopBar(
     currentReadPage = currentReadPage,
     totalReadPages = totalReadPages,
     onToggleReadViewMode = onToggleReadViewMode,
+    notePageIndex = notePageIndex,
+    notePageCount = notePageCount,
+    onOpenPageGrid = onOpenPageGrid,
     isViewOnce = state.isViewOnce,
     isReceivedProtected = state.isReceivedProtected,
     isAnnotatingOverNote = state.isAnnotatingOverNote,
@@ -174,6 +181,9 @@ fun NoteEditorTopBar(
   currentReadPage: Int = 0,
   totalReadPages: Int = 1,
   onToggleReadViewMode: () -> Unit = {},
+  notePageIndex: Int = 0,
+  notePageCount: Int = 1,
+  onOpenPageGrid: () -> Unit = {},
   isViewOnce: Boolean = false,
   isReceivedProtected: Boolean = false,
   isAnnotatingOverNote: Boolean = false,
@@ -243,6 +253,46 @@ fun NoteEditorTopBar(
           .testTag("editor_back_button")
       ) {
         VeilIcons.ArrowBack(tint = surfaceInk, size = 24.dp)
+      }
+
+      val showMultiPagePill = notePageCount >= 2 &&
+        !isAnnotatingOverNote &&
+        !(isReadOnlyMode && isPagedReadMode)
+      if (showMultiPagePill) {
+        val safePageNum = (notePageIndex + 1).coerceIn(1, notePageCount)
+        Row(
+          modifier = Modifier
+            .padding(start = 2.dp, end = 6.dp)
+            .minimumInteractiveComponentSize()
+            .height(36.dp)
+            .clip(RoundedCornerShape(12.dp))
+            .background(tonalSurfaceColor)
+            .then(
+              if (isLightSurface) {
+                Modifier.border(1.dp, surfaceInk.copy(alpha = 0.08f), RoundedCornerShape(12.dp))
+              } else {
+                Modifier
+              }
+            )
+            .tactilePress(scaleDown = 0.94f, hapticOnClick = true, onClick = onOpenPageGrid)
+            .padding(horizontal = 10.dp)
+            .semantics {
+              contentDescription = "Page $safePageNum of $notePageCount, open page grid"
+            }
+            .testTag("editor_page_pill"),
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.spacedBy(3.dp)
+        ) {
+          Text(
+            text = "$safePageNum / $notePageCount ▾",
+            style = VeilTextStyles.labelChip.copy(
+              fontWeight = FontWeight.SemiBold,
+              fontFeatureSettings = "tnum"
+            ),
+            color = surfaceInk,
+            maxLines = 1
+          )
+        }
       }
 
       if (musicLabel.isNotBlank()) {

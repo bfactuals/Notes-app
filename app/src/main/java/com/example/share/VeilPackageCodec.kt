@@ -12,10 +12,13 @@ import com.example.data.ChecklistItemData
 import com.example.data.CodeBlockData
 import com.example.data.DoodleBlockData
 import com.example.data.DoodleStrokeData
+import com.example.data.ImagePanData
+import com.example.data.NoteBodyBlock
 import com.example.data.NoteEntity
 import com.example.data.NoteExtrasCodec
 import com.example.data.NoteExtrasData
 import com.example.data.NoteMusicData
+import com.example.data.NotePageData
 import com.example.data.ProUnlockManager
 import com.example.data.RichSpanData
 import com.example.data.SavedLinkData
@@ -236,6 +239,14 @@ object VeilPackageCodec {
       append('\u0000')
       append(extras.doodle?.strokes?.size ?: 0).append(':').append(extras.overlayStrokes.size)
       append(':').append(extras.images.size)
+      if (extras.pages.size >= 2) {
+        append(":pg:").append(extras.pages.size)
+        extras.pages.forEach { pg ->
+          append(':').append(pg.plainText().trim().hashCode())
+            .append(',').append(pg.allDrawStrokesCount())
+            .append(',').append(pg.images.size)
+        }
+      }
       extras.signature?.let { sig ->
         append('\u0000').append("sig:").append(sig.signedAtMs).append(':').append(sig.strokes.size)
       }
@@ -442,6 +453,13 @@ object VeilPackageCodec {
           put("ti", sig.signedTitle)
           put("co", sig.signedContent)
         })
+      }
+      if (extras.pages.size >= 2) {
+        val pgArr = JSONArray()
+        extras.pages.forEach { pg -> pgArr.put(encodePackagePage(pg)) }
+        put("pg", pgArr)
+        val safeLp = extras.lastPageIndex.coerceIn(0, extras.pages.lastIndex)
+        if (safeLp > 0) put("lp", safeLp)
       }
     }
 
@@ -730,6 +748,17 @@ object VeilPackageCodec {
       } else null
     } else null
 
+    val restoredPages = mutableListOf<NotePageData>()
+    obj.optJSONArray("pg")?.let { pgArr ->
+      for (pi in 0 until minOf(pgArr.length(), 100)) {
+        val pObj = pgArr.optJSONObject(pi) ?: continue
+        restoredPages.add(decodePackagePage(context, pObj, pi))
+      }
+    }
+    val restoredLastPage = if (restoredPages.size >= 2) {
+      obj.optInt("lp", 0).coerceIn(0, restoredPages.lastIndex)
+    } else 0
+
     val now = System.currentTimeMillis()
     val extras = NoteExtrasData(
       isChecklistMode = checklist.isNotEmpty(),
@@ -753,7 +782,9 @@ object VeilPackageCodec {
       isViewOnce = isViewOnce,
       sharePacketId = if (isViewOnce) sharePacketId else "",
       preventScreenshot = notePreventSs,
-      signature = restoredSignature
+      signature = restoredSignature,
+      pages = if (restoredPages.size >= 2) restoredPages else emptyList(),
+      lastPageIndex = restoredLastPage
     )
 
     return NoteEntity(
@@ -930,5 +961,376 @@ object VeilPackageCodec {
       )
     }
     return list
+  }
+
+  private fun encodePackagePage(pg: NotePageData): JSONObject = JSONObject().apply {
+    put("id", pg.id)
+    val plain = pg.plainText()
+    if (plain.isNotEmpty()) put("t", plain)
+    if (pg.richSpans.isNotEmpty()) {
+      put("sp", JSONArray().apply {
+        pg.richSpans.forEach { sp ->
+          if (sp.end > sp.start) put(JSONObject().put("s", sp.start).put("e", sp.end).put("t", sp.style))
+        }
+      })
+    }
+    if (pg.lineHeadings.isNotEmpty()) {
+      put("hd", JSONObject().apply {
+        pg.lineHeadings.forEach { (line, lvl) -> if (lvl == 1 || lvl == 2) put(line.toString(), lvl) }
+      })
+    }
+    pg.doodle?.let { dd ->
+      put("dd", JSONObject().apply {
+        put("h", dd.heightDp.toDouble())
+        put("w", dd.widthFraction.toDouble())
+        put("fp", dd.isFullPage)
+        if (dd.aspectRatio > 0f) put("ar", dd.aspectRatio.toDouble())
+        if (dd.isFrameless) put("fl", true)
+        put("s", encodeStrokes(dd.strokes))
+      })
+    }
+    if (pg.overlayStrokes.isNotEmpty()) put("ov", encodeStrokes(pg.overlayStrokes))
+
+    val imgIndexByPath = HashMap<String, Int>()
+    val allPageImgs = (pg.images + pg.bodyBlocks.filterIsInstance<NoteBodyBlock.ImageBlock>().map { it.imagePath })
+      .distinct().take(MAX_IMAGE_COUNT)
+    if (allPageImgs.isNotEmpty()) {
+      val imgArr = JSONArray()
+      allPageImgs.forEach { path ->
+        val compressed = compressImageFileToJpeg(path) ?: return@forEach
+        val idx = imgArr.length()
+        imgIndexByPath[path] = idx
+        imgArr.put(JSONObject().apply {
+          put("b64", Base64.encodeToString(compressed, Base64.NO_WRAP))
+          if (pg.imageFitModes.contains(path)) put("fit", true)
+          pg.imageCropBiases[path]?.takeIf { it != 0f }?.let { put("bias", it.coerceIn(-1f, 1f).toDouble()) }
+          pg.imagePans[path]?.takeIf { !it.isDefault }?.let { pan ->
+            put("px", pan.panOffsetX.coerceIn(-2f, 2f).toDouble())
+            put("py", pan.panOffsetY.coerceIn(-2f, 2f).toDouble())
+            put("ps", pan.panScale.coerceIn(1f, 4f).toDouble())
+            if (pan.biasX != 0f) put("bx", pan.biasX.coerceIn(-1f, 1f).toDouble())
+          }
+        })
+      }
+      if (imgArr.length() > 0) put("imgs", imgArr)
+    }
+
+    val vnIndexByPath = HashMap<String, Int>()
+    val allPageVoices = (pg.voiceNotes + pg.bodyBlocks.filterIsInstance<NoteBodyBlock.VoiceBlock>().map { it.voiceNote })
+      .distinctBy { it.filePath }.take(MAX_VOICE_NOTE_COUNT)
+    if (allPageVoices.isNotEmpty()) {
+      val vnArr = JSONArray()
+      allPageVoices.forEach { vn ->
+        val rawAudio = CryptoVaultManager.readMediaBytes(null, vn.filePath) ?: return@forEach
+        if (rawAudio.size in 256..MAX_SINGLE_VOICE_BYTES) {
+          vnIndexByPath[vn.filePath] = vnArr.length()
+          vnArr.put(JSONObject().apply {
+            put("id", vn.id)
+            put("d", vn.durationMs.coerceAtLeast(1_000L))
+            put("ts", vn.createdAt)
+            put("b64", Base64.encodeToString(rawAudio, Base64.NO_WRAP))
+          })
+        }
+      }
+      if (vnArr.length() > 0) put("vn", vnArr)
+    }
+
+    if (pg.codeBlocks.isNotEmpty()) {
+      put("cb", JSONArray().apply {
+        pg.codeBlocks.forEach { cb -> if (cb.text.isNotBlank()) put(JSONObject().put("id", cb.id).put("t", cb.text)) }
+      })
+    }
+
+    val scIndexById = HashMap<Long, Int>()
+    val allPageSc = (pg.scratchCards + pg.bodyBlocks.filterIsInstance<NoteBodyBlock.ScratchBlock>().map { it.scratchCard })
+      .distinctBy { it.id }
+    if (allPageSc.isNotEmpty()) {
+      val scArr = JSONArray()
+      allPageSc.forEach { sc ->
+        if (!sc.hasContent()) return@forEach
+        scIndexById[sc.id] = scArr.length()
+        scArr.put(JSONObject().apply {
+          put("id", sc.id)
+          put("ct", sc.contentType.ifBlank { "text" })
+          if (sc.secretText.isNotBlank()) put("t", sc.secretText)
+          put("r", if (sc.timerSeconds > 0) false else sc.isRevealed)
+          if (sc.timerSeconds > 0) put("ts", sc.timerSeconds.coerceIn(0, 604_800))
+          if (sc.preventScreenshot || sc.timerSeconds > 0) put("ps", true)
+          if (sc.contentType == "image" && sc.imagePath.isNotBlank()) {
+            compressImageFileToJpeg(sc.imagePath)?.let { put("b64", Base64.encodeToString(it, Base64.NO_WRAP)) }
+          }
+          if (sc.contentType == "draw" && sc.strokes.isNotEmpty()) put("s", encodeStrokes(sc.strokes))
+        })
+      }
+      if (scArr.length() > 0) put("sc", scArr)
+    }
+
+    if (pg.bodyBlocks.isNotEmpty()) {
+      val blkArr = JSONArray()
+      pg.bodyBlocks.forEach { block ->
+        when (block) {
+          is NoteBodyBlock.TextBlock -> blkArr.put(JSONObject().apply {
+            put("tp", "text"); put("id", block.id); put("t", block.text)
+            if (block.richSpans.isNotEmpty()) {
+              put("sp", JSONArray().apply {
+                block.richSpans.forEach { sp ->
+                  if (sp.end > sp.start) put(JSONObject().put("s", sp.start).put("e", sp.end).put("t", sp.style))
+                }
+              })
+            }
+            if (block.lineHeadings.isNotEmpty()) {
+              put("hd", JSONObject().apply {
+                block.lineHeadings.forEach { (l, lv) -> if (lv == 1 || lv == 2) put(l.toString(), lv) }
+              })
+            }
+          })
+          is NoteBodyBlock.ImageBlock -> {
+            val idx = imgIndexByPath[block.imagePath]
+            if (idx != null) {
+              blkArr.put(JSONObject().apply {
+                put("tp", "image"); put("id", block.id); put("idx", idx); put("h", block.heightDp.coerceIn(120f, 520f).toDouble())
+              })
+            }
+          }
+          is NoteBodyBlock.DrawBlock -> blkArr.put(JSONObject().apply {
+            put("tp", "draw"); put("id", block.id)
+            put("h", block.heightDp.coerceIn(120f, 520f).toDouble())
+            put("w", block.widthFraction.coerceIn(0.45f, 1f).toDouble())
+            if (block.aspectRatio > 0f) put("ar", block.aspectRatio.toDouble())
+            if (block.isFrameless) put("fl", true)
+            put("s", encodeStrokes(block.strokes))
+          })
+          is NoteBodyBlock.VoiceBlock -> {
+            val idx = vnIndexByPath[block.voiceNote.filePath]
+            if (idx != null) {
+              blkArr.put(JSONObject().apply { put("tp", "voice"); put("id", block.id); put("idx", idx) })
+            }
+          }
+          is NoteBodyBlock.CodeBlock -> if (block.codeBlock.text.isNotBlank()) {
+            blkArr.put(JSONObject().apply {
+              put("tp", "code"); put("id", block.id); put("cid", block.codeBlock.id); put("t", block.codeBlock.text)
+            })
+          }
+          is NoteBodyBlock.ScratchBlock -> {
+            val idx = scIndexById[block.scratchCard.id]
+            if (idx != null) {
+              blkArr.put(JSONObject().apply { put("tp", "scratch"); put("id", block.id); put("idx", idx) })
+            }
+          }
+        }
+      }
+      if (blkArr.length() > 0) put("blk", blkArr)
+    }
+  }
+
+  private fun decodePackagePage(context: Context, o: JSONObject, pageIdx: Int): NotePageData {
+    val text = o.optString("t", "").take(250_000)
+    val richSpans = mutableListOf<RichSpanData>()
+    o.optJSONArray("sp")?.let { arr ->
+      for (i in 0 until minOf(arr.length(), 2000)) {
+        val sp = arr.optJSONObject(i) ?: continue
+        val s = sp.optInt("s", 0); val e = sp.optInt("e", 0); val st = sp.optString("t", "")
+        if (e > s && st.isNotEmpty()) richSpans.add(RichSpanData(s, e, st))
+      }
+    }
+    val lineHeadings = mutableMapOf<Int, Int>()
+    o.optJSONObject("hd")?.let { hObj ->
+      val keys = hObj.keys()
+      while (keys.hasNext()) {
+        val k = keys.next(); val l = k.toIntOrNull(); val lv = hObj.optInt(k, 0)
+        if (l != null && (lv == 1 || lv == 2)) lineHeadings[l] = lv
+      }
+    }
+    val ddObj = o.optJSONObject("dd")
+    val doodle = if (ddObj != null) {
+      DoodleBlockData(
+        strokes = decodeStrokes(ddObj.optJSONArray("s")),
+        heightDp = ddObj.optDouble("h", 160.0).toFloat().coerceIn(100f, 520f),
+        widthFraction = ddObj.optDouble("w", 1.0).toFloat().coerceIn(0.45f, 1f),
+        isFullPage = ddObj.optBoolean("fp", false),
+        aspectRatio = ddObj.optDouble("ar", 0.0).toFloat().coerceIn(0f, 4f),
+        isFrameless = ddObj.optBoolean("fl", false)
+      )
+    } else null
+    val overlayStrokes = decodeStrokes(o.optJSONArray("ov"))
+
+    val imgs = mutableListOf<String>()
+    val fitModes = mutableSetOf<String>()
+    val cropBiases = mutableMapOf<String, Float>()
+    val pans = mutableMapOf<String, ImagePanData>()
+    o.optJSONArray("imgs")?.let { arr ->
+      val destDir = File(context.filesDir, "note_images").apply { if (!exists()) mkdirs() }
+      val ts = System.currentTimeMillis()
+      for (i in 0 until minOf(arr.length(), MAX_IMAGE_COUNT)) {
+        val imgObj = arr.optJSONObject(i) ?: continue
+        val b64 = imgObj.optString("b64", "")
+        if (b64.isBlank()) continue
+        val imgBytes = runCatching { Base64.decode(b64, Base64.DEFAULT) }.getOrNull() ?: continue
+        if (imgBytes.isEmpty() || imgBytes.size > MAX_SINGLE_IMAGE_DECODED_BYTES) continue
+        if (!isSafeImageBytes(imgBytes)) throw IllegalArgumentException(UNSAFE_ERROR)
+        val ext = detectSafeImageExtension(imgBytes)
+        val outFile = File(destDir, "veil_pg${pageIdx}_${ts}_${i}_${UUID.randomUUID().toString().take(5)}.$ext")
+        FileOutputStream(outFile).use { it.write(imgBytes) }
+        val path = outFile.absolutePath
+        imgs.add(path)
+        if (imgObj.optBoolean("fit", false)) fitModes.add(path)
+        if (imgObj.has("bias")) cropBiases[path] = imgObj.optDouble("bias", 0.0).toFloat().coerceIn(-1f, 1f)
+        if (imgObj.has("px") || imgObj.has("py") || imgObj.has("ps") || imgObj.has("bx")) {
+          pans[path] = ImagePanData(
+            panOffsetX = imgObj.optDouble("px", 0.0).toFloat().coerceIn(-2f, 2f),
+            panOffsetY = imgObj.optDouble("py", 0.0).toFloat().coerceIn(-2f, 2f),
+            panScale = imgObj.optDouble("ps", 1.0).toFloat().coerceIn(1f, 4f),
+            biasX = imgObj.optDouble("bx", 0.0).toFloat().coerceIn(-1f, 1f)
+          )
+        }
+      }
+    }
+
+    val voices = mutableListOf<VoiceNoteData>()
+    o.optJSONArray("vn")?.let { arr ->
+      val voiceDir = File(context.filesDir, "note_voice").apply { if (!exists()) mkdirs() }
+      val ts = System.currentTimeMillis()
+      for (i in 0 until minOf(arr.length(), MAX_VOICE_NOTE_COUNT)) {
+        val vObj = arr.optJSONObject(i) ?: continue
+        val b64 = vObj.optString("b64", "")
+        if (b64.isBlank()) continue
+        val vBytes = runCatching { Base64.decode(b64, Base64.DEFAULT) }.getOrNull() ?: continue
+        if (vBytes.size < 256 || vBytes.size > MAX_SINGLE_VOICE_BYTES) continue
+        rejectDangerousSignatures(vBytes)
+        val outFile = File(voiceDir, "veil_pgv${pageIdx}_${ts}_${i}_${UUID.randomUUID().toString().take(5)}.m4a")
+        FileOutputStream(outFile).use { it.write(vBytes) }
+        voices.add(
+          VoiceNoteData(
+            id = vObj.optLong("id", ts + i),
+            filePath = outFile.absolutePath,
+            durationMs = vObj.optLong("d", 1_000L).coerceAtLeast(1_000L),
+            createdAt = vObj.optLong("ts", ts)
+          )
+        )
+      }
+    }
+
+    val cbs = mutableListOf<CodeBlockData>()
+    o.optJSONArray("cb")?.let { arr ->
+      for (i in 0 until minOf(arr.length(), 100)) {
+        val co = arr.optJSONObject(i) ?: continue
+        val ct = co.optString("t", "")
+        if (ct.isNotBlank()) cbs.add(CodeBlockData(id = co.optLong("id", i + 1L), text = ct))
+      }
+    }
+
+    val scs = mutableListOf<ScratchCardData>()
+    o.optJSONArray("sc")?.let { arr ->
+      val scImgDir = File(context.filesDir, "note_images").apply { if (!exists()) mkdirs() }
+      val tsNow = System.currentTimeMillis()
+      for (i in 0 until minOf(arr.length(), 40)) {
+        val so = arr.optJSONObject(i) ?: continue
+        val ct = so.optString("ct", "text").ifBlank { "text" }
+        val t = so.optString("t", "").take(2_000)
+        val timerSec = so.optInt("ts", 0).coerceIn(0, 604_800)
+        val scPs = so.optBoolean("ps", false) || timerSec > 0
+        val strokes = decodeStrokes(so.optJSONArray("s"))
+        var restoredImg = ""
+        if (ct == "image") {
+          val b64 = so.optString("b64", "")
+          if (b64.isNotBlank()) {
+            val imgBytes = runCatching { Base64.decode(b64, Base64.DEFAULT) }.getOrNull()
+            if (imgBytes != null && imgBytes.isNotEmpty() && imgBytes.size <= MAX_SINGLE_IMAGE_DECODED_BYTES) {
+              if (!isSafeImageBytes(imgBytes)) throw IllegalArgumentException(UNSAFE_ERROR)
+              val ext = detectSafeImageExtension(imgBytes)
+              val outFile = File(scImgDir, "veil_pgsc${pageIdx}_${tsNow}_${i}_${UUID.randomUUID().toString().take(5)}.$ext")
+              FileOutputStream(outFile).use { it.write(imgBytes) }
+              restoredImg = outFile.absolutePath
+            }
+          }
+        }
+        val card = ScratchCardData(
+          id = so.optLong("id", (i + 1).toLong()),
+          secretText = t,
+          isRevealed = if (timerSec > 0) false else so.optBoolean("r", false),
+          contentType = ct,
+          imagePath = restoredImg,
+          strokes = strokes,
+          timerSeconds = timerSec,
+          preventScreenshot = scPs
+        )
+        if (card.hasContent()) scs.add(card)
+      }
+    }
+
+    val bodyBlocks = mutableListOf<NoteBodyBlock>()
+    o.optJSONArray("blk")?.let { arr ->
+      for (i in 0 until minOf(arr.length(), 1000)) {
+        val b = arr.optJSONObject(i) ?: continue
+        val bid = b.optLong("id", (pageIdx * 1000L) + i + 1L)
+        when (b.optString("tp", "")) {
+          "text" -> {
+            val bSpans = mutableListOf<RichSpanData>()
+            b.optJSONArray("sp")?.let { sArr ->
+              for (si in 0 until minOf(sArr.length(), 2000)) {
+                val so = sArr.optJSONObject(si) ?: continue
+                val s = so.optInt("s", 0); val e = so.optInt("e", 0); val st = so.optString("t", "")
+                if (e > s && st.isNotEmpty()) bSpans.add(RichSpanData(s, e, st))
+              }
+            }
+            val bHeadings = mutableMapOf<Int, Int>()
+            b.optJSONObject("hd")?.let { hObj ->
+              val keys = hObj.keys()
+              while (keys.hasNext()) {
+                val k = keys.next(); val l = k.toIntOrNull(); val lv = hObj.optInt(k, 0)
+                if (l != null && (lv == 1 || lv == 2)) bHeadings[l] = lv
+              }
+            }
+            bodyBlocks.add(NoteBodyBlock.TextBlock(id = bid, text = b.optString("t", ""), richSpans = bSpans, lineHeadings = bHeadings))
+          }
+          "image" -> {
+            val idx = b.optInt("idx", -1)
+            val path = imgs.getOrNull(idx)
+            if (!path.isNullOrBlank()) {
+              bodyBlocks.add(NoteBodyBlock.ImageBlock(id = bid, imagePath = path, heightDp = b.optDouble("h", 190.0).toFloat().coerceIn(120f, 520f)))
+            }
+          }
+          "draw" -> bodyBlocks.add(
+            NoteBodyBlock.DrawBlock(
+              id = bid,
+              strokes = decodeStrokes(b.optJSONArray("s")),
+              heightDp = b.optDouble("h", 180.0).toFloat().coerceIn(120f, 520f),
+              widthFraction = b.optDouble("w", 1.0).toFloat().coerceIn(0.45f, 1f),
+              aspectRatio = b.optDouble("ar", 0.0).toFloat().coerceIn(0f, 4f),
+              isFrameless = b.optBoolean("fl", false)
+            )
+          )
+          "voice" -> {
+            val vn = voices.getOrNull(b.optInt("idx", -1))
+            if (vn != null) bodyBlocks.add(NoteBodyBlock.VoiceBlock(id = bid, voiceNote = vn))
+          }
+          "code" -> {
+            val ct = b.optString("t", "")
+            if (ct.isNotBlank()) bodyBlocks.add(NoteBodyBlock.CodeBlock(id = bid, codeBlock = CodeBlockData(id = b.optLong("cid", bid), text = ct)))
+          }
+          "scratch" -> {
+            val sc = scs.getOrNull(b.optInt("idx", -1))
+            if (sc != null) bodyBlocks.add(NoteBodyBlock.ScratchBlock(id = bid, scratchCard = sc))
+          }
+        }
+      }
+    }
+
+    return NotePageData(
+      id = o.optLong("id", (pageIdx + 1).toLong()),
+      text = text,
+      richSpans = richSpans,
+      lineHeadings = lineHeadings,
+      bodyBlocks = bodyBlocks,
+      overlayStrokes = overlayStrokes,
+      doodle = doodle,
+      images = imgs,
+      imageFitModes = fitModes,
+      imageCropBiases = cropBiases,
+      imagePans = pans,
+      codeBlocks = cbs,
+      scratchCards = scs,
+      voiceNotes = voices
+    )
   }
 }
