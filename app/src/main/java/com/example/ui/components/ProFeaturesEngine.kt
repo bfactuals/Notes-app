@@ -12,7 +12,8 @@ import java.util.Locale
 import kotlin.math.abs
 
 enum class NoteSmartCategory(val label: String) {
-  ALL("Notes"),
+  ALL("All"),
+  RECEIVED("Received"),
   LINKS("Links"),
   EXPENSES("Expenses"),
   CHECKLISTS("Checklists"),
@@ -31,9 +32,14 @@ fun matchesSmartCategory(
   extras: NoteExtrasData,
   category: NoteSmartCategory
 ): Boolean {
+  if (category == NoteSmartCategory.RECEIVED) {
+    return extras.isReceivedNote
+  }
+  if (extras.isReceivedNote) return false
   val isLink = note.isEffectiveLinkCard(extras)
   return when (category) {
     NoteSmartCategory.ALL -> !isLink
+    NoteSmartCategory.RECEIVED -> true
     NoteSmartCategory.LINKS -> isLink
     NoteSmartCategory.EXPENSES -> {
       if (isLink) return false
@@ -55,6 +61,7 @@ fun formatCountdownBadge(expiresAt: Long, nowMs: Long = System.currentTimeMillis
   if (expiresAt <= 0L) return ""
   val remainingMs = expiresAt - nowMs
   if (remainingMs <= 0L) return "Expired"
+  val totalSeconds = (remainingMs / 1000L).coerceAtLeast(1L)
   val totalMinutes = remainingMs / 60_000L
   val totalHours = remainingMs / 3_600_000L
   val totalDays = remainingMs / 86_400_000L
@@ -62,7 +69,7 @@ fun formatCountdownBadge(expiresAt: Long, nowMs: Long = System.currentTimeMillis
     totalDays >= 1L -> "${totalDays}d left"
     totalHours >= 1L -> "${totalHours}h left"
     totalMinutes >= 1L -> "${totalMinutes}m left"
-    else -> "<1m left"
+    else -> "${totalSeconds}s left"
   }
 }
 

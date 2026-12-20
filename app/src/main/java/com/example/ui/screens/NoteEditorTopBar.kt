@@ -77,8 +77,9 @@ fun NoteEditorTopBar(
 ) {
   NoteEditorTopBar(
     noteId = state.effectiveNoteId,
-    isReadOnlyMode = state.isReadOnlyMode || state.isViewOnce,
+    isReadOnlyMode = state.isReadOnlyMode || state.isViewOnce || state.isReceivedProtected,
     isViewOnce = state.isViewOnce,
+    isReceivedProtected = state.isReceivedProtected,
     isAnnotatingOverNote = state.isAnnotatingOverNote,
     hasOverlayStrokes = state.overlayStrokes.isNotEmpty(),
     onClearOverlay = {
@@ -92,7 +93,7 @@ fun NoteEditorTopBar(
       state.persistNote()
     },
     onToggleReadOnlyMode = {
-      if (state.isViewOnce) return@NoteEditorTopBar
+      if (state.isViewOnce || state.isReceivedProtected) return@NoteEditorTopBar
       val nextRead = !state.isReadOnlyMode
       state.isReadOnlyMode = nextRead
       if (nextRead) {
@@ -105,12 +106,12 @@ fun NoteEditorTopBar(
         state.isAnnotatingOverNote = false
       }
     },
-    showTextUndoRedo = !state.isViewOnce && !state.isReadOnlyMode && !state.isAnnotatingOverNote && (state.isBodyFocused || state.textUndoStack.isNotEmpty() || state.textRedoStack.isNotEmpty()),
+    showTextUndoRedo = !state.isViewOnce && !state.isReceivedProtected && !state.isReadOnlyMode && !state.isAnnotatingOverNote && (state.isBodyFocused || state.textUndoStack.isNotEmpty() || state.textRedoStack.isNotEmpty()),
     canUndoText = state.textUndoStack.isNotEmpty(),
     canRedoText = state.textRedoStack.isNotEmpty(),
     onUndoText = { formatting.performTextUndo() },
     onRedoText = { formatting.performTextRedo() },
-    enableSharing = enableSharing && !state.isViewOnce,
+    enableSharing = enableSharing && !state.isViewOnce && !state.isReceivedProtected,
     onShareClick = {
       state.activePanel = ActiveEditorPanel.NONE
       state.showShareSheet = true
@@ -118,7 +119,7 @@ fun NoteEditorTopBar(
     isPinned = state.isPinned,
     onTogglePin = { state.isPinned = !state.isPinned },
     onStealthVaultHold = {
-      if (state.isViewOnce) return@NoteEditorTopBar
+      if (state.isViewOnce || state.isReceivedProtected) return@NoteEditorTopBar
       val nextHidden = !state.isHidden
       state.isHidden = nextHidden
       state.persistNote(overrideHidden = nextHidden)
@@ -160,6 +161,7 @@ fun NoteEditorTopBar(
   noteId: Long,
   isReadOnlyMode: Boolean,
   isViewOnce: Boolean = false,
+  isReceivedProtected: Boolean = false,
   isAnnotatingOverNote: Boolean = false,
   hasOverlayStrokes: Boolean = false,
   onClearOverlay: () -> Unit = {},
@@ -269,9 +271,15 @@ fun NoteEditorTopBar(
           Box(
             modifier = Modifier
               .fillMaxHeight()
-              .tactilePress(scaleDown = 0.96f, hapticOnClick = true) {
-                onOpenMusicPicker()
-              }
+              .then(
+                if (!isReceivedProtected) {
+                  Modifier.tactilePress(scaleDown = 0.96f, hapticOnClick = true) {
+                    onOpenMusicPicker()
+                  }
+                } else {
+                  Modifier
+                }
+              )
               .padding(end = 11.dp)
               .semantics { contentDescription = "Open music settings for $musicLabel" }
               .testTag("editor_topbar_music_title"),
@@ -330,7 +338,7 @@ fun NoteEditorTopBar(
       }
 
       AnimatedVisibility(
-        visible = isReadOnlyMode && !isViewOnce,
+        visible = isReadOnlyMode && !isViewOnce && !isReceivedProtected,
         enter = fadeIn(tween(150)),
         exit = fadeOut(tween(120))
       ) {
@@ -398,7 +406,7 @@ fun NoteEditorTopBar(
         }
       }
 
-      if (enableSharing && !isAnnotatingOverNote && !isViewOnce) {
+      if (enableSharing && !isAnnotatingOverNote && !isViewOnce && !isReceivedProtected) {
         Box(
           modifier = Modifier
             .padding(end = 8.dp)
@@ -414,7 +422,7 @@ fun NoteEditorTopBar(
         }
       }
 
-      if (!isAnnotatingOverNote && !isViewOnce) {
+      if (!isAnnotatingOverNote && !isViewOnce && !isReceivedProtected) {
         val pinShape = RoundedCornerShape(12.dp)
         Box(
           modifier = Modifier
@@ -467,6 +475,9 @@ fun NoteEditorTopBar(
         query = findQuery,
         matchCount = findMatchCount,
         activeIndex = activeFindIndex,
+        surfaceColor = tonalSurfaceColor,
+        contentInk = surfaceInk,
+        mutedInk = surfaceInk.copy(alpha = 0.62f),
         onQueryChange = onFindQueryChange,
         onPrev = onFindPrev,
         onNext = onFindNext,

@@ -51,6 +51,7 @@ fun NoteEditorCodeBlocksSection(
   codeBlocks: List<CodeBlockData>,
   isReadOnlyMode: Boolean,
   allowCopy: Boolean = true,
+  isSensitiveCopy: Boolean = false,
   tonalSurfaceColor: Color = VeilThemeTokens.colors.bg,
   contentInk: Color = VeilThemeTokens.colors.text,
   mutedInk: Color = VeilThemeTokens.colors.muted,
@@ -81,6 +82,7 @@ fun NoteEditorCodeBlocksSection(
         block = block,
         isReadOnlyMode = isReadOnlyMode,
         allowCopy = allowCopy,
+        isSensitiveCopy = isSensitiveCopy,
         tonalSurfaceColor = tonalSurfaceColor,
         contentInk = contentInk,
         mutedInk = mutedInk,
@@ -96,6 +98,7 @@ fun NoteEditorCodeBlocksSection(
 fun NoteEditorLinksSection(
   detectedUrls: List<DetectedUrl>,
   tonalSurfaceColor: Color,
+  allowCopy: Boolean = true,
   onOpenUrl: (String) -> Unit,
   onCopyUrl: (String) -> Unit,
   modifier: Modifier = Modifier
@@ -114,7 +117,7 @@ fun NoteEditorLinksSection(
         modifier = Modifier
           .clip(RoundedCornerShape(14.dp))
           .background(tonalSurfaceColor)
-          .padding(start = 10.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+          .padding(start = 10.dp, end = if (allowCopy) 4.dp else 10.dp, top = 4.dp, bottom = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(6.dp)
       ) {
@@ -139,25 +142,27 @@ fun NoteEditorLinksSection(
           )
         }
 
-        Box(
-          modifier = Modifier
-            .width(1.dp)
-            .height(16.dp)
-            .background(colors.muted.copy(alpha = 0.25f))
-        )
+        if (allowCopy) {
+          Box(
+            modifier = Modifier
+              .width(1.dp)
+              .height(16.dp)
+              .background(colors.muted.copy(alpha = 0.25f))
+          )
 
-        Box(
-          modifier = Modifier
-            .size(28.dp)
-            .clip(CircleShape)
-            .tactilePress(scaleDown = 0.88f, hapticOnClick = true, role = Role.Button) {
-              onCopyUrl(link.launchUrl)
-            }
-            .semantics { contentDescription = "Copy link ${link.displayText}" }
-            .testTag("copy_link_button_${link.launchUrl.hashCode()}"),
-          contentAlignment = Alignment.Center
-        ) {
-          VeilIcons.CopyOutline(tint = colors.accent, size = 14.dp)
+          Box(
+            modifier = Modifier
+              .size(28.dp)
+              .clip(CircleShape)
+              .tactilePress(scaleDown = 0.88f, hapticOnClick = true, role = Role.Button) {
+                onCopyUrl(link.launchUrl)
+              }
+              .semantics { contentDescription = "Copy link ${link.displayText}" }
+              .testTag("copy_link_button_${link.launchUrl.hashCode()}"),
+            contentAlignment = Alignment.Center
+          ) {
+            VeilIcons.CopyOutline(tint = colors.accent, size = 14.dp)
+          }
         }
       }
     }

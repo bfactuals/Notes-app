@@ -28,6 +28,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -38,6 +39,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.window.DialogWindowProvider
+import androidx.core.view.WindowCompat
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import com.example.data.NormalizedCropRect
@@ -91,25 +94,31 @@ fun ImagePreviewCropScreen(
     onDismissRequest = { if (!isInserting) onDismiss() },
     properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)
   ) {
+    val view = LocalView.current
+    SideEffect {
+      (view.parent as? DialogWindowProvider)?.window?.let { win ->
+        WindowCompat.setDecorFitsSystemWindows(win, false)
+      }
+    }
     Column(
       modifier = Modifier
         .fillMaxSize()
         .background(Color(0xFF0A0A0F))
-        .statusBarsPadding()
-        .navigationBarsPadding()
         .testTag("image_preview_crop_screen")
     ) {
       // Top Controls Bar
       Row(
         modifier = Modifier
           .fillMaxWidth()
+          .statusBarsPadding()
+          .displayCutoutPadding()
           .padding(horizontal = 14.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween
       ) {
         Box(
           modifier = Modifier
-            .size(44.dp)
+            .size(48.dp)
             .clip(CircleShape)
             .background(Color.White.copy(alpha = 0.12f))
             .tactilePress(scaleDown = 0.90f, hapticOnClick = true, enabled = !isInserting, role = Role.Button) {
@@ -214,6 +223,8 @@ fun ImagePreviewCropScreen(
         modifier = Modifier
           .fillMaxWidth()
           .background(Color(0xFF12121B))
+          .navigationBarsPadding()
+          .displayCutoutPadding()
           .padding(horizontal = 16.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)
       ) {
@@ -312,24 +323,30 @@ fun ExistingImageCropDialog(
     onDismissRequest = { if (!isSaving) onDismiss() },
     properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)
   ) {
+    val view = LocalView.current
+    SideEffect {
+      (view.parent as? DialogWindowProvider)?.window?.let { win ->
+        WindowCompat.setDecorFitsSystemWindows(win, false)
+      }
+    }
     Column(
       modifier = Modifier
         .fillMaxSize()
         .background(Color(0xFF0A0A0F))
-        .statusBarsPadding()
-        .navigationBarsPadding()
         .testTag("existing_image_crop_screen")
     ) {
       Row(
         modifier = Modifier
           .fillMaxWidth()
+          .statusBarsPadding()
+          .displayCutoutPadding()
           .padding(horizontal = 14.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween
       ) {
         Box(
           modifier = Modifier
-            .size(44.dp)
+            .size(48.dp)
             .clip(CircleShape)
             .background(Color.White.copy(alpha = 0.12f))
             .tactilePress(scaleDown = 0.90f, hapticOnClick = true, enabled = !isSaving, role = Role.Button) {
@@ -348,7 +365,7 @@ fun ExistingImageCropDialog(
 
         Box(
           modifier = Modifier
-            .heightIn(min = 40.dp)
+            .heightIn(min = 44.dp)
             .clip(RoundedCornerShape(18.dp))
             .background(colors.accent)
             .tactilePress(scaleDown = 0.94f, hapticOnClick = true, enabled = !isSaving, role = Role.Button) {
@@ -374,6 +391,8 @@ fun ExistingImageCropDialog(
         modifier = Modifier
           .weight(1f)
           .fillMaxWidth()
+          .navigationBarsPadding()
+          .displayCutoutPadding()
           .padding(14.dp),
         contentAlignment = Alignment.Center
       ) {

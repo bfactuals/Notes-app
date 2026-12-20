@@ -5,6 +5,7 @@ import android.graphics.BitmapFactory
 import android.graphics.Matrix
 import android.graphics.RectF
 import android.media.ExifInterface
+import com.example.backup.CryptoVaultManager
 import com.google.mlkit.vision.common.InputImage
 import com.google.mlkit.vision.text.TextRecognition
 import com.google.mlkit.vision.text.latin.TextRecognizerOptions
@@ -27,7 +28,7 @@ object ImageOcrHelper {
   suspend fun extractOcrLinesFromFile(imagePath: String): Result<NoteImageHelper.OcrImageResult> =
     withContext(Dispatchers.Default) {
       runCatching {
-        val file = File(imagePath)
+        val file = File(CryptoVaultManager.resolveReadablePath(imagePath))
         require(file.exists() && file.length() > 0L) { "Image file not found" }
 
         val uprightBitmap = decodeUprightBitmap(file, MAX_OCR_EDGE_PX)

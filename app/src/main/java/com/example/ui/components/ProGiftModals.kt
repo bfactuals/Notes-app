@@ -20,6 +20,9 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.*
@@ -27,6 +30,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
@@ -67,6 +71,7 @@ import kotlin.random.Random
 @Composable
 fun ProGiftModalDialog(
   downloadUrl: String = "${SocialLinksConfig.DEFAULT_GITHUB_REPO}/releases/latest",
+  onRedeemPromoCode: (String) -> Boolean = { false },
   onClaim: () -> Unit,
   onDismiss: (wasClaimed: Boolean) -> Unit
 ) {
@@ -77,16 +82,19 @@ fun ProGiftModalDialog(
 
   var isClaimed by remember { mutableStateOf(false) }
   var celebrationTrigger by remember { mutableIntStateOf(0) }
+  var promoCodeInput by remember { mutableStateOf("") }
+  var promoError by remember { mutableStateOf<String?>(null) }
+  var isPromoFieldFocused by remember { mutableStateOf(false) }
   val countdownProgress = remember { Animatable(1f) }
 
-  LaunchedEffect(isClaimed) {
-    if (!isClaimed) {
+  LaunchedEffect(isClaimed, isPromoFieldFocused, promoCodeInput.isNotEmpty()) {
+    if (!isClaimed && !isPromoFieldFocused && promoCodeInput.isEmpty()) {
       countdownProgress.snapTo(1f)
       countdownProgress.animateTo(
         targetValue = 0f,
         animationSpec = tween(durationMillis = 7_000, easing = LinearEasing)
       )
-      if (!isClaimed) {
+      if (!isClaimed && !isPromoFieldFocused && promoCodeInput.isEmpty()) {
         onDismiss(false)
       }
     }
@@ -222,6 +230,81 @@ fun ProGiftModalDialog(
                 style = VeilTextStyles.cardTitle.copy(fontSize = 15.5.sp, fontWeight = FontWeight.SemiBold),
                 color = colors.onAccent
               )
+            }
+
+            // Manual promo code input + Apply
+            Column(
+              modifier = Modifier.fillMaxWidth(),
+              verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+              Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+              ) {
+                OutlinedTextField(
+                  value = promoCodeInput,
+                  onValueChange = {
+                    promoCodeInput = it.take(48)
+                    promoError = null
+                  },
+                  singleLine = true,
+                  placeholder = {
+                    Text(
+                      text = "Enter Promo Code",
+                      style = VeilTextStyles.meta.copy(fontSize = 13.sp),
+                      color = colors.muted
+                    )
+                  },
+                  textStyle = VeilTextStyles.cardBody.copy(fontSize = 13.5.sp, color = colors.text),
+                  shape = RoundedCornerShape(14.dp),
+                  colors = OutlinedTextFieldDefaults.colors(
+                    focusedBorderColor = colors.accent,
+                    unfocusedBorderColor = colors.hiddenBorder.copy(alpha = 0.35f),
+                    focusedTextColor = colors.text,
+                    unfocusedTextColor = colors.text,
+                    cursorColor = colors.accent
+                  ),
+                  modifier = Modifier
+                    .weight(1f)
+                    .onFocusChanged { isPromoFieldFocused = it.isFocused }
+                    .testTag("pro_gift_promo_input")
+                )
+                Box(
+                  modifier = Modifier
+                    .height(48.dp)
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(colors.accentSoft)
+                    .border(1.dp, colors.accent.copy(alpha = 0.38f), RoundedCornerShape(14.dp))
+                    .tactilePress(scaleDown = 0.95f, hapticOnClick = true, role = Role.Button) {
+                      if (onRedeemPromoCode(promoCodeInput)) {
+                        promoError = null
+                        isClaimed = true
+                        celebrationTrigger += 1
+                        onClaim()
+                      } else {
+                        promoError = "Invalid promo code"
+                      }
+                    }
+                    .padding(horizontal = 16.dp)
+                    .testTag("pro_gift_promo_apply_button"),
+                  contentAlignment = Alignment.Center
+                ) {
+                  Text(
+                    text = "Apply",
+                    style = VeilTextStyles.labelChip.copy(fontSize = 13.sp, fontWeight = FontWeight.SemiBold),
+                    color = colors.accent
+                  )
+                }
+              }
+              if (promoError != null) {
+                Text(
+                  text = promoError!!,
+                  style = VeilTextStyles.meta.copy(fontSize = 11.5.sp),
+                  color = MaterialTheme.colorScheme.error,
+                  modifier = Modifier.padding(start = 4.dp)
+                )
+              }
             }
 
             TextButton(

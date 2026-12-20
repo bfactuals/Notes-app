@@ -45,7 +45,8 @@ fun rememberNoteEditorMediaController(
   onOpenVoiceRecorder: () -> Unit = {},
   onImagesPickedForPreview: (List<android.net.Uri>) -> Unit = {},
   onImagesAdded: (List<String>) -> Unit,
-  onSetReminderTime: (Long) -> Unit
+  onSetReminderTime: (Long) -> Unit,
+  onExternalPickerLaunch: () -> Unit = {}
 ): NoteEditorMediaController {
   var pendingCameraFile by remember { mutableStateOf<File?>(null) }
   var pendingReminderTs by remember { mutableStateOf<Long?>(null) }
@@ -57,6 +58,7 @@ fun rememberNoteEditorMediaController(
   val latestOnOpenVoiceRecorder by rememberUpdatedState(onOpenVoiceRecorder)
   val latestOnImagesPickedForPreview by rememberUpdatedState(onImagesPickedForPreview)
   val latestOnImagesAdded by rememberUpdatedState(onImagesAdded)
+  val latestOnExternalPickerLaunch by rememberUpdatedState(onExternalPickerLaunch)
 
   val pickImagesLauncher = rememberLauncherForActivityResult(
     contract = ActivityResultContracts.PickMultipleVisualMedia(maxItems = 10)
@@ -88,6 +90,7 @@ fun rememberNoteEditorMediaController(
     runCatching {
       val (file, uri) = NoteImageHelper.createCameraImageFile(context)
       pendingCameraFile = file
+      latestOnExternalPickerLaunch()
       takePictureLauncher.launch(uri)
     }.onFailure {
       scope.launch {
@@ -140,6 +143,7 @@ fun rememberNoteEditorMediaController(
       putExtra(RecognizerIntent.EXTRA_PROMPT, "Speak your note")
     }
     runCatching {
+      latestOnExternalPickerLaunch()
       speechLauncher.launch(intent)
     }.onFailure {
       scope.launch {
@@ -235,6 +239,7 @@ fun rememberNoteEditorMediaController(
   return remember {
     NoteEditorMediaController(
       pickImages = {
+        latestOnExternalPickerLaunch()
         pickImagesLauncher.launch(
           PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
         )

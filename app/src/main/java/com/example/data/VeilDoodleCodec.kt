@@ -29,7 +29,7 @@ data class CodeBlockData(
 
 /**
  * Secret Scratch-to-Reveal foil card stored inside a note.
- * Supports Text, Image, and Drawing content with optional silent self-destruct timerSeconds (0, 10, 15, 30).
+ * Supports Text, Image, and Drawing content with optional silent self-destruct timerSeconds (0..604,800s / 7 days).
  */
 data class ScratchCardData(
   val id: Long,
@@ -38,7 +38,8 @@ data class ScratchCardData(
   val contentType: String = "text", // "text", "image", "draw"
   val imagePath: String = "",
   val strokes: List<DoodleStrokeData> = emptyList(),
-  val timerSeconds: Int = 0 // 0 = Off, 10, 15, 30
+  val timerSeconds: Int = 0, // 0 = Off, up to 604,800s (7 days)
+  val preventScreenshot: Boolean = false
 ) {
   fun hasContent(): Boolean = when (contentType) {
     "image" -> imagePath.isNotBlank()
@@ -109,6 +110,16 @@ data class DoodleBlockData(
   val isFrameless: Boolean = false
 )
 
+data class ImagePanData(
+  val panOffsetX: Float = 0f,
+  val panOffsetY: Float = 0f,
+  val panScale: Float = 1f,
+  val biasX: Float = 0f
+) {
+  val isDefault: Boolean
+    get() = panOffsetX == 0f && panOffsetY == 0f && panScale <= 1.001f && biasX == 0f
+}
+
 data class NoteExtrasData(
   val isChecklistMode: Boolean = false,
   val checklist: List<ChecklistItemData> = emptyList(),
@@ -127,13 +138,46 @@ data class NoteExtrasData(
   val overlayStrokes: List<DoodleStrokeData> = emptyList(),
   val imageFitModes: Set<String> = emptySet(),
   val imageCropBiases: Map<String, Float> = emptyMap(),
+  val imagePans: Map<String, ImagePanData> = emptyMap(),
   val bodyBlocks: List<NoteBodyBlock> = emptyList(),
   val voiceNotes: List<VoiceNoteData> = emptyList(),
   val attachedMusic: NoteMusicData? = null,
   val scratchCards: List<ScratchCardData> = emptyList(),
   val isViewOnce: Boolean = false,
-  val sharePacketId: String = ""
+  val sharePacketId: String = "",
+  val preventScreenshot: Boolean = false,
+  val isReceivedNote: Boolean = false,
+  val receivedAtMs: Long = 0L,
+  val signature: NoteSignatureData? = null
 )
+
+data class NoteSignatureData(
+  val strokes: List<DoodleStrokeData>,
+  val signedAtMs: Long,
+  val signedTitle: String,
+  val signedContent: String
+) {
+  fun isModifiedAgainst(currentTitle: String, currentContent: String): Boolean {
+    return signedTitle != currentTitle || signedContent != currentContent
+  }
+}
+
+fun hasNoteScreenshotProtection(extras: NoteExtrasData): Boolean {
+  return extras.preventScreenshot ||
+    extras.expiresAt > 0L ||
+    extras.isViewOnce ||
+    extras.scratchCards.any { it.timerSeconds > 0 || it.preventScreenshot }
+}
+
+fun isReceivedProtectedNote(note: NoteEntity?, extras: NoteExtrasData): Boolean {
+  if (!extras.isReceivedNote) return false
+  return (note?.isHidden == true) ||
+    extras.isBiometricLocked ||
+    extras.expiresAt > 0L ||
+    extras.preventScreenshot ||
+    extras.isViewOnce ||
+    extras.scratchCards.any { it.timerSeconds > 0 || it.preventScreenshot }
+}
 
 object NoteExtrasCodec {
   fun encode(extras: NoteExtrasData): String {
@@ -154,12 +198,17 @@ object NoteExtrasCodec {
       extras.overlayStrokes.isEmpty() &&
       extras.imageFitModes.isEmpty() &&
       extras.imageCropBiases.isEmpty() &&
+      extras.imagePans.values.all { it.isDefault } &&
       extras.bodyBlocks.isEmpty() &&
       extras.voiceNotes.isEmpty() &&
       extras.attachedMusic == null &&
       extras.scratchCards.isEmpty() &&
       !extras.isViewOnce &&
-      extras.sharePacketId.isBlank()
+      extras.sharePacketId.isBlank() &&
+      !extras.preventScreenshot &&
+      !extras.isReceivedNote &&
+      extras.receivedAtMs <= 0L &&
+      extras.signature == null
     ) {
       return ""
     }
@@ -193,6 +242,15 @@ object NoteExtrasCodec {
     if (extras.sharePacketId.isNotBlank()) {
       root.put("sharePacketId", extras.sharePacketId)
     }
+    if (extras.preventScreenshot) {
+      root.put("preventSs", true)
+    }
+    if (extras.isReceivedNote) {
+      root.put("received", true)
+    }
+    if (extras.receivedAtMs > 0L) {
+      root.put("receivedAt", extras.receivedAtMs)
+    }
 
     extras.savedLink?.let { sl ->
       root.put("savedLink", JSONObject().apply {
@@ -224,6 +282,21 @@ object NoteExtrasCodec {
         }
       }
       if (cropObj.length() > 0) root.put("imgCrop", cropObj)
+    }
+
+    if (extras.imagePans.isNotEmpty()) {
+      val panObj = JSONObject()
+      extras.imagePans.forEach { (path, pan) ->
+        if (path.isNotBlank() && !pan.isDefault) {
+          panObj.put(path, JSONObject().apply {
+            put("x", pan.panOffsetX.coerceIn(-2f, 2f).toDouble())
+            put("y", pan.panOffsetY.coerceIn(-2f, 2f).toDouble())
+            put("s", pan.panScale.coerceIn(1f, 4f).toDouble())
+            if (pan.biasX != 0f) put("bx", pan.biasX.coerceIn(-1f, 1f).toDouble())
+          })
+        }
+      }
+      if (panObj.length() > 0) root.put("imgPan", panObj)
     }
 
     if (extras.richSpans.isNotEmpty()) {
@@ -360,7 +433,8 @@ object NoteExtrasCodec {
               if (sc.contentType.isNotBlank() && sc.contentType != "text") put("ct", sc.contentType)
               if (sc.imagePath.isNotBlank()) put("ip", sc.imagePath)
               if (sc.strokes.isNotEmpty()) put("st", encodeStrokesArray(sc.strokes))
-              if (sc.timerSeconds > 0) put("ts", sc.timerSeconds)
+              if (sc.timerSeconds > 0) put("ts", sc.timerSeconds.coerceIn(0, 604_800))
+              if (sc.preventScreenshot) put("ps", true)
             })
           }
         }
@@ -378,7 +452,8 @@ object NoteExtrasCodec {
           if (sc.contentType.isNotBlank() && sc.contentType != "text") put("ct", sc.contentType)
           if (sc.imagePath.isNotBlank()) put("ip", sc.imagePath)
           if (sc.strokes.isNotEmpty()) put("st", encodeStrokesArray(sc.strokes))
-          if (sc.timerSeconds > 0) put("ts", sc.timerSeconds)
+          if (sc.timerSeconds > 0) put("ts", sc.timerSeconds.coerceIn(0, 604_800))
+          if (sc.preventScreenshot) put("ps", true)
         })
       }
       root.put("scratchCards", scArr)
@@ -412,6 +487,15 @@ object NoteExtrasCodec {
       })
     }
 
+    extras.signature?.takeIf { it.strokes.isNotEmpty() }?.let { sig ->
+      root.put("sig", JSONObject().apply {
+        put("s", encodeStrokesArray(sig.strokes))
+        put("ts", sig.signedAtMs)
+        put("ti", sig.signedTitle)
+        put("co", sig.signedContent)
+      })
+    }
+
     return root.toString()
   }
 
@@ -427,6 +511,9 @@ object NoteExtrasCodec {
       val isBiometricLocked = root.optBoolean("bioLock", false)
       val isViewOnce = root.optBoolean("viewOnce", false)
       val sharePacketId = root.optString("sharePacketId", "").trim()
+      val preventScreenshot = root.optBoolean("preventSs", false)
+      val isReceivedNote = root.optBoolean("received", false)
+      val receivedAtMs = root.optLong("receivedAt", 0L).coerceAtLeast(0L)
       val slObj = root.optJSONObject("savedLink")
       val savedLink = if (slObj != null) {
         val u = slObj.optString("u", "").trim()
@@ -467,6 +554,24 @@ object NoteExtrasCodec {
           val p = keys.next()
           val bias = cropObj.optDouble(p, 0.0).toFloat().coerceIn(-1f, 1f)
           if (p.isNotBlank()) imageCropBiases[p] = bias
+        }
+      }
+
+      val imagePans = mutableMapOf<String, ImagePanData>()
+      val panObj = root.optJSONObject("imgPan")
+      if (panObj != null) {
+        val keys = panObj.keys()
+        while (keys.hasNext()) {
+          val p = keys.next()
+          val o = panObj.optJSONObject(p) ?: continue
+          if (p.isNotBlank()) {
+            imagePans[p] = ImagePanData(
+              panOffsetX = o.optDouble("x", 0.0).toFloat().coerceIn(-2f, 2f),
+              panOffsetY = o.optDouble("y", 0.0).toFloat().coerceIn(-2f, 2f),
+              panScale = o.optDouble("s", 1.0).toFloat().coerceIn(1f, 4f),
+              biasX = o.optDouble("bx", 0.0).toFloat().coerceIn(-1f, 1f)
+            )
+          }
         }
       }
 
@@ -617,7 +722,8 @@ object NoteExtrasCodec {
                     contentType = o.optString("ct", "text").ifBlank { "text" },
                     imagePath = o.optString("ip", ""),
                     strokes = decodeStrokesArray(o.optJSONArray("st")),
-                    timerSeconds = o.optInt("ts", 0).coerceAtLeast(0)
+                    timerSeconds = o.optInt("ts", 0).coerceIn(0, 604_800),
+                    preventScreenshot = o.optBoolean("ps", false)
                   )
                 )
               )
@@ -639,7 +745,8 @@ object NoteExtrasCodec {
               contentType = o.optString("ct", "text").ifBlank { "text" },
               imagePath = o.optString("ip", ""),
               strokes = decodeStrokesArray(o.optJSONArray("st")),
-              timerSeconds = o.optInt("ts", 0).coerceAtLeast(0)
+              timerSeconds = o.optInt("ts", 0).coerceIn(0, 604_800),
+              preventScreenshot = o.optBoolean("ps", false)
             )
           )
         }
@@ -686,6 +793,19 @@ object NoteExtrasCodec {
         }
       } else null
 
+      val sigObj = root.optJSONObject("sig")
+      val signature = if (sigObj != null) {
+        val sigStrokes = decodeStrokesArray(sigObj.optJSONArray("s"))
+        if (sigStrokes.isNotEmpty()) {
+          NoteSignatureData(
+            strokes = sigStrokes,
+            signedAtMs = sigObj.optLong("ts", 0L).coerceAtLeast(0L),
+            signedTitle = sigObj.optString("ti", ""),
+            signedContent = sigObj.optString("co", "")
+          )
+        } else null
+      } else null
+
       val validChecklist = checklist.filter { it.text.isNotBlank() || it.checked }
       NoteExtrasData(
         isChecklistMode = isChecklist && validChecklist.isNotEmpty(),
@@ -705,12 +825,17 @@ object NoteExtrasCodec {
         overlayStrokes = overlayStrokes,
         imageFitModes = imageFitModes,
         imageCropBiases = imageCropBiases,
+        imagePans = imagePans,
         bodyBlocks = bodyBlocks,
         voiceNotes = voiceNotes,
         attachedMusic = attachedMusic,
         scratchCards = scratchCards,
         isViewOnce = isViewOnce,
-        sharePacketId = sharePacketId
+        sharePacketId = sharePacketId,
+        preventScreenshot = preventScreenshot,
+        isReceivedNote = isReceivedNote,
+        receivedAtMs = receivedAtMs,
+        signature = signature
       )
     } catch (_: Exception) {
       NoteExtrasData()

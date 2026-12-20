@@ -40,36 +40,41 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 /**
- * Docked 1-click Self-Destruct timer sheet directly above the editor bottom bar:
- * Off, 1 Hour, 24 Hours, 7 Days — opaque tonal surface matching the active note hue.
+ * Docked Self-Destruct timer & Prevent Screenshot sheet directly above the editor bottom bar:
+ * 4 cycling slots (Off, 10s/15s/30s, 1m/2m/5m, 1h/2h/6h/Custom up to 7d) + Prevent Screenshot toggle.
  */
 @Composable
 fun SelfDestructQuickPopup(
   currentExpiresAt: Long,
-  onSelectDurationMs: (Long) -> Unit, // 0L = Off, > 0L = duration from now
+  preventScreenshot: Boolean,
+  onUpdateTimerAndScreenshot: (durationMs: Long, preventScreenshot: Boolean) -> Unit,
   modifier: Modifier = Modifier,
   sheetBg: Color = VeilThemeTokens.colors.surface,
-  tonalColor: Color = VeilThemeTokens.colors.bg
+  tonalColor: Color = VeilThemeTokens.colors.bg,
+  contentInk: Color = VeilThemeTokens.colors.text,
+  mutedInk: Color = VeilThemeTokens.colors.muted
 ) {
   val colors = VeilThemeTokens.colors
   val shape = RoundedCornerShape(22.dp)
-  val borderColor = if (colors.isDark) Color.White.copy(alpha = 0.10f) else Color.Black.copy(alpha = 0.09f)
-  val now = System.currentTimeMillis()
-  val remainingHours = if (currentExpiresAt > now) (currentExpiresAt - now) / 3_600_000.0 else 0.0
-
-  val selectedKey = when {
-    currentExpiresAt <= 0L -> "off"
-    remainingHours <= 1.2 -> "1h"
-    remainingHours <= 25.0 -> "24h"
-    else -> "7d"
+  val borderColor = if (sheetBg.luminance() < 0.45f) {
+    Color.White.copy(alpha = 0.12f)
+  } else {
+    Color.Black.copy(alpha = 0.09f)
   }
+  val now = System.currentTimeMillis()
 
-  val options = listOf(
-    Triple("off", "Off", 0L),
-    Triple("1h", "1 Hour", 3_600_000L),
-    Triple("24h", "24 Hours", 86_400_000L),
-    Triple("7d", "7 Days", 7L * 86_400_000L)
-  )
+  var selectedSec by remember {
+    mutableIntStateOf(
+      if (currentExpiresAt > now) {
+        ((currentExpiresAt - now + 500L) / 1000L).toInt().coerceIn(1, MAX_TIMER_SECONDS)
+      } else 0
+    )
+  }
+  LaunchedEffect(currentExpiresAt) {
+    if (currentExpiresAt <= 0L) {
+      selectedSec = 0
+    }
+  }
 
   Column(
     modifier = modifier
@@ -93,13 +98,13 @@ fun SelfDestructQuickPopup(
       horizontalArrangement = Arrangement.spacedBy(8.dp)
     ) {
       VeilIcons.HourglassOutline(
-        tint = if (currentExpiresAt > 0L) colors.accent else colors.muted,
+        tint = if (currentExpiresAt > 0L || preventScreenshot) colors.accent else mutedInk,
         size = 16.dp
       )
       Text(
-        text = "Self-destruct timer",
+        text = "Note Timer & Privacy",
         style = VeilTextStyles.cardTitle.copy(fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold),
-        color = colors.text
+        color = contentInk
       )
       Spacer(modifier = Modifier.weight(1f))
       if (currentExpiresAt > now) {
@@ -111,40 +116,21 @@ fun SelfDestructQuickPopup(
       }
     }
 
-    Row(
-      modifier = Modifier.fillMaxWidth(),
-      horizontalArrangement = Arrangement.spacedBy(8.dp)
-    ) {
-      options.forEach { (key, label, durationMs) ->
-        val active = selectedKey == key
-        Box(
-          modifier = Modifier
-            .weight(1f)
-            .height(38.dp)
-            .clip(RoundedCornerShape(14.dp))
-            .background(if (active) colors.accentContainer else tonalColor)
-            .then(
-              if (active) Modifier.border(1.dp, colors.accent.copy(alpha = 0.6f), RoundedCornerShape(14.dp))
-              else Modifier
-            )
-            .tactilePress(scaleDown = 0.92f, hapticOnClick = true) {
-              onSelectDurationMs(durationMs)
-            }
-            .testTag("self_destruct_option_$key"),
-          contentAlignment = Alignment.Center
-        ) {
-          Text(
-            text = label,
-            style = VeilTextStyles.labelChip.copy(
-              fontSize = 12.sp,
-              fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium
-            ),
-            color = if (active) colors.onAccentContainer else colors.text,
-            maxLines = 1
-          )
-        }
+    CyclingTimerAndScreenshotControls(
+      timerSeconds = selectedSec,
+      preventScreenshot = preventScreenshot,
+      title = "Self-destruct timer",
+      inactiveSubtitle = "No auto-delete",
+      contentInk = contentInk,
+      mutedInk = mutedInk,
+      surfaceBgColor = tonalColor,
+      sheetBgColor = sheetBg,
+      testTagPrefix = "self_destruct",
+      onChange = { nextSec, nextPreventSs ->
+        selectedSec = nextSec
+        onUpdateTimerAndScreenshot(nextSec.toLong() * 1000L, nextPreventSs)
       }
-    }
+    )
   }
 }
 
@@ -157,6 +143,7 @@ fun CopyableCodeBlockCard(
   block: CodeBlockData,
   isReadOnlyMode: Boolean,
   allowCopy: Boolean = true,
+  isSensitiveCopy: Boolean = false,
   tonalSurfaceColor: Color = VeilThemeTokens.colors.bg,
   contentInk: Color = VeilThemeTokens.colors.text,
   mutedInk: Color = VeilThemeTokens.colors.muted,
@@ -255,7 +242,7 @@ fun CopyableCodeBlockCard(
               .clip(RoundedCornerShape(10.dp))
               .background(if (justCopied) copyActiveBg else copyIdleBg)
               .tactilePress(scaleDown = 0.92f, hapticOnClick = true) {
-                NoteImageHelper.copyTextToClipboard(context, "Snippet", block.text)
+                NoteImageHelper.copyTextToClipboard(context, "Snippet", block.text, isSensitive = isSensitiveCopy)
                 justCopied = true
                 scope.launch {
                   delay(1800L)

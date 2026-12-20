@@ -26,6 +26,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
@@ -42,8 +43,10 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
+import com.example.backup.CryptoVaultManager
 import com.example.data.DoodleStrokeData
 import com.example.data.NoteEntity
+import com.example.ui.components.HomeCardPreviewData
 import com.example.ui.components.HomeLinkCardContent
 import com.example.ui.components.NotePreviewCache
 import com.example.ui.components.VeilIcons
@@ -54,6 +57,17 @@ import com.example.ui.theme.VeilThemeTokens
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.io.File
+
+@androidx.compose.runtime.Immutable
+data class HomeCardThemeColors(
+  val cardBg: Color,
+  val cardBorder: Color,
+  val isDefaultPlainCard: Boolean,
+  val cardInk: Color,
+  val cardMuted: Color,
+  val tonalPillBg: Color,
+  val tonalPillInk: Color
+)
 
 @Composable
 fun SectionLabel(text: String, modifier: Modifier = Modifier) {
@@ -109,21 +123,36 @@ fun NoteCardContent(
   smartLinkSaverEnabled: Boolean = true,
   showNotePills: Boolean = true,
   showLockIconOnLockedCards: Boolean = false,
+  precomputedPreview: HomeCardPreviewData? = null,
+  precomputedTheme: HomeCardThemeColors? = null,
   onOpenLink: ((String) -> Unit)? = null,
   onCopyLink: ((String) -> Unit)? = null
 ) {
   val colors = VeilThemeTokens.colors
   val activeFontFamily = LocalVeilFontFamily.current
   val context = LocalContext.current
-  val isColoredCard = !isHiddenStyle && note.color.lowercase().let { it.isNotEmpty() && it != "plain" && it != "white" }
-  val cardInk = if (isHiddenStyle) colors.text else colors.noteOnSurfaceColor(note.color)
-  val cardMuted = if (isHiddenStyle) colors.muted else colors.noteMutedOnSurfaceColor(note.color)
-  val cardTonalPillBg = if (isColoredCard) colors.noteTonalColor(note.color) else colors.accentContainer
-  val cardTonalPillInk = if (isColoredCard) cardInk else colors.onAccentContainer
+  val isColoredCard = !isHiddenStyle && (
+    precomputedTheme?.let { !it.isDefaultPlainCard }
+      ?: note.color.lowercase().let { it.isNotEmpty() && it != "plain" && it != "white" }
+    )
+  val cardInk = if (isHiddenStyle) colors.text else (precomputedTheme?.cardInk ?: colors.noteOnSurfaceColor(note.color))
+  val cardMuted = if (isHiddenStyle) colors.muted else (precomputedTheme?.cardMuted ?: colors.noteMutedOnSurfaceColor(note.color))
+  val cardTonalPillBg = when {
+    isHiddenStyle -> colors.accentContainer
+    precomputedTheme != null -> precomputedTheme.tonalPillBg
+    isColoredCard -> colors.noteTonalColor(note.color)
+    else -> colors.accentContainer
+  }
+  val cardTonalPillInk = when {
+    isHiddenStyle -> colors.onAccentContainer
+    precomputedTheme != null -> precomputedTheme.tonalPillInk
+    isColoredCard -> cardInk
+    else -> colors.onAccentContainer
+  }
 
   // Pre-trimmed plain-text preview and decoded metadata cached per content/label/meta change
   // so fast scrolling never runs rich-text or Markdown parsing per frame while label edits update immediately.
-  val preview = remember(
+  val preview = precomputedPreview ?: remember(
     note.id,
     note.updatedAt,
     note.labels,
@@ -143,7 +172,7 @@ fun NoteCardContent(
   }
 
   Column(modifier = Modifier.fillMaxWidth()) {
-    if (preview.isBiometricLocked) {
+    if (preview.isBiometricLocked || preview.isReceivedProtected) {
       Row(
         modifier = Modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically,
@@ -151,7 +180,7 @@ fun NoteCardContent(
       ) {
         val typeScale = VeilThemeTokens.typographyPrefs.scale
         Text(
-          text = note.title.ifBlank { "Untitled" },
+          text = note.title.ifBlank { if (preview.isReceivedProtected) "Protected note" else "Untitled" },
           fontFamily = activeFontFamily,
           style = VeilThemeTokens.cardTitleStyle.copy(
             fontFamily = activeFontFamily,
@@ -164,10 +193,34 @@ fun NoteCardContent(
           overflow = TextOverflow.Ellipsis,
           modifier = Modifier.weight(1f)
         )
-        if (showLockIconOnLockedCards) {
+        if (preview.isReceivedProtected) {
+          VeilIcons.ShieldCheckOutline(
+            tint = if (isColoredCard) cardInk else colors.accent,
+            size = 15.dp
+          )
+        } else if (showLockIconOnLockedCards) {
           VeilIcons.LockOutline(
             tint = cardMuted.copy(alpha = 0.78f),
             size = 14.dp
+          )
+        }
+      }
+      if (showNotePills && preview.selfDestructBadge.isNotEmpty()) {
+        Spacer(modifier = Modifier.height(8.dp))
+        Row(
+          modifier = Modifier
+            .clip(RoundedCornerShape(10.dp))
+            .background(if (isHiddenStyle) colors.surface else cardTonalPillBg)
+            .padding(horizontal = 8.dp, vertical = 3.dp),
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+          Text(
+            text = "⏱ ${preview.selfDestructBadge}",
+            style = VeilThemeTokens.labelChipStyle,
+            color = if (isHiddenStyle) colors.accent else cardTonalPillInk,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
           )
         }
       }
@@ -192,7 +245,7 @@ fun NoteCardContent(
       if (preview.validImages.size == 1) {
         AsyncImage(
           model = ImageRequest.Builder(context)
-            .data(File(preview.validImages[0]))
+            .data(CryptoVaultManager.resolveReadableFile(context, preview.validImages[0]))
             .size(360, 240)
             .allowHardware(true)
             .crossfade(120)
@@ -212,7 +265,7 @@ fun NoteCardContent(
           preview.validImages.forEach { path ->
             AsyncImage(
               model = ImageRequest.Builder(context)
-                .data(File(path))
+                .data(CryptoVaultManager.resolveReadableFile(context, path))
                 .size(260, 200)
                 .allowHardware(true)
                 .crossfade(120)
@@ -263,7 +316,7 @@ fun NoteCardContent(
           .fillMaxWidth()
           .height(thumbHeight)
           .clip(RoundedCornerShape(10.dp))
-          .background(if (isColoredCard) colors.noteTonalColor(note.color) else colors.surface.copy(alpha = 0.72f))
+          .background(if (isColoredCard) cardTonalPillBg else colors.surface.copy(alpha = 0.72f))
       )
       if (preview.plainBodyPreview.isNotEmpty() || preview.orderedChecklist.isNotEmpty()) {
         Spacer(modifier = Modifier.height(8.dp))
@@ -408,7 +461,7 @@ fun DoodleThumbnail(
   val palette = remember(colors) { colors.drawingPalette() }
   val density = LocalDensity.current.density
 
-  val cachedBitmap = remember(cacheKey, strokes.size, palette, sourceAspectRatio, isTall) {
+  val cachedBitmap = remember(cacheKey, strokes.size, strokes.hashCode(), palette, sourceAspectRatio, isTall) {
     if (strokes.isEmpty() || cacheKey.isEmpty()) {
       null
     } else {

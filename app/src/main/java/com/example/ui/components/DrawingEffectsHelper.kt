@@ -120,11 +120,12 @@ object DrawingEffectsHelper {
     if (points.isEmpty()) return@apply
     val first = toOffset(points[0])
     moveTo(first.x, first.y)
+    val hasArrowTipPattern = points.size >= 5 && points[points.lastIndex - 1] == points[points.lastIndex - 3]
     if (points.size == 2) {
       val second = toOffset(points[1])
       lineTo(second.x, second.y)
-    } else if (points.size <= 8) {
-      // Crisp straight-edge geometry (Triangle, Square, Rectangle, Arrow) — zero corner rounding!
+    } else if (points.size <= 8 || (points.size <= 16 && hasArrowTipPattern)) {
+      // Crisp straight-edge geometry (Triangle, Square, Rectangle, Arrow, bent polylines) — zero corner rounding!
       for (i in 1 until points.size) {
         val pt = toOffset(points[i])
         lineTo(pt.x, pt.y)

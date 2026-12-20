@@ -7,12 +7,18 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.union
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Row
@@ -55,6 +61,7 @@ import com.example.data.NoteImageHelper
 import com.example.ui.theme.VeilTextStyles
 import com.example.ui.components.EditorDrawTool
 import com.example.ui.components.NoteBackgroundPatternOverlay
+import com.example.ui.components.applyAntiOverlayProtection
 import com.example.ui.components.detectUrls
 import com.example.ui.components.findMatchRanges
 import com.example.ui.components.formatCountdownBadge
@@ -94,6 +101,7 @@ fun NoteEditorScreen(
   val hdImageEnabled by viewModel.hdImageEnabled.collectAsState()
   val recentWheelColors by viewModel.recentWheelColors.collectAsState()
   val recentNoteTintColors by viewModel.recentNoteTintColors.collectAsState()
+  val allowScreenshotsInVault by viewModel.allowScreenshotsInVault.collectAsState()
   val remoteConfig by viewModel.remoteConfig.collectAsState()
   val remoteControls = remoteConfig.remoteControls
 
@@ -123,7 +131,8 @@ fun NoteEditorScreen(
       focusManager = focusManager,
       keyboardController = keyboardController,
       textToolbar = textToolbar,
-      proFeatures = proFeatures
+      proFeatures = proFeatures,
+      onSpansOrHeadingsChanged = { state.persistNote() }
     )
   }
 
@@ -135,19 +144,36 @@ fun NoteEditorScreen(
 
   val lifecycleOwner = LocalLifecycleOwner.current
   val ambientMusicState by com.example.ui.components.NoteMusicEngine.state.collectAsState()
-  val hasActiveTimedScratch = state.scratchCards.any { it.timerSeconds > 0 }
-  val isSecuredEditor = state.isHidden || state.isBiometricLocked || state.isViewOnce || hasActiveTimedScratch
-  LaunchedEffect(isSecuredEditor) {
-    viewModel.setStealthEditorOpen(isSecuredEditor)
+  val resolveFlagSecure: () -> Boolean? = {
+    if (!state.hasLoadedExistingNote && noteId != 0L) {
+      null
+    } else if (state.isReceivedNote) {
+      state.isReceivedProtected
+    } else {
+      (state.isHidden && !allowScreenshotsInVault) || state.hasScreenshotProtection
+    }
   }
-  DisposableEffect(lifecycleOwner, state, isSecuredEditor) {
+  LaunchedEffect(
+    state.hasLoadedExistingNote,
+    state.isReceivedNote,
+    state.isReceivedProtected,
+    state.isHidden,
+    state.hasScreenshotProtection,
+    allowScreenshotsInVault
+  ) {
+    resolveFlagSecure()?.let { viewModel.setEditorFlagSecureOverride(it) }
+  }
+  DisposableEffect(lifecycleOwner, state, allowScreenshotsInVault) {
     val observer = LifecycleEventObserver { _, event ->
       when (event) {
         Lifecycle.Event.ON_RESUME -> {
-          if (isSecuredEditor) viewModel.setStealthEditorOpen(true)
+          resolveFlagSecure()?.let { viewModel.setEditorFlagSecureOverride(it) }
         }
         Lifecycle.Event.ON_PAUSE -> {
-          if (!state.isViewOnce) state.persistNote()
+          if (!state.isViewOnce) {
+            state.vanishRevealedTimedScratches(context)
+            state.persistNote()
+          }
         }
         else -> Unit
       }
@@ -157,7 +183,7 @@ fun NoteEditorScreen(
       lifecycleOwner.lifecycle.removeObserver(observer)
       com.example.ui.components.NoteVoicePlayer.stop()
       com.example.ui.components.NoteMusicEngine.stop()
-      viewModel.setStealthEditorOpen(false)
+      viewModel.setEditorFlagSecureOverride(null)
     }
   }
 
@@ -175,6 +201,14 @@ fun NoteEditorScreen(
       state.vanishRevealedTimedScratches(context)
       state.persistNote()
       onBack()
+    }
+  }
+
+  val protectedAutoLockTick by viewModel.protectedAutoLockTick.collectAsState()
+  LaunchedEffect(protectedAutoLockTick) {
+    val isProtected = state.isHidden || state.isBiometricLocked || state.hasScreenshotProtection || state.isReceivedProtected
+    if (protectedAutoLockTick > 0L && isProtected) {
+      exitEditorSafely()
     }
   }
 
@@ -205,6 +239,9 @@ fun NoteEditorScreen(
     onSetReminderTime = { ts ->
       state.reminderTime = ts
       state.nowTick = System.currentTimeMillis()
+    },
+    onExternalPickerLaunch = {
+      viewModel.setExternalPickerActive(true)
     }
   )
 
@@ -229,7 +266,7 @@ fun NoteEditorScreen(
           onBack()
           break
         }
-        delay(30_000L)
+        delay(if (state.expiresAt > 0L && (state.expiresAt - now) <= 120_000L) 1_000L else 30_000L)
       }
     }
   }
@@ -281,13 +318,19 @@ fun NoteEditorScreen(
         state.viewingImageAutoOcr = false
         if (tempPath != null) runCatching { java.io.File(tempPath).delete() }
       }
+      state.viewingScratchImagePath != null -> {
+        state.viewingScratchImagePath = null
+        state.viewingScratchImageProtected = false
+      }
       state.viewingImageIndex != null -> {
         state.viewingImageIndex = null
         state.viewingImageAutoOcr = false
       }
       state.selectedImagePath != null -> {
+        val wasPanActive = state.isCropPanActive
         state.selectedImagePath = null
         state.isCropPanActive = false
+        if (wasPanActive) state.persistNote()
       }
       state.selectedDrawBlockId != null -> state.selectedDrawBlockId = null
       state.showInlineStampPicker -> state.showInlineStampPicker = false
@@ -358,12 +401,12 @@ fun NoteEditorScreen(
     mediaController = mediaController,
     viewModel = viewModel,
     allLabels = allLabels,
-    enableSharing = enableSharing && !state.isViewOnce,
-    ocrEnabled = remoteControls.ocrEnabled && !state.isViewOnce,
-    imageCardShareEnabled = remoteControls.imageCardShareEnabled && !state.isViewOnce,
-    qrScannerEnabled = remoteControls.qrScannerEnabled && !state.isViewOnce,
+    enableSharing = enableSharing && !state.isViewOnce && !state.isReceivedProtected,
+    ocrEnabled = remoteControls.ocrEnabled && !state.isViewOnce && !state.isReceivedProtected,
+    imageCardShareEnabled = remoteControls.imageCardShareEnabled && !state.isViewOnce && !state.isReceivedProtected,
+    qrScannerEnabled = remoteControls.qrScannerEnabled && !state.isViewOnce && !state.isReceivedProtected,
     appDownloadUrl = remoteConfig.resolvedDownloadUrl(),
-    screenBgColor = screenBg,
+    screenBgColor = targetScreenBg,
     surfaceBgColor = tonalSurfaceColor,
     sheetBgColor = sheetSurfaceColor,
     contentInkColor = noteContentInk,
@@ -416,21 +459,17 @@ fun NoteEditorScreen(
       )
     }
   ) { _ ->
+    val isProtectedEditor = state.isHidden || state.isBiometricLocked || state.hasScreenshotProtection || state.isReceivedProtected
     Box(
       modifier = Modifier
         .fillMaxSize()
         .background(screenBg)
+        .applyAntiOverlayProtection(isProtectedEditor)
     ) {
-      NoteBackgroundPatternOverlay(
-        pattern = state.backgroundPattern,
-        tint = noteContentInk,
-        modifier = Modifier.fillMaxSize()
-      )
-
       Column(
         modifier = Modifier
           .fillMaxSize()
-          .imePadding()
+          .windowInsetsPadding(WindowInsets.navigationBars.union(WindowInsets.ime))
       ) {
         val topBarMusicLabel = remember(state.attachedMusic, ambientMusicState) {
           val attached = state.attachedMusic
@@ -450,13 +489,27 @@ fun NoteEditorScreen(
           }
         }
 
+        Box(
+          modifier = Modifier
+            .weight(1f)
+            .fillMaxWidth()
+        ) {
+          NoteBackgroundPatternOverlay(
+            pattern = state.backgroundPattern,
+            tint = noteContentInk,
+            isFullEditor = true,
+            modifier = Modifier.fillMaxSize()
+          )
+
+          Column(modifier = Modifier.fillMaxSize()) {
+
         NoteEditorTopBar(
           state = state,
           formatting = formatting,
           screenBg = screenBg,
           tonalSurfaceColor = tonalSurfaceColor,
           isColoredNote = isColoredNote,
-          enableSharing = enableSharing && !state.isViewOnce,
+          enableSharing = enableSharing && !state.isViewOnce && !state.isReceivedProtected,
           findMatchCount = findMatches.size,
           musicLabel = topBarMusicLabel,
           isMusicPlaying = ambientMusicState.isPlaying,
@@ -464,7 +517,7 @@ fun NoteEditorScreen(
             com.example.ui.components.NoteMusicEngine.togglePlayForNote(state.attachedMusic)
           },
           onOpenMusicPicker = {
-            if (!state.isViewOnce) {
+            if (!state.isViewOnce && !state.isReceivedProtected) {
               if (state.attachedMusic?.mode == "my_song") {
                 state.showSongPickerScreen = true
               } else {
@@ -488,16 +541,32 @@ fun NoteEditorScreen(
             state.focusTextBlock(blockId)
             formatting.handleBodyChange(nextVal)
           },
-          showFindBar = state.showFindBar && !state.isViewOnce,
+          showFindBar = state.showFindBar && !state.isViewOnce && !state.isReceivedProtected,
           findQuery = state.findQuery,
           activeFindIndex = if (findMatches.isNotEmpty()) state.activeFindIndex else -1,
-          isReadOnlyMode = state.isReadOnlyMode || state.isViewOnce,
+          isReadOnlyMode = state.isReadOnlyMode || state.isViewOnce || state.isReceivedProtected,
           isViewOnce = state.isViewOnce,
+          isReceivedNote = state.isReceivedNote,
+          receivedAtMs = if (state.receivedAtMs > 0L) state.receivedAtMs else (state.note?.createdAt ?: 0L),
+          isReceivedProtected = state.isReceivedProtected,
+          signature = state.signature,
+          signatureCurrentBody = combinedText,
+          showInlineSignatureDiff = state.showInlineSignatureDiff,
+          onOpenSignatureDiff = {
+            val sig = state.signature
+            if (sig != null && sig.isModifiedAgainst(state.title, combinedText)) {
+              state.showInlineSignatureDiff = !state.showInlineSignatureDiff
+            } else {
+              state.showSignatureDiffDialog = true
+            }
+          },
           orderedImagePaths = state.imagePaths,
           imageCropBiases = state.imageCropBiases,
+          imagePans = state.imagePans,
           selectedImagePath = state.selectedImagePath,
           isCropPanActive = state.isCropPanActive,
           onSelectImage = { path ->
+            val wasPanActive = state.isCropPanActive
             if (path != null) {
               state.activePanel = ActiveEditorPanel.NONE
               state.showFormatBar = false
@@ -505,17 +574,26 @@ fun NoteEditorScreen(
               state.dismissInlineDrawFocus()
               if (state.selectedImagePath != path) {
                 state.isCropPanActive = false
+                if (wasPanActive) state.persistNote()
               }
             } else {
               state.isCropPanActive = false
+              if (wasPanActive) state.persistNote()
             }
             state.selectedImagePath = path
           },
           onToggleCropPan = {
-            state.isCropPanActive = !state.isCropPanActive
+            val next = !state.isCropPanActive
+            state.isCropPanActive = next
+            if (!next) {
+              state.persistNote()
+            }
           },
           onImageCropBiasChange = { imgPath, bias ->
             state.imageCropBiases = state.imageCropBiases + (imgPath to bias.coerceIn(-1f, 1f))
+          },
+          onImagePanChange = { imgPath, pan ->
+            state.imagePans = state.imagePans + (imgPath to pan)
           },
           onImageResizeHeight = { imgPath, h ->
             state.resizeImageBlock(imgPath, h)
@@ -533,11 +611,11 @@ fun NoteEditorScreen(
           isPinnedNotification = state.isPinnedNotification,
           isBiometricLocked = state.isBiometricLocked,
           assignedLabels = state.assignedLabels,
-          onCountdownClick = { if (!state.isViewOnce) state.activePanel = ActiveEditorPanel.TIMER },
-          onReminderClick = { if (!state.isViewOnce) state.showReminderDialog = true },
-          onPinnedNotifClick = { if (!state.isViewOnce) actions.onTogglePinNotification() },
-          onBiometricLockClick = { if (!state.isViewOnce) actions.onToggleBiometricLock() },
-          onLabelClick = { if (!state.isViewOnce) state.showLabelDialog = true },
+          onCountdownClick = { if (!state.isViewOnce && !state.isReceivedProtected) state.activePanel = ActiveEditorPanel.TIMER },
+          onReminderClick = { if (!state.isViewOnce && !state.isReceivedProtected) state.showReminderDialog = true },
+          onPinnedNotifClick = { if (!state.isViewOnce && !state.isReceivedProtected) actions.onTogglePinNotification() },
+          onBiometricLockClick = { if (!state.isViewOnce && !state.isReceivedProtected) actions.onToggleBiometricLock() },
+          onLabelClick = { if (!state.isViewOnce && !state.isReceivedProtected) state.showLabelDialog = true },
           activeDrawBlockId = state.activeDrawBlockId,
           activeResizeDrawBlockId = state.activeResizeDrawBlockId,
           selectedDrawBlockId = state.selectedDrawBlockId,
@@ -648,6 +726,12 @@ fun NoteEditorScreen(
           onUpdateScratchCard = { updated -> state.updateScratchCard(updated) },
           onDeleteScratchCard = { scratchId -> state.deleteScratchCard(scratchId) },
           onExpiredScratchCard = { card -> state.permanentlyVanishScratchCard(context, card) },
+          onOpenScratchImageLightbox = { card ->
+            if (card.imagePath.isNotBlank()) {
+              state.viewingScratchImagePath = card.imagePath
+              state.viewingScratchImageProtected = card.preventScreenshot || card.timerSeconds > 0
+            }
+          },
           voiceNotes = state.voiceNotes,
           onDeleteVoiceNote = { vn ->
             if (com.example.ui.components.NoteVoicePlayer.state.value.playingPath == vn.filePath) {
@@ -661,7 +745,7 @@ fun NoteEditorScreen(
           isMusicPlaying = ambientMusicState.isPlaying,
           onToggleMusicPlay = { com.example.ui.components.NoteMusicEngine.togglePlayForNote(state.attachedMusic) },
           onOpenMusicPicker = {
-            if (!state.isViewOnce) {
+            if (!state.isViewOnce && !state.isReceivedProtected) {
               if (state.attachedMusic?.mode == "my_song") {
                 state.showSongPickerScreen = true
               } else {
@@ -669,7 +753,11 @@ fun NoteEditorScreen(
               }
             }
           },
-          onDismissMusicCard = { state.isMusicCardDismissed = true },
+          onDismissMusicCard = {
+            if (!state.isViewOnce && !state.isReceivedProtected) {
+              state.isMusicCardDismissed = true
+            }
+          },
           detectedUrls = if (state.isViewOnce) emptyList() else detectedUrls,
           onOpenUrl = { url ->
             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -678,8 +766,9 @@ fun NoteEditorScreen(
             }
           },
           onCopyUrl = { url ->
-            if (!state.isViewOnce) {
-              NoteImageHelper.copyTextToClipboard(context, "Link", url)
+            if (!state.isViewOnce && !state.isReceivedProtected) {
+              val isSensitiveNote = state.isHidden || state.isBiometricLocked || state.hasScreenshotProtection || state.isReceivedProtected
+              NoteImageHelper.copyTextToClipboard(context, "Link", url, isSensitive = isSensitiveNote)
               scope.launch { snackbarHostState.showSnackbar("Link copied") }
             }
           },
@@ -696,61 +785,74 @@ fun NoteEditorScreen(
             .weight(1f)
             .fillMaxWidth()
         )
-
-        if (!state.isViewOnce) {
-          NoteEditorDockedBar(
-            screenBg = screenBg,
-            sheetSurfaceColor = sheetSurfaceColor,
-            tonalSurfaceColor = tonalSurfaceColor,
-            isColoredNote = isColoredNote,
-            activePanel = state.activePanel,
-            showFormatBar = state.showFormatBar,
-            isReadOnlyMode = state.isReadOnlyMode,
-            isInlineDrawActive = state.isInlineDrawActive,
-            isAnnotatingOverNote = state.isAnnotatingOverNote,
-            showInlineBrushPopover = state.showInlineBrushPopover,
-            showInlineStampPicker = state.showInlineStampPicker,
-            showTimerButton = proFeatures.selfDestructEnabled,
-            expiresAt = state.expiresAt,
-            nowTick = state.nowTick,
-            hasReminder = state.reminderTime > 0L,
-            hasLabels = state.assignedLabels.isNotEmpty(),
-            enableSharing = enableSharing,
-            showVersionHistory = proFeatures.versionHistoryEnabled,
-            versionCount = state.versionHistory.size,
-            showCodeBlockOption = proFeatures.codeBlocksEnabled,
-            drawingEnabled = remoteControls.drawingEnabled,
-            isHdImageEnabled = hdImageEnabled,
-            isSongActive = state.attachedMusic?.mode == "my_song",
-            isMusicPlaying = ambientMusicState.isPlaying,
-            hasSelectedText = !state.contentField.selection.collapsed,
-            showShareCardAction = remoteControls.imageCardShareEnabled,
-            showPinNotificationOption = proFeatures.pinNotificationEnabled,
-            isPinnedNotification = state.isPinnedNotification,
-            showBiometricLockOption = proFeatures.biometricLockEnabled,
-            isBiometricLocked = state.isBiometricLocked,
-            activeHeadingLevel = activeHeadingLevel,
-            activeInlineStyles = activeInlineStyles,
-            activeHighlightStyle = state.activeHighlightStyle,
-            reduceMotion = reduceMotion,
-            slideOffsetPx = slideOffsetPx,
-            strokePalette = strokePalette,
-            selectedColorIndex = state.selectedColorIndex,
-            customColorArgb = state.customDrawColorArgb,
-            recentWheelColors = recentWheelColors,
-            recentNoteTintColors = recentNoteTintColors,
-            selectedTool = state.selectedTool,
-            selectedStrokeStyle = state.selectedStrokeStyle,
-            activeStamp = state.activeStamp,
-            stampSizeNorm = state.stampSizeNorm,
-            toolStrokeSizes = state.toolStrokeSizes,
-            strokesCount = state.activeDrawStrokeCount(),
-            canRedoStroke = state.canRedoActiveDrawStroke(),
-            color = state.color,
-            backgroundPattern = state.backgroundPattern,
-            actions = actions
-          )
+          }
         }
+
+        if (!state.isViewOnce && !(state.isInlineDrawActive || state.isAnnotatingOverNote)) {
+          Spacer(modifier = Modifier.height(65.dp))
+        }
+      }
+
+      if (!state.isViewOnce) {
+        NoteEditorDockedBar(
+          screenBg = screenBg,
+          sheetSurfaceColor = sheetSurfaceColor,
+          tonalSurfaceColor = tonalSurfaceColor,
+          contentInk = noteContentInk,
+          mutedInk = noteMutedInk,
+          isColoredNote = isColoredNote,
+          activePanel = state.activePanel,
+          showFormatBar = state.showFormatBar,
+          isReadOnlyMode = state.isReadOnlyMode || state.isReceivedProtected,
+          isReceivedProtected = state.isReceivedProtected,
+          isInlineDrawActive = state.isInlineDrawActive,
+          isAnnotatingOverNote = state.isAnnotatingOverNote,
+          showInlineBrushPopover = state.showInlineBrushPopover,
+          showInlineStampPicker = state.showInlineStampPicker,
+          showTimerButton = (proFeatures.selfDestructEnabled || state.hasScreenshotProtection) && !state.isReceivedProtected,
+          expiresAt = state.expiresAt,
+          preventScreenshot = state.preventScreenshot,
+          nowTick = state.nowTick,
+          hasReminder = state.reminderTime > 0L,
+          hasLabels = state.assignedLabels.isNotEmpty(),
+          enableSharing = enableSharing && !state.isReceivedProtected,
+          showSignOption = !state.isReceivedNote && !state.isReadOnlyMode && !state.isReceivedProtected && !state.isViewOnce,
+          isSigned = state.signature != null,
+          showVersionHistory = proFeatures.versionHistoryEnabled && !state.isReceivedProtected,
+          versionCount = state.versionHistory.size,
+          showCodeBlockOption = proFeatures.codeBlocksEnabled && !state.isReceivedProtected,
+          drawingEnabled = remoteControls.drawingEnabled && !state.isReceivedProtected,
+          isHdImageEnabled = hdImageEnabled,
+          isSongActive = state.attachedMusic?.mode == "my_song",
+          isMusicPlaying = ambientMusicState.isPlaying,
+          hasSelectedText = !state.contentField.selection.collapsed,
+          showShareCardAction = remoteControls.imageCardShareEnabled && !state.isReceivedProtected,
+          showPinNotificationOption = proFeatures.pinNotificationEnabled && !state.isReceivedProtected,
+          isPinnedNotification = state.isPinnedNotification,
+          showBiometricLockOption = proFeatures.biometricLockEnabled && !state.isReceivedProtected,
+          isBiometricLocked = state.isBiometricLocked,
+          activeHeadingLevel = activeHeadingLevel,
+          activeInlineStyles = activeInlineStyles,
+          activeHighlightStyle = state.activeHighlightStyle,
+          reduceMotion = reduceMotion,
+          slideOffsetPx = slideOffsetPx,
+          strokePalette = strokePalette,
+          selectedColorIndex = state.selectedColorIndex,
+          customColorArgb = state.customDrawColorArgb,
+          recentWheelColors = recentWheelColors,
+          recentNoteTintColors = recentNoteTintColors,
+          selectedTool = state.selectedTool,
+          selectedStrokeStyle = state.selectedStrokeStyle,
+          activeStamp = state.activeStamp,
+          stampSizeNorm = state.stampSizeNorm,
+          toolStrokeSizes = state.toolStrokeSizes,
+          strokesCount = state.activeDrawStrokeCount(),
+          canRedoStroke = state.canRedoActiveDrawStroke(),
+          color = state.color,
+          backgroundPattern = state.backgroundPattern,
+          actions = actions,
+          modifier = Modifier.align(Alignment.BottomCenter)
+        )
       }
 
       if (state.isRunningOcr && state.viewingImageIndex == null) {

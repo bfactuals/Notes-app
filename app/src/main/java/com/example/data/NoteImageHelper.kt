@@ -1,6 +1,7 @@
 package com.example.data
 
 import android.content.ClipData
+import android.content.ClipDescription
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
@@ -10,7 +11,12 @@ import android.graphics.Matrix
 import android.graphics.RectF
 import android.media.ExifInterface
 import android.net.Uri
+import android.os.Build
+import android.os.Handler
+import android.os.Looper
+import android.os.PersistableBundle
 import androidx.core.content.FileProvider
+import com.example.backup.CryptoVaultManager
 import com.google.mlkit.vision.common.InputImage
 import com.google.mlkit.vision.text.TextRecognition
 import com.google.mlkit.vision.text.latin.TextRecognizerOptions
@@ -111,7 +117,7 @@ object NoteImageHelper {
     cropRect: NormalizedCropRect,
     isHd: Boolean = false
   ): String? = withContext(Dispatchers.IO) {
-    val srcFile = File(sourcePath)
+    val srcFile = CryptoVaultManager.resolveReadableFile(context, sourcePath)
     if (!srcFile.exists() || srcFile.length() <= 0L) return@withContext null
     val dir = imagesDir(context)
     val destFile = File(dir, "img_crop_${System.currentTimeMillis()}_${UUID.randomUUID().toString().take(5)}.jpg")
@@ -289,9 +295,9 @@ object NoteImageHelper {
     ImageOcrHelper.extractTextFromFile(imagePath)
 
   /**
-   * Renders handwriting/drawing strokes onto an offscreen high-contrast Bitmap
-   * (width >= 1024px, 48px padding, solid #FFFFFF white background, thick #000000 black strokes >= 8f)
-   * and runs offline ML Kit Text Recognition for reliable drawing OCR.
+   * Renders handwriting strokes onto a high-contrast white Bitmap using isotropic bounding-box
+   * normalization (zero aspect-ratio distortion), generous quiet margins, and balanced stroke width
+   * before running offline ML Kit Text Recognition.
    */
   suspend fun extractTextFromDrawingStrokes(
     context: Context,
@@ -299,90 +305,109 @@ object NoteImageHelper {
     aspectRatio: Float = 1.5f
   ): Result<OcrImageResult> = withContext(Dispatchers.Default) {
     runCatching {
-      val nonEmptyStrokes = strokes.filter { it.points.isNotEmpty() }
-      if (nonEmptyStrokes.isEmpty()) {
+      val renderStrokes = strokes.filter { it.points.isNotEmpty() && it.stampType.isEmpty() }
+      val inkStrokes = renderStrokes.filter { it.colorIndex >= 0 }
+      if (inkStrokes.isEmpty()) {
         return@runCatching OcrImageResult("", 1200, 800, emptyList())
       }
-      val safeAspect = aspectRatio.takeIf { it > 0.1f }?.coerceIn(0.42f, 2.4f) ?: 1.5f
-      val widthPx = 1200
-      val heightPx = (widthPx / safeAspect).roundToInt().coerceIn(760, 2200)
-      val padPx = 56f // >= 48px generous margin for ML Kit line detection
-      val contentW = (widthPx - padPx * 2f).coerceAtLeast(200f)
-      val contentH = (heightPx - padPx * 2f).coerceAtLeast(200f)
+      val safeAspect = aspectRatio.takeIf { it > 0.1f }?.coerceIn(0.35f, 2.6f) ?: 1.5f
+      val refDpWidth = 360f
+      val refDpHeight = refDpWidth / safeAspect
+
+      fun toIsotropicDp(stroke: DoodleStrokeData, pt: Pair<Float, Float>): Pair<Float, Float> {
+        return if (stroke.isAbsoluteDp) {
+          pt.first to pt.second
+        } else {
+          (pt.first * refDpWidth) to (pt.second * refDpHeight)
+        }
+      }
+
+      var minX = Float.MAX_VALUE
+      var minY = Float.MAX_VALUE
+      var maxX = -Float.MAX_VALUE
+      var maxY = -Float.MAX_VALUE
+      inkStrokes.forEach { s ->
+        s.points.forEach { p ->
+          val (dpX, dpY) = toIsotropicDp(s, p)
+          if (dpX < minX) minX = dpX
+          if (dpY < minY) minY = dpY
+          if (dpX > maxX) maxX = dpX
+          if (dpY > maxY) maxY = dpY
+        }
+      }
+      if (minX == Float.MAX_VALUE) {
+        return@runCatching OcrImageResult("", 1200, 800, emptyList())
+      }
+
+      val spanW = (maxX - minX).coerceAtLeast(18f)
+      val spanH = (maxY - minY).coerceAtLeast(18f)
+      val maxContentW = 1280f
+      val maxContentH = 1640f
+      // Keep ~3.6–4.2 px/dp ideal text scale for crisp ML Kit character segmentation without over-zooming tiny words
+      val fitScale = minOf(maxContentW / spanW, maxContentH / spanH)
+      val pxPerDp = fitScale.coerceIn(2.2f, 4.4f)
+      val drawnW = spanW * pxPerDp
+      val drawnH = spanH * pxPerDp
+      val padPx = 112f
+      val widthPx = (drawnW + padPx * 2f).roundToInt().coerceIn(640, 1520)
+      val heightPx = (drawnH + padPx * 2f).roundToInt().coerceIn(480, 1880)
+      val offsetX = (widthPx - drawnW) * 0.5f - minX * pxPerDp
+      val offsetY = (heightPx - drawnH) * 0.5f - minY * pxPerDp
 
       val bitmap = Bitmap.createBitmap(widthPx, heightPx, Bitmap.Config.ARGB_8888)
       try {
         val canvas = android.graphics.Canvas(bitmap)
         canvas.drawColor(android.graphics.Color.WHITE)
 
-        val density = context.resources.displayMetrics.density.coerceAtLeast(1f)
         val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
           style = android.graphics.Paint.Style.STROKE
           strokeCap = android.graphics.Paint.Cap.ROUND
           strokeJoin = android.graphics.Paint.Join.ROUND
         }
 
-        val hasAbsolute = nonEmptyStrokes.any { it.isAbsoluteDp }
-        var minX = Float.MAX_VALUE
-        var minY = Float.MAX_VALUE
-        var maxX = Float.MIN_VALUE
-        var maxY = Float.MIN_VALUE
-        if (hasAbsolute) {
-          nonEmptyStrokes.forEach { s ->
-            s.points.forEach { (x, y) ->
-              if (x < minX) minX = x
-              if (y < minY) minY = y
-              if (x > maxX) maxX = x
-              if (y > maxY) maxY = y
-            }
-          }
-        }
-        val spanX = (maxX - minX).coerceAtLeast(80f)
-        val spanY = (maxY - minY).coerceAtLeast(60f)
-
-        nonEmptyStrokes.forEach { s ->
+        renderStrokes.forEach { s ->
           val isEraser = s.colorIndex < 0
           paint.color = if (isEraser) android.graphics.Color.WHITE else android.graphics.Color.BLACK
           paint.alpha = 255
-          val scaledStroke = s.widthDp * density * (contentW / 1080f)
-          paint.strokeWidth = if (isEraser) scaledStroke.coerceAtLeast(14f) else scaledStroke.coerceAtLeast(10f)
+          val rawScaledStroke = s.widthDp.coerceAtLeast(1.8f) * pxPerDp * 0.88f
+          paint.strokeWidth = if (isEraser) {
+            rawScaledStroke.coerceIn(10f, 36f)
+          } else {
+            rawScaledStroke.coerceIn(5.2f, 15.5f)
+          }
 
-          fun ptX(x: Float): Float = if (s.isAbsoluteDp) {
-            padPx + ((x - minX) / spanX) * contentW
-          } else {
-            padPx + x.coerceIn(0f, 1f) * contentW
-          }
-          fun ptY(y: Float): Float = if (s.isAbsoluteDp) {
-            padPx + ((y - minY) / spanY) * contentH
-          } else {
-            padPx + y.coerceIn(0f, 1f) * contentH
-          }
+          fun ptX(pt: Pair<Float, Float>): Float = toIsotropicDp(s, pt).first * pxPerDp + offsetX
+          fun ptY(pt: Pair<Float, Float>): Float = toIsotropicDp(s, pt).second * pxPerDp + offsetY
 
           if (s.points.size == 1) {
             val p = s.points.first()
             paint.style = android.graphics.Paint.Style.FILL
-            canvas.drawCircle(ptX(p.first), ptY(p.second), paint.strokeWidth / 2f, paint)
+            canvas.drawCircle(ptX(p), ptY(p), paint.strokeWidth * 0.52f, paint)
             paint.style = android.graphics.Paint.Style.STROKE
           } else {
             val path = android.graphics.Path()
-            val x0 = ptX(s.points[0].first)
-            val y0 = ptY(s.points[0].second)
+            val x0 = ptX(s.points[0])
+            val y0 = ptY(s.points[0])
             path.moveTo(x0, y0)
             if (s.points.size == 2) {
-              path.lineTo(ptX(s.points[1].first), ptY(s.points[1].second))
+              path.lineTo(ptX(s.points[1]), ptY(s.points[1]))
+            } else if (s.points.size <= 8) {
+              for (i in 1 until s.points.size) {
+                path.lineTo(ptX(s.points[i]), ptY(s.points[i]))
+              }
             } else {
               var prevX = x0
               var prevY = y0
               for (i in 1 until s.points.size - 1) {
-                val cx = ptX(s.points[i].first)
-                val cy = ptY(s.points[i].second)
+                val cx = ptX(s.points[i])
+                val cy = ptY(s.points[i])
                 val midX = (prevX + cx) / 2f
                 val midY = (prevY + cy) / 2f
                 if (i == 1) path.lineTo(midX, midY) else path.quadTo(prevX, prevY, midX, midY)
                 prevX = cx
                 prevY = cy
               }
-              path.quadTo(prevX, prevY, ptX(s.points.last().first), ptY(s.points.last().second))
+              path.quadTo(prevX, prevY, ptX(s.points.last()), ptY(s.points.last()))
             }
             canvas.drawPath(path, paint)
           }
@@ -395,28 +420,35 @@ object NoteImageHelper {
             recognizer.process(inputImage)
               .addOnSuccessListener { visionText ->
                 if (cont.isActive) {
-                  var nextId = 0
-                  val detectedLines = mutableListOf<DetectedOcrLine>()
-                  visionText.textBlocks.forEach { block ->
-                    block.lines.forEach { line ->
-                      val clean = line.text.trim()
+                  val rawLines = visionText.textBlocks
+                    .flatMap { it.lines }
+                    .mapNotNull { line ->
+                      val clean = line.text.replace(Regex("\\s+"), " ").trim()
                       val box = line.boundingBox
-                      if (clean.isNotEmpty() && box != null) {
-                        val norm = RectF(
-                          (box.left.toFloat() / widthPx.toFloat()).coerceIn(0f, 1f),
-                          (box.top.toFloat() / heightPx.toFloat()).coerceIn(0f, 1f),
-                          (box.right.toFloat() / widthPx.toFloat()).coerceIn(0f, 1f),
-                          (box.bottom.toFloat() / heightPx.toFloat()).coerceIn(0f, 1f)
-                        )
-                        if (norm.width() > 0f && norm.height() > 0f) {
-                          detectedLines.add(DetectedOcrLine(nextId++, clean, norm))
-                        }
-                      }
+                      if (clean.isNotEmpty() && box != null) clean to box else null
                     }
+                    .sortedWith(compareBy({ it.second.top }, { it.second.left }))
+
+                  var nextId = 0
+                  val detectedLines = rawLines.mapNotNull { (clean, box) ->
+                    val norm = RectF(
+                      (box.left.toFloat() / widthPx.toFloat()).coerceIn(0f, 1f),
+                      (box.top.toFloat() / heightPx.toFloat()).coerceIn(0f, 1f),
+                      (box.right.toFloat() / widthPx.toFloat()).coerceIn(0f, 1f),
+                      (box.bottom.toFloat() / heightPx.toFloat()).coerceIn(0f, 1f)
+                    )
+                    if (norm.width() > 0f && norm.height() > 0f) {
+                      DetectedOcrLine(nextId++, clean, norm)
+                    } else null
+                  }
+                  val cleanFullText = if (detectedLines.isNotEmpty()) {
+                    detectedLines.joinToString("\n") { it.text }
+                  } else {
+                    visionText.text.trim()
                   }
                   cont.resume(
                     OcrImageResult(
-                      fullText = visionText.text.trim(),
+                      fullText = cleanFullText,
                       imageWidth = widthPx,
                       imageHeight = heightPx,
                       lines = detectedLines
@@ -437,14 +469,52 @@ object NoteImageHelper {
     }
   }
 
-  fun copyTextToClipboard(context: Context, label: String, text: String) {
+  private const val SENSITIVE_CLIPBOARD_TTL_MS = 30_000L
+  private val clipboardHandler = Handler(Looper.getMainLooper())
+  @Volatile private var pendingClipboardClear: Runnable? = null
+
+  fun copyTextToClipboard(
+    context: Context,
+    label: String,
+    text: String,
+    isSensitive: Boolean = false
+  ) {
     val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return
-    cm.setPrimaryClip(ClipData.newPlainText(label, text))
+    val clip = ClipData.newPlainText(label, text)
+    if (isSensitive) {
+      val key = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+        ClipDescription.EXTRA_IS_SENSITIVE
+      } else {
+        "android.content.extra.IS_SENSITIVE"
+      }
+      clip.description.extras = PersistableBundle().apply { putBoolean(key, true) }
+    }
+    cm.setPrimaryClip(clip)
+    pendingClipboardClear?.let { clipboardHandler.removeCallbacks(it) }
+    pendingClipboardClear = null
+    if (isSensitive) {
+      val appCtx = context.applicationContext
+      val clearTask = Runnable {
+        runCatching {
+          val mgr = appCtx.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return@runCatching
+          val current = mgr.primaryClip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.text?.toString()
+          if (current == text) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+              mgr.clearPrimaryClip()
+            } else {
+              mgr.setPrimaryClip(ClipData.newPlainText("", ""))
+            }
+          }
+        }
+      }
+      pendingClipboardClear = clearTask
+      clipboardHandler.postDelayed(clearTask, SENSITIVE_CLIPBOARD_TTL_MS)
+    }
   }
 
   fun copyImageToClipboard(context: Context, imagePath: String): Boolean {
     return runCatching {
-      val file = File(imagePath)
+      val file = CryptoVaultManager.resolveReadableFile(context, imagePath)
       if (!file.exists()) return false
       val uri = getFileProviderUri(context, file)
       val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return false
@@ -456,7 +526,7 @@ object NoteImageHelper {
 
   fun shareImage(context: Context, imagePath: String) {
     runCatching {
-      val file = File(imagePath)
+      val file = CryptoVaultManager.resolveReadableFile(context, imagePath)
       if (!file.exists()) return
       val uri = getFileProviderUri(context, file)
       val intent = Intent(Intent.ACTION_SEND).apply {
@@ -506,7 +576,7 @@ object NoteImageHelper {
     runCatching {
       val validUris = ArrayList<Uri>()
       imagePaths.forEach { p ->
-        val f = File(p)
+        val f = CryptoVaultManager.resolveReadableFile(context, p)
         if (f.exists()) validUris.add(getFileProviderUri(context, f))
       }
 

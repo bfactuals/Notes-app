@@ -88,6 +88,11 @@ fun rememberNoteEditorDockedBarActions(
           return@NoteEditorDockedBarActions
         }
         state.isAnnotatingOverNote = false
+        state.fullPageTargetDrawBlockId = null
+        if (state.bodyBlocks.any { it is com.example.data.NoteBodyBlock.DrawBlock }) {
+          state.strokes = emptyList()
+          state.undoneStrokes = emptyList()
+        }
         state.isFullPageDraw = true
       },
       onDrawOverNote = {
@@ -183,14 +188,23 @@ fun rememberNoteEditorDockedBarActions(
         }
       },
       onSelectDurationMs = { durationMs ->
+        if (state.isReceivedProtected) return@NoteEditorDockedBarActions
         state.expiresAt = if (durationMs <= 0L) 0L else System.currentTimeMillis() + durationMs
+        if (durationMs > 0L) state.preventScreenshot = true
         state.nowTick = System.currentTimeMillis()
         state.activePanel = ActiveEditorPanel.NONE
+      },
+      onUpdateTimerAndScreenshot = { durationMs, preventSs ->
+        if (state.isReceivedProtected) return@NoteEditorDockedBarActions
+        state.expiresAt = if (durationMs <= 0L) 0L else System.currentTimeMillis() + durationMs
+        state.preventScreenshot = preventSs || durationMs > 0L
+        state.nowTick = System.currentTimeMillis()
       },
       onSelectColor = { state.color = it },
       onRecordRecentNoteTintColor = { argb -> viewModel.recordRecentNoteTintColor(argb) },
       onSelectPattern = { state.backgroundPattern = it },
       onToggleReadMode = {
+        if (state.isReceivedProtected) return@NoteEditorDockedBarActions
         state.activePanel = ActiveEditorPanel.NONE
         state.selectedImagePath = null
         state.isCropPanActive = false
@@ -204,6 +218,7 @@ fun rememberNoteEditorDockedBarActions(
         }
       },
       onTogglePinNotification = {
+        if (state.isReceivedProtected) return@NoteEditorDockedBarActions
         state.activePanel = ActiveEditorPanel.NONE
         val nextPinned = !state.isPinnedNotification
         if (!nextPinned) {
@@ -236,6 +251,7 @@ fun rememberNoteEditorDockedBarActions(
         }
       },
       onToggleBiometricLock = {
+        if (state.isReceivedProtected) return@NoteEditorDockedBarActions
         state.activePanel = ActiveEditorPanel.NONE
         val nextLocked = !state.isBiometricLocked
         val activity = context.findFragmentActivity()
@@ -273,6 +289,12 @@ fun rememberNoteEditorDockedBarActions(
         state.activePanel = ActiveEditorPanel.NONE
         state.showVersionHistoryDialog = true
       },
+      onSignNote = {
+        if (!state.isReceivedNote && !state.isReadOnlyMode && !state.isReceivedProtected) {
+          state.activePanel = ActiveEditorPanel.NONE
+          state.showSignatureSheet = true
+        }
+      },
       onReminder = {
         state.activePanel = ActiveEditorPanel.NONE
         state.showReminderDialog = true
@@ -302,7 +324,8 @@ fun rememberNoteEditorDockedBarActions(
       onCopyAllText = {
         state.activePanel = ActiveEditorPanel.NONE
         val fullText = NoteImageHelper.formatNotePlainText(state.title, state.combinedBodyText(), state.checklistItems)
-        NoteImageHelper.copyTextToClipboard(context, state.title.ifBlank { "Note" }, fullText)
+        val isSensitive = state.isHidden || state.isBiometricLocked || state.hasScreenshotProtection || state.isReceivedProtected
+        NoteImageHelper.copyTextToClipboard(context, state.title.ifBlank { "Note" }, fullText, isSensitive = isSensitive)
         scope.launch { snackbarHostState.showSnackbar("All text copied to clipboard.") }
       },
       onSendShare = {

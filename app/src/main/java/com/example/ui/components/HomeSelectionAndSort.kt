@@ -220,6 +220,7 @@ fun HomeSelectionTopBar(
   allPinned: Boolean,
   allSelected: Boolean,
   enableSharing: Boolean,
+  isReceivedProtectedOnly: Boolean = false,
   onClearSelection: () -> Unit,
   onTogglePin: () -> Unit,
   onOpenColorPicker: () -> Unit,
@@ -278,28 +279,30 @@ fun HomeSelectionTopBar(
 
     Spacer(modifier = Modifier.weight(1f))
 
-    SelectionBarIconButton(
-      description = if (allPinned) "Unpin selected notes" else "Pin selected notes",
-      tag = "selection_pin_button",
-      onClick = onTogglePin
-    ) {
-      VeilIcons.Pin(tint = if (allPinned) colors.onAccentContainer else actionIconTint, size = 19.dp)
-    }
+    if (!isReceivedProtectedOnly) {
+      SelectionBarIconButton(
+        description = if (allPinned) "Unpin selected notes" else "Pin selected notes",
+        tag = "selection_pin_button",
+        onClick = onTogglePin
+      ) {
+        VeilIcons.Pin(tint = if (allPinned) colors.onAccentContainer else actionIconTint, size = 19.dp)
+      }
 
-    SelectionBarIconButton(
-      description = "Change color for selected notes",
-      tag = "selection_color_button",
-      onClick = onOpenColorPicker
-    ) {
-      VeilIcons.PaletteOutline(tint = actionIconTint, size = 19.dp)
-    }
+      SelectionBarIconButton(
+        description = "Change color for selected notes",
+        tag = "selection_color_button",
+        onClick = onOpenColorPicker
+      ) {
+        VeilIcons.PaletteOutline(tint = actionIconTint, size = 19.dp)
+      }
 
-    SelectionBarIconButton(
-      description = "Archive selected notes",
-      tag = "selection_archive_button",
-      onClick = onArchive
-    ) {
-      VeilIcons.Archive(tint = actionIconTint, size = 19.dp)
+      SelectionBarIconButton(
+        description = "Archive selected notes",
+        tag = "selection_archive_button",
+        onClick = onArchive
+      ) {
+        VeilIcons.Archive(tint = actionIconTint, size = 19.dp)
+      }
     }
 
     SelectionBarIconButton(
@@ -326,52 +329,54 @@ fun HomeSelectionTopBar(
         shape = RoundedCornerShape(18.dp)
       ) {
         val menuTextStyle = VeilThemeTokens.cardBodyStyle.copy(fontWeight = FontWeight.Normal)
-        DropdownMenuItem(
-          text = { Text("Reminder", style = menuTextStyle, color = colors.text) },
-          leadingIcon = { VeilIcons.Bell(tint = colors.text, size = 19.dp) },
-          onClick = {
-            menuExpanded = false
-            onOpenReminder()
-          },
-          modifier = Modifier.testTag("selection_menu_reminder")
-        )
-        DropdownMenuItem(
-          text = { Text("Labels", style = menuTextStyle, color = colors.text) },
-          leadingIcon = { VeilIcons.Tag(tint = colors.text, size = 19.dp) },
-          onClick = {
-            menuExpanded = false
-            onOpenLabels()
-          },
-          modifier = Modifier.testTag("selection_menu_labels")
-        )
-        DropdownMenuItem(
-          text = { Text("Copy", style = menuTextStyle, color = colors.text) },
-          leadingIcon = { VeilIcons.CopyOutline(tint = colors.text, size = 19.dp) },
-          onClick = {
-            menuExpanded = false
-            onMakeCopy()
-          },
-          modifier = Modifier.testTag("selection_menu_copy_note")
-        )
-        DropdownMenuItem(
-          text = { Text("Copy all text", style = menuTextStyle, color = colors.text) },
-          leadingIcon = { VeilIcons.NoteDoc(tint = colors.text, size = 19.dp) },
-          onClick = {
-            menuExpanded = false
-            onCopyAllText()
-          },
-          modifier = Modifier.testTag("selection_menu_copy_text")
-        )
-        if (enableSharing) {
+        if (!isReceivedProtectedOnly) {
           DropdownMenuItem(
-            text = { Text("Share", style = menuTextStyle, color = colors.text) },
-            leadingIcon = { VeilIcons.ShareOutline(tint = colors.text, size = 19.dp) },
+            text = { Text("Reminder", style = menuTextStyle, color = colors.text) },
+            leadingIcon = { VeilIcons.Bell(tint = colors.text, size = 19.dp) },
             onClick = {
               menuExpanded = false
-              onShare()
+              onOpenReminder()
             },
-            modifier = Modifier.testTag("selection_menu_share")
+            modifier = Modifier.testTag("selection_menu_reminder")
           )
+          DropdownMenuItem(
+            text = { Text("Labels", style = menuTextStyle, color = colors.text) },
+            leadingIcon = { VeilIcons.Tag(tint = colors.text, size = 19.dp) },
+            onClick = {
+              menuExpanded = false
+              onOpenLabels()
+            },
+            modifier = Modifier.testTag("selection_menu_labels")
+          )
+          DropdownMenuItem(
+            text = { Text("Copy", style = menuTextStyle, color = colors.text) },
+            leadingIcon = { VeilIcons.CopyOutline(tint = colors.text, size = 19.dp) },
+            onClick = {
+              menuExpanded = false
+              onMakeCopy()
+            },
+            modifier = Modifier.testTag("selection_menu_copy_note")
+          )
+          DropdownMenuItem(
+            text = { Text("Copy all text", style = menuTextStyle, color = colors.text) },
+            leadingIcon = { VeilIcons.NoteDoc(tint = colors.text, size = 19.dp) },
+            onClick = {
+              menuExpanded = false
+              onCopyAllText()
+            },
+            modifier = Modifier.testTag("selection_menu_copy_text")
+          )
+          if (enableSharing) {
+            DropdownMenuItem(
+              text = { Text("Share", style = menuTextStyle, color = colors.text) },
+              leadingIcon = { VeilIcons.ShareOutline(tint = colors.text, size = 19.dp) },
+              onClick = {
+                menuExpanded = false
+                onShare()
+              },
+              modifier = Modifier.testTag("selection_menu_share")
+            )
+          }
         }
         DropdownMenuItem(
           text = {

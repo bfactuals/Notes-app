@@ -74,7 +74,7 @@ object VeilCryptoBackupManager {
   private const val RECOVERY_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
 
   fun setupBackupCredentials(password: String): BackupSetupResult {
-    require(password.length >= 6) { "Backup password must be at least 6 characters." }
+    require(password.length >= 4) { "Backup password must be at least 4 characters." }
     val rng = SecureRandom()
     val dek = ByteArray(DEK_BYTES).also { rng.nextBytes(it) }
     val recoveryRaw = generateRecoveryKeyRaw(rng)
@@ -221,6 +221,16 @@ object VeilCryptoBackupManager {
       perm.uri == target && perm.isWritePermission
     }
   }
+
+  internal fun unwrapDekFromKeystoreB64(b64: String): ByteArray {
+    return unwrapDekFromKeystore(Base64.decode(b64, Base64.NO_WRAP))
+  }
+
+  internal fun tryUnwrapSlotBytes(slot: ByteArray, secret: String): ByteArray? =
+    tryUnwrapSlot(slot, secret)
+
+  internal fun normalizeRecoveryKey(input: String): String =
+    normalizeRecoveryKeyInput(input)
 
   private fun verifyTempBackupFile(file: File) {
     if (!file.exists() || file.length() < MIN_FILE_BYTES) {

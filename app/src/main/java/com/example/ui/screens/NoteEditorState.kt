@@ -14,6 +14,7 @@ import com.example.data.ChecklistItemData
 import com.example.data.CodeBlockData
 import com.example.data.DoodleBlockData
 import com.example.data.DoodleStrokeData
+import com.example.data.ImagePanData
 import com.example.data.NoteBodyBlock
 import com.example.data.NoteBodyBlockOps
 import com.example.data.NoteEntity
@@ -90,7 +91,30 @@ class NoteEditorState(
   var isBiometricLocked by mutableStateOf(false)
   var isViewOnce by mutableStateOf(false)
   var sharePacketId by mutableStateOf("")
+  var preventScreenshot by mutableStateOf(false)
+  var isReceivedNote by mutableStateOf(false)
+  var receivedAtMs by mutableLongStateOf(0L)
+  var signature by mutableStateOf<com.example.data.NoteSignatureData?>(null)
+  var showSignatureSheet by mutableStateOf(false)
+  var showSignatureDiffDialog by mutableStateOf(false)
+  var showInlineSignatureDiff by mutableStateOf(true)
   var savedLink by mutableStateOf<SavedLinkData?>(null)
+
+  val isReceivedProtected: Boolean
+    get() = isReceivedNote && (
+      isHidden ||
+      isBiometricLocked ||
+      expiresAt > 0L ||
+      preventScreenshot ||
+      isViewOnce ||
+      scratchCards.any { it.timerSeconds > 0 || it.preventScreenshot }
+    )
+
+  val hasScreenshotProtection: Boolean
+    get() = preventScreenshot ||
+      expiresAt > 0L ||
+      isViewOnce ||
+      scratchCards.any { it.timerSeconds > 0 || it.preventScreenshot }
 
   var textUndoStack by mutableStateOf<List<TextHistorySnapshot>>(emptyList())
   var textRedoStack by mutableStateOf<List<TextHistorySnapshot>>(emptyList())
@@ -107,6 +131,7 @@ class NoteEditorState(
   var imagePaths by mutableStateOf<List<String>>(emptyList())
   var imageFitModes by mutableStateOf<Set<String>>(emptySet())
   var imageCropBiases by mutableStateOf<Map<String, Float>>(emptyMap())
+  var imagePans by mutableStateOf<Map<String, ImagePanData>>(emptyMap())
   var selectedImagePath by mutableStateOf<String?>(null)
   var menuImagePath by mutableStateOf<String?>(null)
   var pendingPreviewImageUris by mutableStateOf<List<android.net.Uri>>(emptyList())
@@ -114,6 +139,8 @@ class NoteEditorState(
   var isCropPanActive by mutableStateOf(false)
   var viewingImageIndex by mutableStateOf<Int?>(null)
   var viewingImageAutoOcr by mutableStateOf(false)
+  var viewingScratchImagePath by mutableStateOf<String?>(null)
+  var viewingScratchImageProtected by mutableStateOf(false)
   var viewingTempDrawImagePath by mutableStateOf<String?>(null)
   var viewingTempDrawBlockId by mutableStateOf<Long?>(null)
   var viewingFullScreenDrawBlockId by mutableStateOf<Long?>(null)
@@ -131,6 +158,7 @@ class NoteEditorState(
   var undoneOverlayStrokes by mutableStateOf<List<DoodleStrokeData>>(emptyList())
   var hasInlineDrawBox by mutableStateOf(false)
   var activeDrawBlockId by mutableStateOf<Long?>(null)
+  var fullPageTargetDrawBlockId by mutableStateOf<Long?>(null)
   var activeResizeDrawBlockId by mutableStateOf<Long?>(null)
   var selectedDrawBlockId by mutableStateOf<Long?>(null)
   var menuDrawBlockId by mutableStateOf<Long?>(null)
@@ -533,9 +561,8 @@ class NoteEditorState(
     if (imageFitModes.contains(oldPath)) {
       imageFitModes = (imageFitModes - oldPath) + newPath
     }
-    imageCropBiases[oldPath]?.let { bias ->
-      imageCropBiases = (imageCropBiases - oldPath) + (newPath to bias)
-    }
+    imageCropBiases = imageCropBiases - oldPath
+    imagePans = imagePans - oldPath
     if (selectedImagePath == oldPath) selectedImagePath = newPath
     if (menuImagePath == oldPath) menuImagePath = null
     persistNote()
@@ -574,12 +601,16 @@ class NoteEditorState(
     mediaBlocks: List<NoteBodyBlock>,
     focusAfterTextBlock: Boolean
   ) {
-    val targetId = resolveTargetTextBlockId()
+    val targetId = if (hadCursorFocusForInsert) insertAnchorBlockId else resolveTargetTextBlockId()
     val targetIndex = bodyBlocks.indexOfFirst { it.id == targetId && it is NoteBodyBlock.TextBlock }
+      .takeIf { it >= 0 }
+      ?: bodyBlocks.indexOfFirst { it.id == resolveTargetTextBlockId() && it is NoteBodyBlock.TextBlock }
     if (targetIndex < 0) return
     val targetBlock = bodyBlocks[targetIndex] as NoteBodyBlock.TextBlock
-    val tfv = textFieldForBlock(targetId)
-    val cursor = tfv.selection.end.coerceIn(0, targetBlock.text.length)
+    val tfv = textFieldForBlock(targetBlock.id)
+    val rawCursor = if (hadCursorFocusForInsert) insertAnchorCursor else tfv.selection.end
+    val cursor = rawCursor.coerceIn(0, targetBlock.text.length)
+    hadCursorFocusForInsert = false
 
     val afterId = allocateBlockId()
     val (beforeBlock, afterBlock) = NoteBodyBlockOps.splitTextBlockAtCursor(targetBlock, cursor, afterId)
@@ -647,6 +678,7 @@ class NoteEditorState(
     imagePaths = NoteBodyBlockOps.orderedImagePaths(bodyBlocks)
     imageFitModes = imageFitModes - imgPath
     imageCropBiases = imageCropBiases - imgPath
+    imagePans = imagePans - imgPath
     if (selectedImagePath == imgPath) {
       selectedImagePath = null
       isCropPanActive = false
@@ -821,10 +853,13 @@ class NoteEditorState(
 
   fun promoteFullPageStrokesToInlineBlock() {
     if (strokes.isEmpty()) return
-    val existingDraw = bodyBlocks.filterIsInstance<NoteBodyBlock.DrawBlock>().firstOrNull()
+    val targetId = fullPageTargetDrawBlockId
+    val existingDraw = targetId?.let { id ->
+      bodyBlocks.filterIsInstance<NoteBodyBlock.DrawBlock>().firstOrNull { it.id == id }
+    }
     val ar = fullPageCanvasAspectRatio.takeIf { it > 0.1f }?.coerceIn(0.40f, 1.8f) ?: 0.56f
     if (existingDraw == null) {
-      val naturalHeight = (320f / ar).coerceIn(280f, 460f)
+      val naturalHeight = (320f / ar).coerceIn(240f, 440f)
       val block = NoteBodyBlock.DrawBlock(
         id = allocateBlockId(),
         strokes = strokes,
@@ -832,7 +867,32 @@ class NoteEditorState(
         widthFraction = 1f,
         aspectRatio = ar
       )
-      bodyBlocks = NoteBodyBlockOps.ensureTrailingTextBlock(listOf(block) + bodyBlocks, ::allocateBlockId)
+      if (hadCursorFocusForInsert) {
+        insertBlockAfterParagraph(
+          block = block,
+          anchorBlockId = insertAnchorBlockId,
+          anchorCursor = insertAnchorCursor,
+          focusAfterTextBlock = false
+        )
+        hadCursorFocusForInsert = false
+      } else {
+        val hasExistingContent = bodyBlocks.any {
+          (it is NoteBodyBlock.TextBlock && it.text.isNotBlank()) || it !is NoteBodyBlock.TextBlock
+        }
+        val updated = if (hasExistingContent) {
+          val last = bodyBlocks.lastOrNull()
+          if (last is NoteBodyBlock.TextBlock && last.text.isEmpty() && bodyBlocks.size > 1) {
+            bodyBlocks.dropLast(1) + block + last
+          } else {
+            bodyBlocks + block
+          }
+        } else {
+          listOf(block) + bodyBlocks
+        }
+        bodyBlocks = NoteBodyBlockOps.ensureTrailingTextBlock(updated, ::allocateBlockId)
+        rebuildTextFieldsAfterMerge()
+      }
+      fullPageTargetDrawBlockId = block.id
       inlineBoxHeightDp = naturalHeight
       inlineBoxWidthFrac = 1f
       hasInlineDrawBox = true
@@ -926,7 +986,12 @@ class NoteEditorState(
     isBiometricLocked = extras.isBiometricLocked
     isViewOnce = extras.isViewOnce
     sharePacketId = extras.sharePacketId
-    if (extras.isViewOnce) {
+    preventScreenshot = extras.preventScreenshot
+    isReceivedNote = extras.isReceivedNote
+    receivedAtMs = extras.receivedAtMs
+    signature = extras.signature
+    showInlineSignatureDiff = true
+    if (extras.isViewOnce || isReceivedProtected) {
       isReadOnlyMode = true
     }
     savedLink = existing.toSavedLinkData(extras)
@@ -1022,12 +1087,14 @@ class NoteEditorState(
     imagePaths = NoteBodyBlockOps.orderedImagePaths(loadedBlocks)
     imageFitModes = extras.imageFitModes.filter { p -> imagePaths.contains(p) }.toSet()
     imageCropBiases = extras.imageCropBiases.filterKeys { p -> imagePaths.contains(p) }
+    imagePans = extras.imagePans.filterKeys { p -> imagePaths.contains(p) }
     selectedImagePath = null
     isCropPanActive = false
 
     val drawBlocks = loadedBlocks.filterIsInstance<NoteBodyBlock.DrawBlock>()
     hasInlineDrawBox = drawBlocks.isNotEmpty()
     activeDrawBlockId = null
+    fullPageTargetDrawBlockId = null
     activeResizeDrawBlockId = null
     drawUndoneStacks = emptyMap()
     extras.doodle?.let { d ->
@@ -1112,13 +1179,32 @@ class NoteEditorState(
         overlayStrokes = overlayStrokes,
         imageFitModes = imageFitModes.filter { p -> orderedImgs.contains(p) }.toSet(),
         imageCropBiases = imageCropBiases.filterKeys { p -> orderedImgs.contains(p) },
+        imagePans = imagePans.filter { (p, pan) -> orderedImgs.contains(p) && !pan.isDefault },
         bodyBlocks = if (persistBlocks) bodyBlocks else emptyList(),
         voiceNotes = cleanVoiceNotes,
         attachedMusic = attachedMusic,
         isViewOnce = isViewOnce,
-        sharePacketId = sharePacketId
+        sharePacketId = sharePacketId,
+        preventScreenshot = preventScreenshot,
+        isReceivedNote = isReceivedNote,
+        receivedAtMs = receivedAtMs,
+        signature = signature
       )
     )
+  }
+
+  fun applySignature(strokes: List<DoodleStrokeData>) {
+    if (isReceivedNote || isReadOnlyMode || isReceivedProtected || isViewOnce) return
+    val clean = strokes.filter { it.points.isNotEmpty() }
+    if (clean.isEmpty()) return
+    signature = com.example.data.NoteSignatureData(
+      strokes = clean,
+      signedAtMs = System.currentTimeMillis(),
+      signedTitle = title,
+      signedContent = combinedBodyText()
+    )
+    showInlineSignatureDiff = true
+    persistNote()
   }
 
   fun isCompletelyBlank(): Boolean {
@@ -1130,6 +1216,7 @@ class NoteEditorState(
     val hasAnyImages = bodyBlocks.any { it is NoteBodyBlock.ImageBlock } || imagePaths.isNotEmpty()
     val hasVoiceNotes = voiceNotes.isNotEmpty()
     val hasAttachedMusic = attachedMusic != null
+    val hasSignature = signature != null
     val isLink = savedLink != null || note?.isLinkCard == true
     return !isLink &&
       title.isBlank() &&
@@ -1141,7 +1228,8 @@ class NoteEditorState(
       overlayStrokes.isEmpty() &&
       !hasAnyImages &&
       !hasVoiceNotes &&
-      !hasAttachedMusic
+      !hasAttachedMusic &&
+      !hasSignature
   }
 
   fun dismissInlineDrawFocus() {
@@ -1164,8 +1252,10 @@ class NoteEditorState(
       showFormatBar = false
     }
     if (selectedImagePath != null) {
+      val wasPanActive = isCropPanActive
       selectedImagePath = null
       isCropPanActive = false
+      if (wasPanActive) persistNote()
     }
     if (selectedDrawBlockId != null) {
       selectedDrawBlockId = null

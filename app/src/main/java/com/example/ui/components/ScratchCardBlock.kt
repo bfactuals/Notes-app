@@ -13,6 +13,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -35,6 +36,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
@@ -43,6 +45,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
+import com.example.backup.CryptoVaultManager
 import com.example.data.ScratchCardData
 import com.example.ui.theme.LocalVeilFontFamily
 import com.example.ui.theme.VeilTextStyles
@@ -60,9 +63,11 @@ fun ScratchCardBlock(
   onUpdateCard: (ScratchCardData) -> Unit,
   onDeleteCard: () -> Unit,
   onExpiredVanish: (ScratchCardData) -> Unit = {},
+  onOpenImageLightbox: (ScratchCardData) -> Unit = {},
   onGestureLockChanged: (Boolean) -> Unit,
   modifier: Modifier = Modifier
 ) {
+  val context = LocalContext.current
   val colors = VeilThemeTokens.colors
   val haptic = LocalHapticFeedback.current
   val fontFamily = LocalVeilFontFamily.current
@@ -280,11 +285,27 @@ fun ScratchCardBlock(
           when (card.contentType) {
             "image" -> {
               if (card.imagePath.isNotBlank()) {
+                val latestOnOpenLightbox by rememberUpdatedState(onOpenImageLightbox)
                 AsyncImage(
-                  model = File(card.imagePath),
+                  model = CryptoVaultManager.resolveReadableFile(context, card.imagePath),
                   contentDescription = "Hidden scratch image",
                   contentScale = ContentScale.Crop,
-                  modifier = Modifier.fillMaxSize()
+                  modifier = Modifier
+                    .fillMaxSize()
+                    .then(
+                      if (card.isRevealed) {
+                        Modifier
+                          .pointerInput(card.id, card.imagePath, card.isRevealed) {
+                            detectTapGestures(
+                              onTap = { latestOnOpenLightbox(latestCardRef) },
+                              onDoubleTap = { latestOnOpenLightbox(latestCardRef) }
+                            )
+                          }
+                          .testTag("scratch_revealed_image_${card.id}")
+                      } else {
+                        Modifier
+                      }
+                    )
                 )
               }
             }

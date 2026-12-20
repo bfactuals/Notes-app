@@ -3,6 +3,7 @@ package com.example.viewmodel
 import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.backup.CryptoVaultManager
 import com.example.data.AppIntegrityGuard
 import com.example.data.NoteEntity
 import com.example.data.NoteExtrasCodec
@@ -21,6 +22,7 @@ import com.example.data.BackupPreferences
 import com.example.data.DriveBackupConfigState
 import com.example.data.ProUnlockManager
 import com.example.data.SmartLinkUtils
+import com.example.data.TelegramPopupConfig
 import com.example.data.VeilDatabase
 import com.example.data.VeilPreferences
 import com.example.share.VeilPackageCodec
@@ -48,13 +50,24 @@ import kotlinx.coroutines.sync.withLock
 class VeilViewModel(application: Application) : AndroidViewModel(application) {
   companion object {
     private const val THIRTY_DAYS_MS = 30L * 24L * 60L * 60L * 1000L
-    private const val SELF_DESTRUCT_CHECK_INTERVAL_MS = 30_000L
+    private const val SELF_DESTRUCT_CHECK_INTERVAL_MS = 5_000L
   }
 
-  internal val repository: NoteRepository
-  internal val preferences: VeilPreferences
-  internal val backupPreferences: BackupPreferences
-  internal val remoteConfigRepository: RemoteConfigRepository
+  private val integrityTrustedOnLaunch: Boolean
+
+  init {
+    CryptoVaultManager.initAppContext(application)
+    ProUnlockManager.init(application)
+    integrityTrustedOnLaunch = AppIntegrityGuard.verifyAppIntegrity(application).isTrusted
+    NoteReminderScheduler.ensureNotificationChannel(application)
+    StickyNoteNotificationHelper.ensureChannel(application)
+  }
+
+  private val db = VeilDatabase.getDatabase(application)
+  internal val repository: NoteRepository = NoteRepository(db.noteDao())
+  internal val preferences: VeilPreferences = VeilPreferences(application)
+  internal val backupPreferences: BackupPreferences = BackupPreferences(application)
+  internal val remoteConfigRepository: RemoteConfigRepository = RemoteConfigRepository(preferences)
   internal var updateDownloadJob: Job? = null
   private val importMutex = kotlinx.coroutines.sync.Mutex()
   private val pcWorkspaceServer: PcWorkspaceServer by lazy {
@@ -68,6 +81,35 @@ class VeilViewModel(application: Application) : AndroidViewModel(application) {
 
   private val _hasRoomLoaded = MutableStateFlow(false)
   private val _hasSeededChecked = MutableStateFlow(false)
+  private val _isAppIntegrityTrusted = MutableStateFlow(integrityTrustedOnLaunch)
+  val isAppIntegrityTrusted: StateFlow<Boolean> = _isAppIntegrityTrusted
+
+  internal val _remoteConfig = MutableStateFlow(RemoteConfig())
+  val remoteConfig: StateFlow<RemoteConfig> = _remoteConfig
+
+  internal val _proCelebrationEvent = MutableStateFlow(0)
+  val proCelebrationEvent: StateFlow<Int> = _proCelebrationEvent
+
+  internal val _isRefreshingConfig = MutableStateFlow(false)
+  val isRefreshingConfig: StateFlow<Boolean> = _isRefreshingConfig
+
+  internal val _remoteVersionInfo = MutableStateFlow<RemoteVersionInfo?>(null)
+  val remoteVersionInfo: StateFlow<RemoteVersionInfo?> = _remoteVersionInfo
+
+  internal val _availableUpdate = MutableStateFlow<RemoteVersionInfo?>(null)
+  val availableUpdate: StateFlow<RemoteVersionInfo?> = _availableUpdate
+
+  internal val _isMandatoryUpdate = MutableStateFlow(false)
+  val isMandatoryUpdate: StateFlow<Boolean> = _isMandatoryUpdate
+
+  internal val _isOptionalUpdateDismissed = MutableStateFlow(false)
+  val isOptionalUpdateDismissed: StateFlow<Boolean> = _isOptionalUpdateDismissed
+
+  internal val _updateDownloadState = MutableStateFlow<UpdateDownloadState>(UpdateDownloadState.Idle)
+  val updateDownloadState: StateFlow<UpdateDownloadState> = _updateDownloadState
+
+  internal val _qrReachableMap = MutableStateFlow<Map<String, Boolean>>(emptyMap())
+  val qrReachableMap: StateFlow<Map<String, Boolean>> = _qrReachableMap
 
   val isLoading: StateFlow<Boolean> = combine(
     _hasRoomLoaded,
@@ -75,37 +117,6 @@ class VeilViewModel(application: Application) : AndroidViewModel(application) {
   ) { roomLoaded, seedChecked ->
     !roomLoaded || !seedChecked
   }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), true)
-
-  private val _isAppIntegrityTrusted = MutableStateFlow(true)
-  val isAppIntegrityTrusted: StateFlow<Boolean> = _isAppIntegrityTrusted
-
-  init {
-    ProUnlockManager.init(application)
-    val integrity = AppIntegrityGuard.verifyAppIntegrity(application)
-    _isAppIntegrityTrusted.value = integrity.isTrusted
-    val db = VeilDatabase.getDatabase(application)
-    repository = NoteRepository(db.noteDao())
-    preferences = VeilPreferences(application)
-    backupPreferences = BackupPreferences(application)
-    remoteConfigRepository = RemoteConfigRepository(preferences)
-    NoteReminderScheduler.ensureNotificationChannel(application)
-    StickyNoteNotificationHelper.ensureChannel(application)
-    viewModelScope.launch {
-      preferences.ensureFirstInstallTimeRecorded()
-      val cached = remoteConfigRepository.loadCachedConfig()
-      _remoteConfig.value = cached
-      evaluateVersionUpdate(cached.appUpdate.toRemoteVersionInfo(), reopenIfOptional = false)
-      if (integrity.isTrusted) {
-        refreshRemoteData(force = true)
-      }
-    }
-    viewModelScope.launch {
-      VeilWelcomeSeeder.seedWelcomeNoteIfFirstLaunch(repository, preferences)
-      _hasSeededChecked.value = true
-    }
-    runStartupMaintenance()
-    startPeriodicSelfDestructWatcher()
-  }
 
   val activeNotes: StateFlow<List<NoteEntity>> = repository.activeNotes
     .onEach { _hasRoomLoaded.value = true }
@@ -163,29 +174,19 @@ class VeilViewModel(application: Application) : AndroidViewModel(application) {
   val hapticFeedbackEnabled: StateFlow<Boolean> = preferences.hapticFeedbackEnabled
     .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), true)
 
+  val savedSignatureStrokes: StateFlow<List<com.example.data.DoodleStrokeData>> =
+    preferences.savedSignatureStrokes
+      .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
   val customAboutLogoPath: StateFlow<String> = preferences.customAboutLogoPath
     .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), "")
-
-  internal val _remoteConfig = MutableStateFlow(RemoteConfig())
-  val remoteConfig: StateFlow<RemoteConfig> = _remoteConfig
 
   val proFeatures: StateFlow<ProFeaturesConfig> = combine(
     preferences.proFeatures,
     _remoteConfig,
     ProUnlockManager.state
   ) { localPro, cfg, unlock ->
-    if (unlock.isCreatorProMode || cfg.remoteControls.proFreeForAll) {
-      ProFeaturesConfig(
-        selfDestructEnabled = true,
-        inlineCalcEnabled = true,
-        codeBlocksEnabled = true,
-        versionHistoryEnabled = true,
-        pinNotificationEnabled = true,
-        biometricLockEnabled = true,
-        smartLinkSaverEnabled = true,
-        backgroundMusicEnabled = true
-      )
-    } else if (unlock.isPromoProUnlocked) {
+    if (unlock.isAnyProUnlocked || cfg.remoteControls.proFreeForAll) {
       localPro
     } else {
       ProFeaturesConfig()
@@ -204,9 +205,6 @@ class VeilViewModel(application: Application) : AndroidViewModel(application) {
     unlock.isAnyProUnlocked || cfg.remoteControls.proFreeForAll
   }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
 
-  internal val _proCelebrationEvent = MutableStateFlow(0)
-  val proCelebrationEvent: StateFlow<Int> = _proCelebrationEvent
-
   fun redeemPromoCode(rawCode: String): Boolean {
     val ok = ProUnlockManager.verifyAndUnlockPromoCode(
       context = getApplication(),
@@ -215,11 +213,18 @@ class VeilViewModel(application: Application) : AndroidViewModel(application) {
     )
     if (ok) {
       viewModelScope.launch {
-        preferences.setAllProFeatures(true)
+        preferences.ensureProToolsInitializedIfNeeded()
         _proCelebrationEvent.update { it + 1 }
       }
     }
     return ok
+  }
+
+  fun unlockAllProFromCreator() {
+    ProUnlockManager.setCreatorProMode(getApplication(), true)
+    viewModelScope.launch {
+      preferences.ensureProToolsInitializedIfNeeded()
+    }
   }
 
   fun triggerProCelebrationPreview() {
@@ -243,27 +248,6 @@ class VeilViewModel(application: Application) : AndroidViewModel(application) {
 
   val fontStyle: StateFlow<String> = preferences.fontStyle
     .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), VeilPreferences.FONT_STYLE_SANS)
-
-  internal val _isRefreshingConfig = MutableStateFlow(false)
-  val isRefreshingConfig: StateFlow<Boolean> = _isRefreshingConfig
-
-  internal val _remoteVersionInfo = MutableStateFlow<RemoteVersionInfo?>(null)
-  val remoteVersionInfo: StateFlow<RemoteVersionInfo?> = _remoteVersionInfo
-
-  internal val _availableUpdate = MutableStateFlow<RemoteVersionInfo?>(null)
-  val availableUpdate: StateFlow<RemoteVersionInfo?> = _availableUpdate
-
-  internal val _isMandatoryUpdate = MutableStateFlow(false)
-  val isMandatoryUpdate: StateFlow<Boolean> = _isMandatoryUpdate
-
-  internal val _isOptionalUpdateDismissed = MutableStateFlow(false)
-  val isOptionalUpdateDismissed: StateFlow<Boolean> = _isOptionalUpdateDismissed
-
-  internal val _updateDownloadState = MutableStateFlow<UpdateDownloadState>(UpdateDownloadState.Idle)
-  val updateDownloadState: StateFlow<UpdateDownloadState> = _updateDownloadState
-
-  internal val _qrReachableMap = MutableStateFlow<Map<String, Boolean>>(emptyMap())
-  val qrReachableMap: StateFlow<Map<String, Boolean>> = _qrReachableMap
 
   val dismissedAnnouncementHash: StateFlow<String> = preferences.dismissedAnnouncementHash
     .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), "")
@@ -302,7 +286,17 @@ class VeilViewModel(application: Application) : AndroidViewModel(application) {
     .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), true)
 
   val showTopFilterTabs: StateFlow<Boolean> = preferences.showTopFilterTabs
+    .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), true)
+
+  val allowScreenshotsInVault: StateFlow<Boolean> = preferences.allowScreenshotsInVault
     .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
+
+  val filterPillOrder: StateFlow<List<String>> = preferences.filterPillOrder
+    .stateIn(
+      viewModelScope,
+      SharingStarted.WhileSubscribed(5000),
+      VeilPreferences.readFilterPillOrderSync(application)
+    )
 
   val swipeToArchive: StateFlow<Boolean> = preferences.swipeToArchive
     .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
@@ -347,12 +341,38 @@ class VeilViewModel(application: Application) : AndroidViewModel(application) {
   val areHiddenNotesRevealed: StateFlow<Boolean> = _areHiddenNotesRevealed
 
   private val _isStealthEditorOpen = MutableStateFlow(false)
+  private val _isReceivedTabActive = MutableStateFlow(false)
+  private val _editorFlagSecureOverride = MutableStateFlow<Boolean?>(null)
+  private val _protectedAutoLockTick = MutableStateFlow(0)
+  val protectedAutoLockTick: StateFlow<Int> = _protectedAutoLockTick.asStateFlow()
+
+  @Volatile var isExternalPickerActive: Boolean = false
+    private set
+
+  internal val _creatorBypassFlagSecure = MutableStateFlow(false)
+  val creatorBypassFlagSecure: StateFlow<Boolean> = _creatorBypassFlagSecure.asStateFlow()
+
+  internal val _previewUpdateDialog = MutableStateFlow<RemoteVersionInfo?>(null)
+  val previewUpdateDialog: StateFlow<RemoteVersionInfo?> = _previewUpdateDialog.asStateFlow()
+
+  internal val _previewTelegramPopup = MutableStateFlow<TelegramPopupConfig?>(null)
+  val previewTelegramPopup: StateFlow<TelegramPopupConfig?> = _previewTelegramPopup.asStateFlow()
+
+  private val baseStealthSessionActive = combine(
+    _areHiddenNotesRevealed,
+    _isReceivedTabActive,
+    _editorFlagSecureOverride,
+    _isStealthEditorOpen,
+    allowScreenshotsInVault
+  ) { vaultRevealed, receivedTab, editorOverride, legacyEditorSecured, allowVaultSs ->
+    editorOverride ?: (receivedTab || (vaultRevealed && !allowVaultSs) || legacyEditorSecured)
+  }
 
   val isStealthSessionActive: StateFlow<Boolean> = combine(
-    _areHiddenNotesRevealed,
-    _isStealthEditorOpen
-  ) { vaultRevealed, editorSecured ->
-    vaultRevealed || editorSecured
+    baseStealthSessionActive,
+    _creatorBypassFlagSecure
+  ) { base, creatorBypass ->
+    if (creatorBypass) false else base
   }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
 
   private val _currentDrawerScreen = MutableStateFlow("notes")
@@ -366,6 +386,38 @@ class VeilViewModel(application: Application) : AndroidViewModel(application) {
 
   private val _pendingIncomingVeilFile = MutableStateFlow<File?>(null)
   val pendingIncomingVeilFile: StateFlow<File?> = _pendingIncomingVeilFile.asStateFlow()
+
+  init {
+    viewModelScope.launch {
+      preferences.ensureFirstInstallTimeRecorded()
+      val cached = remoteConfigRepository.loadCachedConfig()
+      _remoteConfig.value = cached
+      evaluateVersionUpdate(cached.appUpdate.toRemoteVersionInfo(), reopenIfOptional = false)
+      if (integrityTrustedOnLaunch) {
+        refreshRemoteData(force = true)
+      }
+    }
+    viewModelScope.launch {
+      VeilWelcomeSeeder.seedWelcomeNoteIfFirstLaunch(repository, preferences)
+      _hasSeededChecked.value = true
+    }
+    viewModelScope.launch {
+      combine(ProUnlockManager.state, _remoteConfig) { unlock, cfg ->
+        unlock.isAnyProUnlocked || cfg.remoteControls.proFreeForAll
+      }.collect { unlocked ->
+        if (unlocked) {
+          preferences.ensureProToolsInitializedIfNeeded()
+        }
+      }
+    }
+    viewModelScope.launch(Dispatchers.IO) {
+      if (preferences.proGiftClaimed.first()) {
+        ProUnlockManager.grantLocalPromoUnlock(getApplication())
+      }
+    }
+    runStartupMaintenance()
+    startPeriodicSelfDestructWatcher()
+  }
 
   fun enqueueIncomingVeilFile(file: File) {
     _pendingIncomingVeilFile.value = file
@@ -490,11 +542,30 @@ class VeilViewModel(application: Application) : AndroidViewModel(application) {
   fun panicHide() {
     _areHiddenNotesRevealed.value = false
     _isStealthEditorOpen.value = false
+    _editorFlagSecureOverride.value = null
     _searchQuery.value = ""
+    CryptoVaultManager.wipeTempDecryptedVaultMedia(getApplication())
+  }
+
+  fun setExternalPickerActive(active: Boolean) {
+    isExternalPickerActive = active
+  }
+
+  fun triggerProtectedAutoLock() {
+    panicHide()
+    _protectedAutoLockTick.update { it + 1 }
   }
 
   fun setStealthEditorOpen(open: Boolean) {
     _isStealthEditorOpen.value = open
+  }
+
+  fun setReceivedTabActive(active: Boolean) {
+    _isReceivedTabActive.value = active
+  }
+
+  fun setEditorFlagSecureOverride(secured: Boolean?) {
+    _editorFlagSecureOverride.value = secured
   }
 
   fun setDrawerScreen(screen: String, labelFilter: String? = null) {
@@ -641,12 +712,16 @@ class VeilViewModel(application: Application) : AndroidViewModel(application) {
           val now = System.currentTimeMillis()
           val nextSort = repository.getMinSortOrder() - 1
           val extras = NoteExtrasCodec.decode(imported.checklistJson)
-          val shouldHideInVault = imported.isHidden || extras.isBiometricLocked || extras.isViewOnce
+          val stampedExtras = extras.copy(
+            isReceivedNote = true,
+            receivedAtMs = now
+          )
           val cleanNote = imported.copy(
             id = 0L,
             isArchived = false,
             isTrashed = false,
-            isHidden = shouldHideInVault,
+            isHidden = false, // All imported/QR notes route exclusively to Received
+            checklistJson = NoteExtrasCodec.encode(stampedExtras),
             sortOrder = nextSort,
             createdAt = now,
             updatedAt = now
@@ -711,6 +786,34 @@ class VeilViewModel(application: Application) : AndroidViewModel(application) {
     viewModelScope.launch {
       preferences.recordRecentNoteTintColor(argb)
     }
+  }
+
+  fun applySignatureToNote(
+    note: NoteEntity,
+    strokes: List<com.example.data.DoodleStrokeData>
+  ): NoteEntity {
+    val cleanStrokes = strokes.filter { it.points.isNotEmpty() }
+    if (cleanStrokes.isEmpty()) return note
+    val extras = NoteExtrasCodec.decode(note.checklistJson)
+    if (extras.isReceivedNote) return note
+    val now = System.currentTimeMillis()
+    val sig = com.example.data.NoteSignatureData(
+      strokes = cleanStrokes,
+      signedAtMs = now,
+      signedTitle = note.title,
+      signedContent = note.content
+    )
+    val updated = note.copy(
+      checklistJson = NoteExtrasCodec.encode(extras.copy(signature = sig)),
+      updatedAt = now
+    )
+    if (updated.id > 0L) {
+      viewModelScope.launch(Dispatchers.IO) {
+        repository.updateNote(updated)
+        scheduleDebouncedDriveBackupIfEnabled()
+      }
+    }
+    return updated
   }
 
   override fun onCleared() {

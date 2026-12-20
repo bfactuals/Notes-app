@@ -50,7 +50,8 @@ class NoteEditorFormattingController(
   private val focusManager: FocusManager,
   private val keyboardController: SoftwareKeyboardController?,
   private val textToolbar: TextToolbar,
-  private val proFeatures: ProFeaturesConfig
+  private val proFeatures: ProFeaturesConfig,
+  private val onSpansOrHeadingsChanged: () -> Unit = {}
 ) {
   fun pushTextUndoSnapshot(force: Boolean = false, prevText: String = getContentField().text, nextText: String = getContentField().text) {
     val now = System.currentTimeMillis()
@@ -148,7 +149,7 @@ class NoteEditorFormattingController(
     val cur = getContentField().selection
     if (!cur.collapsed) return cur
     val recent = getLastNonEmptySelection()
-    val withinWindow = (System.currentTimeMillis() - getLastNonEmptySelectionMs()) < 8000L
+    val withinWindow = (System.currentTimeMillis() - getLastNonEmptySelectionMs()) < 30_000L
     return if (!recent.collapsed && withinWindow && recent.max <= getContentField().text.length) {
       recent
     } else {
@@ -217,6 +218,7 @@ class NoteEditorFormattingController(
     )
     preserveSelection(targetSel)
     setTextRedoStack(emptyList())
+    onSpansOrHeadingsChanged()
   }
 
   fun toggleInlineRichStyle(style: String) {
@@ -233,6 +235,7 @@ class NoteEditorFormattingController(
       preserveSelection(targetSel)
       setPendingInlineStyles(stylesActiveAtCursor(nextSpans, targetSel, getContentField().text.length))
       setTextRedoStack(emptyList())
+      onSpansOrHeadingsChanged()
     } else {
       setPendingInlineStyles(
         if (style in getPendingInlineStyles()) {
@@ -259,6 +262,7 @@ class NoteEditorFormattingController(
       preserveSelection(targetSel)
       setPendingInlineStyles(stylesActiveAtCursor(nextSpans, targetSel, getContentField().text.length))
       setTextRedoStack(emptyList())
+      onSpansOrHeadingsChanged()
     } else {
       val currentPending = getPendingInlineStyles()
       val withoutHl = currentPending.filterNot { RichStyle.isHighlightStyle(it) }.toSet()
@@ -288,6 +292,7 @@ class NoteEditorFormattingController(
       preserveSelection(targetSel)
       setPendingInlineStyles(stylesActiveAtCursor(nextSpans, targetSel, textLen))
       setTextRedoStack(emptyList())
+      onSpansOrHeadingsChanged()
     } else {
       val withoutHl = getPendingInlineStyles().filterNot { RichStyle.isHighlightStyle(it) }.toSet()
       setPendingInlineStyles(withoutHl + highlightStyle)
@@ -307,6 +312,7 @@ class NoteEditorFormattingController(
       preserveSelection(targetSel)
       setPendingInlineStyles(stylesActiveAtCursor(nextSpans, targetSel, getContentField().text.length))
       setTextRedoStack(emptyList())
+      onSpansOrHeadingsChanged()
     } else {
       setPendingInlineStyles(getPendingInlineStyles().filterNot { RichStyle.isHighlightStyle(it) }.toSet())
     }

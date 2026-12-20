@@ -15,18 +15,33 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.union
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.zIndex
+import kotlinx.coroutines.delay
 import com.example.ui.components.DrawingStampType
 import com.example.ui.components.EditorDrawTool
 import com.example.ui.components.EditorStrokeStyle
@@ -74,6 +89,7 @@ class NoteEditorDockedBarActions(
   val onInsertDateTime: () -> Unit = {},
   val onShareSelectedTextCard: () -> Unit = {},
   val onSelectDurationMs: (Long) -> Unit,
+  val onUpdateTimerAndScreenshot: (Long, Boolean) -> Unit = { d, _ -> onSelectDurationMs(d) },
   val onSelectColor: (String) -> Unit,
   val onRecordRecentNoteTintColor: (Int) -> Unit = {},
   val onSelectPattern: (String) -> Unit,
@@ -81,6 +97,7 @@ class NoteEditorDockedBarActions(
   val onTogglePinNotification: () -> Unit,
   val onToggleBiometricLock: () -> Unit,
   val onVersionHistory: () -> Unit,
+  val onSignNote: () -> Unit = {},
   val onReminder: () -> Unit,
   val onLabels: () -> Unit,
   val onFindInNote: () -> Unit,
@@ -117,20 +134,26 @@ fun NoteEditorDockedBar(
   screenBg: Color,
   sheetSurfaceColor: Color,
   tonalSurfaceColor: Color,
+  contentInk: Color = com.example.ui.theme.VeilThemeTokens.colors.text,
+  mutedInk: Color = com.example.ui.theme.VeilThemeTokens.colors.muted,
   isColoredNote: Boolean = false,
   activePanel: ActiveEditorPanel,
   showFormatBar: Boolean,
   isReadOnlyMode: Boolean,
+  isReceivedProtected: Boolean = false,
   isInlineDrawActive: Boolean,
   isAnnotatingOverNote: Boolean = false,
   showInlineBrushPopover: Boolean,
   showInlineStampPicker: Boolean = false,
   showTimerButton: Boolean,
   expiresAt: Long,
+  preventScreenshot: Boolean = false,
   nowTick: Long,
   hasReminder: Boolean,
   hasLabels: Boolean,
   enableSharing: Boolean,
+  showSignOption: Boolean = false,
+  isSigned: Boolean = false,
   showVersionHistory: Boolean,
   versionCount: Int,
   showCodeBlockOption: Boolean,
@@ -166,25 +189,51 @@ fun NoteEditorDockedBar(
   actions: NoteEditorDockedBarActions,
   modifier: Modifier = Modifier
 ) {
-  Column(
+  val density = LocalDensity.current
+  val imeBottomPx = WindowInsets.ime.getBottom(density)
+  var isPanelReady by remember { mutableStateOf(true) }
+  LaunchedEffect(activePanel) {
+    if (activePanel == ActiveEditorPanel.NONE) {
+      isPanelReady = false
+    } else if (imeBottomPx > 12) {
+      isPanelReady = false
+      val startMs = System.currentTimeMillis()
+      while (System.currentTimeMillis() - startMs < 180L) {
+        delay(16L)
+      }
+      isPanelReady = true
+    } else {
+      isPanelReady = true
+    }
+  }
+  val showActivePanel = activePanel != ActiveEditorPanel.NONE && isPanelReady
+
+  Box(
     modifier = modifier
       .fillMaxWidth()
-      .background(screenBg)
-      .navigationBarsPadding()
+      .windowInsetsPadding(WindowInsets.navigationBars.union(WindowInsets.ime))
   ) {
     val isAnyDrawingActive = isInlineDrawActive || isAnnotatingOverNote
     if (!isAnyDrawingActive) {
-      Column(modifier = Modifier.fillMaxWidth()) {
-        val sheetBorderColor = if (com.example.ui.theme.VeilThemeTokens.colors.isDark) {
-          Color.White.copy(alpha = 0.10f)
-        } else {
-          Color.Black.copy(alpha = 0.09f)
-        }
-        val floatingSheetModifier = Modifier
-          .padding(start = 10.dp, end = 10.dp, bottom = 8.dp)
+      val sheetBorderColor = if (sheetSurfaceColor.luminance() < 0.45f) {
+        Color.White.copy(alpha = 0.12f)
+      } else {
+        Color.Black.copy(alpha = 0.09f)
+      }
+      val floatingSheetModifier = Modifier
+        .padding(start = 10.dp, end = 10.dp, bottom = 8.dp)
+
+      // Floating panels expand upward cleanly above the stationary 65dp bottom bar without pushing or resizing it
+      Column(
+        modifier = Modifier
+          .align(Alignment.BottomCenter)
+          .fillMaxWidth()
+          .padding(bottom = 65.dp)
+          .zIndex(1f)
+      ) {
 
         AnimatedVisibility(
-          visible = activePanel == ActiveEditorPanel.INSERT && !isReadOnlyMode,
+          visible = showActivePanel && activePanel == ActiveEditorPanel.INSERT && !isReadOnlyMode,
           enter = fadeIn(tween(if (reduceMotion) 0 else 180)) +
             expandVertically(spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMedium)) +
             slideInVertically(tween(if (reduceMotion) 0 else 180)) { it / 6 },
@@ -195,6 +244,8 @@ fun NoteEditorDockedBar(
           InsertMenuSheet(
             sheetBg = sheetSurfaceColor,
             tonalColor = tonalSurfaceColor,
+            contentInk = contentInk,
+            isColoredNote = isColoredNote,
             isSongActive = isSongActive,
             isMusicPlaying = isMusicPlaying,
             onAddImage = actions.onAddImage,
@@ -216,7 +267,7 @@ fun NoteEditorDockedBar(
         }
 
         AnimatedVisibility(
-          visible = activePanel == ActiveEditorPanel.TIMER && showTimerButton,
+          visible = showActivePanel && activePanel == ActiveEditorPanel.TIMER && showTimerButton && !isReceivedProtected,
           enter = fadeIn(tween(if (reduceMotion) 0 else 180)) +
             expandVertically(spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMedium)) +
             slideInVertically(tween(if (reduceMotion) 0 else 180)) { it / 6 },
@@ -226,15 +277,18 @@ fun NoteEditorDockedBar(
         ) {
           SelfDestructQuickPopup(
             currentExpiresAt = expiresAt,
+            preventScreenshot = preventScreenshot,
             sheetBg = sheetSurfaceColor,
             tonalColor = tonalSurfaceColor,
-            onSelectDurationMs = actions.onSelectDurationMs,
+            contentInk = contentInk,
+            mutedInk = mutedInk,
+            onUpdateTimerAndScreenshot = actions.onUpdateTimerAndScreenshot,
             modifier = floatingSheetModifier
           )
         }
 
         AnimatedVisibility(
-          visible = activePanel == ActiveEditorPanel.PALETTE,
+          visible = showActivePanel && activePanel == ActiveEditorPanel.PALETTE && !isReceivedProtected,
           enter = fadeIn(tween(if (reduceMotion) 0 else 180)) +
             expandVertically(spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMedium)) +
             slideInVertically(tween(if (reduceMotion) 0 else 180)) { it / 6 },
@@ -270,7 +324,7 @@ fun NoteEditorDockedBar(
         }
 
         AnimatedVisibility(
-          visible = activePanel == ActiveEditorPanel.OVERFLOW,
+          visible = showActivePanel && activePanel == ActiveEditorPanel.OVERFLOW,
           enter = fadeIn(tween(if (reduceMotion) 0 else 180)) +
             expandVertically(spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMedium)) +
             slideInVertically(tween(if (reduceMotion) 0 else 180)) { it / 6 },
@@ -281,11 +335,16 @@ fun NoteEditorDockedBar(
           NoteOverflowMenuPanel(
             sheetBg = sheetSurfaceColor,
             tonalColor = tonalSurfaceColor,
+            contentInk = contentInk,
+            mutedInk = mutedInk,
             isColoredNote = isColoredNote,
             isReadOnlyMode = isReadOnlyMode,
+            isReceivedProtected = isReceivedProtected,
             hasReminder = hasReminder,
             hasLabels = hasLabels,
             enableSharing = enableSharing,
+            showSignOption = showSignOption,
+            isSigned = isSigned,
             showVersionHistory = showVersionHistory,
             versionCount = versionCount,
             showPinNotificationOption = showPinNotificationOption,
@@ -293,6 +352,7 @@ fun NoteEditorDockedBar(
             showBiometricLockOption = showBiometricLockOption,
             isBiometricLocked = isBiometricLocked,
             onToggleReadMode = actions.onToggleReadMode,
+            onSignNote = actions.onSignNote,
             onTogglePinNotification = actions.onTogglePinNotification,
             onToggleBiometricLock = actions.onToggleBiometricLock,
             onVersionHistory = actions.onVersionHistory,
@@ -318,6 +378,8 @@ fun NoteEditorDockedBar(
           RichTextFormattingBar(
             sheetBg = sheetSurfaceColor,
             tonalColor = tonalSurfaceColor,
+            contentInk = contentInk,
+            mutedInk = mutedInk,
             isColoredNote = isColoredNote,
             activeHeadingLevel = activeHeadingLevel,
             activeInlineStyles = activeInlineStyles,
@@ -342,6 +404,9 @@ fun NoteEditorDockedBar(
           enter = fadeIn(tween(if (reduceMotion) 0 else 140)) + expandVertically(),
           exit = fadeOut(tween(if (reduceMotion) 0 else 110)) + shrinkVertically()
         ) {
+          val sharePillBg = if (isColoredNote) tonalSurfaceColor else com.example.ui.theme.VeilThemeTokens.colors.accentContainer
+          val sharePillFg = if (isColoredNote) contentInk else com.example.ui.theme.VeilThemeTokens.colors.onAccentContainer
+          val sharePillBorder = if (isColoredNote) contentInk.copy(alpha = 0.22f) else com.example.ui.theme.VeilThemeTokens.colors.accent.copy(alpha = 0.35f)
           Box(
             modifier = Modifier
               .fillMaxWidth()
@@ -350,28 +415,38 @@ fun NoteEditorDockedBar(
             androidx.compose.foundation.layout.Row(
               modifier = Modifier
                 .clip(RoundedCornerShape(20.dp))
-                .background(com.example.ui.theme.VeilThemeTokens.colors.accentContainer)
-                .border(1.dp, com.example.ui.theme.VeilThemeTokens.colors.accent.copy(alpha = 0.35f), RoundedCornerShape(20.dp))
+                .background(sharePillBg)
+                .border(1.dp, sharePillBorder, RoundedCornerShape(20.dp))
+                .focusProperties { canFocus = false }
                 .tactilePress(scaleDown = 0.95f, hapticOnClick = true) {
                   actions.onShareSelectedTextCard()
                 }
                 .padding(horizontal = 14.dp, vertical = 8.dp),
-              verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
+              verticalAlignment = Alignment.CenterVertically,
               horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(6.dp)
             ) {
               VeilIcons.ImageOutline(
-                tint = com.example.ui.theme.VeilThemeTokens.colors.onAccentContainer,
+                tint = sharePillFg,
                 size = 16.dp
               )
               androidx.compose.material3.Text(
                 text = "Share Card",
                 style = VeilTextStyles.labelChip.copy(fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold),
-                color = com.example.ui.theme.VeilThemeTokens.colors.onAccentContainer
+                color = sharePillFg
               )
             }
           }
         }
+      }
 
+      // Stationary anchored bottom action bar (never pushed/jumped by panels above)
+      Column(
+        modifier = Modifier
+          .align(Alignment.BottomCenter)
+          .fillMaxWidth()
+          .background(screenBg)
+          .zIndex(2f)
+      ) {
         HorizontalDivider(
           color = sheetBorderColor,
           thickness = 1.dp
@@ -380,15 +455,17 @@ fun NoteEditorDockedBar(
         NoteEditorBottomBar(
           barBgColor = screenBg,
           tonalColor = tonalSurfaceColor,
+          contentInk = contentInk,
           isColoredNote = isColoredNote,
           isInsertOpen = activePanel == ActiveEditorPanel.INSERT,
           isPaletteOpen = activePanel == ActiveEditorPanel.PALETTE,
           isFormatBarOpen = showFormatBar,
           isOverflowOpen = activePanel == ActiveEditorPanel.OVERFLOW,
           isReadOnlyMode = isReadOnlyMode,
-          showTimerButton = showTimerButton,
+          isReceivedProtected = isReceivedProtected,
+          showTimerButton = showTimerButton && !isReceivedProtected,
           isTimerOpen = activePanel == ActiveEditorPanel.TIMER,
-          hasActiveTimer = expiresAt > nowTick,
+          hasActiveTimer = expiresAt > nowTick || preventScreenshot,
           onToggleInsert = actions.onToggleInsert,
           onToggleTimer = actions.onToggleTimer,
           onTogglePalette = actions.onTogglePalette,
@@ -408,7 +485,9 @@ fun NoteEditorDockedBar(
         animationSpec = tween(if (reduceMotion) 0 else 180, easing = VeilEasing),
         targetOffsetY = { slideOffsetPx }
       ) + fadeOut(tween(if (reduceMotion) 0 else 180)),
-      modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp)
+      modifier = Modifier
+        .align(Alignment.BottomCenter)
+        .padding(horizontal = 16.dp, vertical = 10.dp)
     ) {
       FloatingDrawingToolbar(
         strokePalette = strokePalette,
@@ -424,6 +503,8 @@ fun NoteEditorDockedBar(
         isStampPickerExpanded = showInlineStampPicker,
         showStampsButton = !isAnnotatingOverNote,
         containerBg = sheetSurfaceColor,
+        contentInk = contentInk,
+        mutedInk = mutedInk,
         onTogglePopover = actions.onToggleInlinePopover,
         onToggleStampPicker = actions.onToggleInlineStampPicker,
         onSelectStrokeStyle = actions.onInlineSelectStrokeStyle,

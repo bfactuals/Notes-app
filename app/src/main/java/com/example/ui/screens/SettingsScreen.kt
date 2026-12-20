@@ -15,7 +15,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import com.example.BuildConfig
 import com.example.data.VeilPreferences
-import com.example.ui.components.CreatorOptionsSheet
+import com.example.ui.components.CreatorToolsSheet
 import com.example.ui.components.PromoCodeUnlockDialog
 import com.example.ui.components.SecretDoorDialog
 import com.example.ui.components.VeilIcons
@@ -62,7 +62,7 @@ fun SettingsScreen(
       onVerifyCode = { entered ->
         val unlocked = viewModel.redeemPromoCode(entered)
         if (unlocked) {
-          scope.launch { snackbarHostState.showSnackbar("Pro Unlocked · Early Supporter") }
+          scope.launch { snackbarHostState.showSnackbar("Pro Unlocked") }
           onOpenProFeatures()
         }
         unlocked
@@ -92,6 +92,7 @@ fun SettingsScreen(
       },
       onCreatorUnlocked = {
         showSecretDoorDialog = false
+        viewModel.unlockAllProFromCreator()
         showCreatorOptionsSheet = true
       },
       onDismiss = { showSecretDoorDialog = false }
@@ -99,19 +100,8 @@ fun SettingsScreen(
   }
 
   if (showCreatorOptionsSheet) {
-    CreatorOptionsSheet(
-      onPreviewCelebration = { viewModel.triggerProCelebrationPreview() },
-      onSyncGistNow = { viewModel.refreshRemoteData(force = true) },
-      onRestoreFadedScratches = {
-        viewModel.restoreCreatorFadedScratches { count ->
-          scope.launch {
-            snackbarHostState.showSnackbar(
-              if (count > 0) "Restored $count scratch card(s) under foil."
-              else "No faded scratch cards to restore."
-            )
-          }
-        }
-      },
+    CreatorToolsSheet(
+      viewModel = viewModel,
       onMessage = { msg -> scope.launch { snackbarHostState.showSnackbar(msg) } },
       onDismiss = { showCreatorOptionsSheet = false }
     )
@@ -170,9 +160,6 @@ fun SettingsScreen(
   }
   val typographySummary = "$fontSizeLabel • $fontStyleLabel"
 
-  val statusBarTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
-  val effectiveTopPadding = if (statusBarTop > 44.dp) statusBarTop + 12.dp else 56.dp
-
   Scaffold(
     containerColor = colors.bg,
     snackbarHost = { SnackbarHost(snackbarHostState) }
@@ -186,7 +173,8 @@ fun SettingsScreen(
       Row(
         modifier = Modifier
           .fillMaxWidth()
-          .padding(start = 12.dp, end = 16.dp, top = effectiveTopPadding, bottom = 12.dp),
+          .statusBarsPadding()
+          .padding(start = 12.dp, end = 16.dp, top = 12.dp, bottom = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp)
       ) {

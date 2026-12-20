@@ -2,6 +2,7 @@ package com.example.viewmodel
 
 import android.app.Application
 import androidx.lifecycle.viewModelScope
+import com.example.backup.CryptoVaultManager
 import com.example.data.LinkPlatform
 import com.example.data.NoteEntity
 import com.example.data.NoteExtrasCodec
@@ -62,7 +63,7 @@ suspend fun VeilViewModel.saveNoteSuspending(
   val parsedLabels = labels.split(",").map { it.trim() }.filter { it.isNotEmpty() }
   parsedLabels.forEach { preferences.addSavedLabel(it) }
 
-  val sanitizedChecklistJson = if (checklistJson.isBlank()) {
+  val rawSanitizedChecklistJson = if (checklistJson.isBlank()) {
     ""
   } else {
     val decoded = NoteExtrasCodec.decode(checklistJson)
@@ -73,6 +74,9 @@ suspend fun VeilViewModel.saveNoteSuspending(
         checklist = validChecklist
       )
     )
+  }
+  val sanitizedChecklistJson = withContext(Dispatchers.IO) {
+    CryptoVaultManager.syncNoteMediaEncryption(getApplication(), rawSanitizedChecklistJson, isHidden)
   }
 
   if (id == 0L) {
@@ -415,8 +419,17 @@ fun VeilViewModel.setNotesPinned(notes: List<NoteEntity>, pinned: Boolean) {
 fun VeilViewModel.toggleHide(note: NoteEntity) {
   viewModelScope.launch {
     val nextHidden = !note.isHidden
-    repository.updateNote(note.copy(isHidden = nextHidden, updatedAt = System.currentTimeMillis()))
-    syncStickyNotification(note.id, note.title, note.content, note.checklistJson, nextHidden, note.isArchived, note.isTrashed)
+    val syncedJson = withContext(Dispatchers.IO) {
+      CryptoVaultManager.syncNoteMediaEncryption(getApplication(), note.checklistJson, nextHidden)
+    }
+    repository.updateNote(
+      note.copy(
+        isHidden = nextHidden,
+        checklistJson = syncedJson,
+        updatedAt = System.currentTimeMillis()
+      )
+    )
+    syncStickyNotification(note.id, note.title, note.content, syncedJson, nextHidden, note.isArchived, note.isTrashed)
     scheduleDebouncedDriveBackupIfEnabled()
   }
 }

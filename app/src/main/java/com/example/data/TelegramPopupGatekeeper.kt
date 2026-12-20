@@ -102,4 +102,8 @@ object TelegramPopupGatekeeper {
       .putBoolean(KEY_LAST_SEEN_REMOTE_ENABLED, popup.enabled)
       .apply()
   }
+
+  fun resetForTesting(context: Context) {
+    prefs(context).edit().clear().apply()
+  }
 }

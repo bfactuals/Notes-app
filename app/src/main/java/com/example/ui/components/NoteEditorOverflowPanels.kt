@@ -23,6 +23,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.graphics.luminance
 import com.example.ui.theme.VeilTextStyles
 import com.example.ui.theme.VeilThemeTokens
 
@@ -34,11 +35,16 @@ import com.example.ui.theme.VeilThemeTokens
 fun NoteOverflowMenuPanel(
   sheetBg: Color,
   tonalColor: Color = VeilThemeTokens.colors.bg,
+  contentInk: Color = VeilThemeTokens.colors.text,
+  mutedInk: Color = VeilThemeTokens.colors.muted,
   isColoredNote: Boolean = false,
   isReadOnlyMode: Boolean,
+  isReceivedProtected: Boolean = false,
   hasReminder: Boolean,
   hasLabels: Boolean,
   enableSharing: Boolean,
+  showSignOption: Boolean = false,
+  isSigned: Boolean = false,
   showVersionHistory: Boolean = false,
   versionCount: Int = 0,
   showPinNotificationOption: Boolean = false,
@@ -46,6 +52,7 @@ fun NoteOverflowMenuPanel(
   showBiometricLockOption: Boolean = false,
   isBiometricLocked: Boolean = false,
   onToggleReadMode: () -> Unit,
+  onSignNote: () -> Unit = {},
   onTogglePinNotification: () -> Unit = {},
   onToggleBiometricLock: () -> Unit = {},
   onVersionHistory: () -> Unit = {},
@@ -61,9 +68,9 @@ fun NoteOverflowMenuPanel(
 ) {
   val colors = VeilThemeTokens.colors
   val shape = RoundedCornerShape(22.dp)
-  val borderColor = if (colors.isDark) Color.White.copy(alpha = 0.10f) else Color.Black.copy(alpha = 0.09f)
-  val activeTint = if (isColoredNote) colors.text else colors.onAccentContainer
-  val activeTileBg = if (isColoredNote) colors.text.copy(alpha = 0.12f) else colors.accentContainer
+  val borderColor = if (sheetBg.luminance() < 0.45f) Color.White.copy(alpha = 0.12f) else Color.Black.copy(alpha = 0.09f)
+  val activeTint = if (isColoredNote) contentInk else colors.onAccentContainer
+  val activeTileBg = if (isColoredNote) contentInk.copy(alpha = 0.15f) else colors.accentContainer
 
   Column(
     modifier = modifier
@@ -87,24 +94,26 @@ fun NoteOverflowMenuPanel(
       horizontalArrangement = Arrangement.spacedBy(8.dp),
       verticalAlignment = Alignment.CenterVertically
     ) {
-      OverflowQuickActionTile(
-        label = "Copy",
-        tonalColor = tonalColor,
-        tint = colors.text,
-        icon = { VeilIcons.CopyOutline(tint = colors.text, size = 18.dp) },
-        onClick = onCopyAllText,
-        tag = "overflow_copy_text",
-        modifier = Modifier.weight(1f)
-      )
-      OverflowQuickActionTile(
-        label = "Archive",
-        tonalColor = tonalColor,
-        tint = colors.text,
-        icon = { VeilIcons.Archive(tint = colors.text, size = 18.dp) },
-        onClick = onArchive,
-        tag = "overflow_archive",
-        modifier = Modifier.weight(1f)
-      )
+      if (!isReceivedProtected) {
+        OverflowQuickActionTile(
+          label = "Copy",
+          tonalColor = tonalColor,
+          tint = contentInk,
+          icon = { VeilIcons.CopyOutline(tint = contentInk, size = 18.dp) },
+          onClick = onCopyAllText,
+          tag = "overflow_copy_text",
+          modifier = Modifier.weight(1f)
+        )
+        OverflowQuickActionTile(
+          label = "Archive",
+          tonalColor = tonalColor,
+          tint = contentInk,
+          icon = { VeilIcons.Archive(tint = contentInk, size = 18.dp) },
+          onClick = onArchive,
+          tag = "overflow_archive",
+          modifier = Modifier.weight(1f)
+        )
+      }
       OverflowQuickActionTile(
         label = "Delete",
         tonalColor = tonalColor,
@@ -116,20 +125,32 @@ fun NoteOverflowMenuPanel(
       )
     }
 
+    if (!isReceivedProtected) {
     HorizontalDivider(
       modifier = Modifier.padding(horizontal = 4.dp),
-      color = colors.muted.copy(alpha = 0.18f),
+      color = mutedInk.copy(alpha = 0.22f),
       thickness = 1.dp
     )
 
     val gridItems = buildList {
+      if (showSignOption) {
+        add(
+          CompactOverflowItem(
+            label = "Sign",
+            active = isSigned,
+            tag = "overflow_sign_note",
+            onClick = onSignNote,
+            icon = { VeilIcons.FountainPen(tint = if (isSigned) activeTint else contentInk, size = 18.dp) }
+          )
+        )
+      }
       add(
         CompactOverflowItem(
           label = if (isReadOnlyMode) "Read mode · On" else "Read mode",
           active = isReadOnlyMode,
           tag = "overflow_read_mode",
           onClick = onToggleReadMode,
-          icon = { VeilIcons.ReadBookOutline(tint = if (isReadOnlyMode) activeTint else colors.text, size = 18.dp) }
+          icon = { VeilIcons.ReadBookOutline(tint = if (isReadOnlyMode) activeTint else contentInk, size = 18.dp) }
         )
       )
       if (showPinNotificationOption) {
@@ -139,7 +160,7 @@ fun NoteOverflowMenuPanel(
             active = isPinnedNotification,
             tag = "overflow_pin_notification",
             onClick = onTogglePinNotification,
-            icon = { VeilProIcons.PinNotifOutline(tint = if (isPinnedNotification) activeTint else colors.text, size = 18.dp) }
+            icon = { VeilProIcons.PinNotifOutline(tint = if (isPinnedNotification) activeTint else contentInk, size = 18.dp) }
           )
         )
       }
@@ -150,7 +171,7 @@ fun NoteOverflowMenuPanel(
             active = isBiometricLocked,
             tag = "overflow_biometric_lock",
             onClick = onToggleBiometricLock,
-            icon = { VeilIcons.LockOutline(tint = if (isBiometricLocked) activeTint else colors.text, size = 18.dp) }
+            icon = { VeilIcons.LockOutline(tint = if (isBiometricLocked) activeTint else contentInk, size = 18.dp) }
           )
         )
       }
@@ -161,7 +182,7 @@ fun NoteOverflowMenuPanel(
             active = false,
             tag = "overflow_version_history",
             onClick = onVersionHistory,
-            icon = { VeilIcons.HistoryOutline(tint = colors.text, size = 18.dp) }
+            icon = { VeilIcons.HistoryOutline(tint = contentInk, size = 18.dp) }
           )
         )
       }
@@ -171,7 +192,7 @@ fun NoteOverflowMenuPanel(
           active = hasReminder,
           tag = "overflow_reminder",
           onClick = onReminder,
-          icon = { VeilIcons.Bell(tint = if (hasReminder) activeTint else colors.text, size = 18.dp) }
+          icon = { VeilIcons.Bell(tint = if (hasReminder) activeTint else contentInk, size = 18.dp) }
         )
       )
       add(
@@ -180,7 +201,7 @@ fun NoteOverflowMenuPanel(
           active = hasLabels,
           tag = "overflow_labels",
           onClick = onLabels,
-          icon = { VeilIcons.Tag(tint = if (hasLabels) activeTint else colors.text, size = 18.dp) }
+          icon = { VeilIcons.Tag(tint = if (hasLabels) activeTint else contentInk, size = 18.dp) }
         )
       )
       add(
@@ -189,7 +210,7 @@ fun NoteOverflowMenuPanel(
           active = false,
           tag = "overflow_find",
           onClick = onFindInNote,
-          icon = { VeilIcons.Search(tint = colors.text, size = 17.dp) }
+          icon = { VeilIcons.Search(tint = contentInk, size = 17.dp) }
         )
       )
       add(
@@ -198,7 +219,7 @@ fun NoteOverflowMenuPanel(
           active = false,
           tag = "overflow_copy_note",
           onClick = onMakeCopy,
-          icon = { VeilIcons.NoteDoc(tint = colors.text, size = 18.dp) }
+          icon = { VeilIcons.NoteDoc(tint = contentInk, size = 18.dp) }
         )
       )
     }
@@ -228,7 +249,7 @@ fun NoteOverflowMenuPanel(
                 fontSize = 13.5.sp,
                 fontWeight = if (item.active) FontWeight.SemiBold else FontWeight.Medium
               ),
-              color = if (item.active) activeTint else colors.text,
+              color = if (item.active) activeTint else contentInk,
               maxLines = 1
             )
           }
@@ -237,6 +258,7 @@ fun NoteOverflowMenuPanel(
           Spacer(modifier = Modifier.weight(1f))
         }
       }
+    }
     }
   }
 }
@@ -280,37 +302,6 @@ private fun OverflowQuickActionTile(
   }
 }
 
-@Composable
-private fun PanelActionRow(
-  label: String,
-  icon: @Composable () -> Unit,
-  onClick: () -> Unit,
-  tag: String,
-  labelColor: Color? = null,
-  trailing: (@Composable () -> Unit)? = null
-) {
-  val colors = VeilThemeTokens.colors
-  Row(
-    modifier = Modifier
-      .fillMaxWidth()
-      .clip(RoundedCornerShape(14.dp))
-      .tactilePress(scaleDown = 0.97f, hapticOnClick = true, role = Role.Button, onClick = onClick)
-      .padding(horizontal = 14.dp, vertical = 11.dp)
-      .testTag(tag),
-    verticalAlignment = Alignment.CenterVertically,
-    horizontalArrangement = Arrangement.spacedBy(14.dp)
-  ) {
-    icon()
-    Text(
-      text = label,
-      style = VeilTextStyles.cardBody.copy(fontSize = 15.sp, fontWeight = FontWeight.Medium),
-      color = labelColor ?: colors.text,
-      modifier = Modifier.weight(1f)
-    )
-    trailing?.invoke()
-  }
-}
-
 /**
  * Sleek inline Find-in-Note bar shown below the top bar when triggered from the Three-Dot Menu.
  */
@@ -319,6 +310,9 @@ fun FindInNoteBar(
   query: String,
   matchCount: Int,
   activeIndex: Int,
+  surfaceColor: Color = VeilThemeTokens.colors.surface,
+  contentInk: Color = VeilThemeTokens.colors.text,
+  mutedInk: Color = VeilThemeTokens.colors.muted,
   onQueryChange: (String) -> Unit,
   onPrev: () -> Unit,
   onNext: () -> Unit,
@@ -327,28 +321,30 @@ fun FindInNoteBar(
 ) {
   val colors = VeilThemeTokens.colors
   val shape = RoundedCornerShape(20.dp)
+  val borderColor = if (surfaceColor.luminance() < 0.45f) Color.White.copy(alpha = 0.12f) else Color.Black.copy(alpha = 0.08f)
   Row(
     modifier = modifier
       .fillMaxWidth()
       .padding(horizontal = 16.dp, vertical = 6.dp)
       .shadow(4.dp, shape, ambientColor = colors.shadow, spotColor = colors.shadow)
       .clip(shape)
-      .background(colors.surface)
+      .background(surfaceColor)
+      .border(1.dp, borderColor, shape)
       .padding(horizontal = 14.dp, vertical = 6.dp),
     verticalAlignment = Alignment.CenterVertically,
     horizontalArrangement = Arrangement.spacedBy(8.dp)
   ) {
-    VeilIcons.Search(tint = colors.muted, size = 18.dp)
+    VeilIcons.Search(tint = mutedInk, size = 18.dp)
     BasicTextField(
       value = query,
       onValueChange = onQueryChange,
       singleLine = true,
-      textStyle = VeilTextStyles.cardBody.copy(color = colors.text, fontSize = 15.sp),
+      textStyle = VeilTextStyles.cardBody.copy(color = contentInk, fontSize = 15.sp),
       cursorBrush = SolidColor(colors.accent),
       decorationBox = { inner ->
         Box(modifier = Modifier.fillMaxWidth()) {
           if (query.isEmpty()) {
-            Text("Find in note…", style = VeilTextStyles.cardBody, color = colors.muted)
+            Text("Find in note…", style = VeilTextStyles.cardBody, color = mutedInk)
           }
           inner()
         }
@@ -362,7 +358,7 @@ fun FindInNoteBar(
       Text(
         text = if (matchCount == 0) "0/0" else "${activeIndex + 1}/$matchCount",
         style = VeilTextStyles.labelChip,
-        color = if (matchCount > 0) colors.accent else colors.muted
+        color = if (matchCount > 0) contentInk else mutedInk
       )
       Box(
         modifier = Modifier
@@ -371,7 +367,7 @@ fun FindInNoteBar(
           .clickable(enabled = matchCount > 0, onClick = onPrev),
         contentAlignment = Alignment.Center
       ) {
-        VeilIcons.ChevronUp(tint = if (matchCount > 0) colors.text else colors.muted.copy(alpha = 0.4f), size = 18.dp)
+        VeilIcons.ChevronUp(tint = if (matchCount > 0) contentInk else mutedInk.copy(alpha = 0.4f), size = 18.dp)
       }
       Box(
         modifier = Modifier
@@ -380,7 +376,7 @@ fun FindInNoteBar(
           .clickable(enabled = matchCount > 0, onClick = onNext),
         contentAlignment = Alignment.Center
       ) {
-        VeilIcons.ChevronDown(tint = if (matchCount > 0) colors.text else colors.muted.copy(alpha = 0.4f), size = 18.dp)
+        VeilIcons.ChevronDown(tint = if (matchCount > 0) contentInk else mutedInk.copy(alpha = 0.4f), size = 18.dp)
       }
     }
 
@@ -392,7 +388,7 @@ fun FindInNoteBar(
         .testTag("close_find_in_note"),
       contentAlignment = Alignment.Center
     ) {
-      VeilIcons.Close(tint = colors.muted, size = 16.dp)
+      VeilIcons.Close(tint = mutedInk, size = 16.dp)
     }
   }
 }

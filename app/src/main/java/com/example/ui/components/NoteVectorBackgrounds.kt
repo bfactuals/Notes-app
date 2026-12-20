@@ -23,14 +23,15 @@ import kotlin.math.sin
 fun Modifier.noteVectorBackground(
   pattern: String,
   tint: Color,
-  alphaScale: Float = 1f
+  alphaScale: Float = 1f,
+  isFullEditor: Boolean = false
 ): Modifier = drawWithCache {
   val key = pattern.trim().lowercase()
   val w = size.width
   val h = size.height
-  val strokeAlpha = (0.14f * alphaScale).coerceIn(0.05f, 0.34f)
-  val fillAlpha = (0.075f * alphaScale).coerceIn(0.03f, 0.22f)
-  val softFillAlpha = (0.045f * alphaScale).coerceIn(0.02f, 0.14f)
+  val strokeAlpha = ((if (isFullEditor) 0.17f else 0.14f) * alphaScale).coerceIn(0.05f, 0.34f)
+  val fillAlpha = ((if (isFullEditor) 0.09f else 0.075f) * alphaScale).coerceIn(0.03f, 0.24f)
+  val softFillAlpha = ((if (isFullEditor) 0.055f else 0.045f) * alphaScale).coerceIn(0.02f, 0.16f)
   val lineColor = tint.copy(alpha = strokeAlpha)
   val fillColor = tint.copy(alpha = fillAlpha)
   val softFill = tint.copy(alpha = softFillAlpha)
@@ -41,14 +42,14 @@ fun Modifier.noteVectorBackground(
 
   // Pre-build cached vector paths once per (pattern, size)
   val cachedRender: DrawScope.() -> Unit = when (key) {
-    "curled_cat" -> buildCurledCatArt(w, h, unit, lineColor, fillColor, softFill, stroke, thinStroke)
-    "rose" -> buildBloomingRoseArt(w, h, unit, lineColor, fillColor, softFill, stroke, thinStroke)
-    "tulip" -> buildTulipBouquetArt(w, h, unit, lineColor, fillColor, softFill, stroke, thinStroke)
-    "cherry_blossom" -> buildCherryBlossomArt(w, h, unit, lineColor, fillColor, softFill, stroke, thinStroke)
-    "botanical" -> buildBotanicalLeavesArt(w, h, unit, lineColor, fillColor, softFill, stroke, thinStroke)
-    "mountains" -> buildMountainPeaksArt(w, h, unit, lineColor, fillColor, softFill, stroke, thinStroke)
-    "moon_stars" -> buildStarryMoonArt(w, h, unit, lineColor, fillColor, softFill, stroke, thinStroke)
-    "waves" -> buildOceanWavesArt(w, h, unit, lineColor, fillColor, softFill, stroke, thinStroke)
+    "curled_cat" -> buildCurledCatArt(w, h, unit, isFullEditor, lineColor, fillColor, softFill, stroke, thinStroke)
+    "rose" -> buildBloomingRoseArt(w, h, unit, isFullEditor, lineColor, fillColor, softFill, stroke, thinStroke)
+    "tulip" -> buildTulipBouquetArt(w, h, unit, isFullEditor, lineColor, fillColor, softFill, stroke, thinStroke)
+    "cherry_blossom" -> buildCherryBlossomArt(w, h, unit, isFullEditor, lineColor, fillColor, softFill, stroke, thinStroke)
+    "botanical" -> buildBotanicalLeavesArt(w, h, unit, isFullEditor, lineColor, fillColor, softFill, stroke, thinStroke)
+    "mountains" -> buildMountainPeaksArt(w, h, unit, isFullEditor, lineColor, fillColor, softFill, stroke, thinStroke)
+    "moon_stars" -> buildStarryMoonArt(w, h, unit, isFullEditor, lineColor, fillColor, softFill, stroke, thinStroke)
+    "waves" -> buildOceanWavesArt(w, h, unit, isFullEditor, lineColor, fillColor, softFill, stroke, thinStroke)
     "dots" -> {
       val spacing = 20.dp.toPx()
       val r = 1.25.dp.toPx()
@@ -118,7 +119,7 @@ fun Modifier.noteVectorBackground(
         }
       })
     }
-    else -> ({ drawCornerArtBackground(key, tint, alphaScale) })
+    else -> ({ drawCornerArtBackground(key, tint, alphaScale, isFullEditor) })
   }
 
   onDrawBehind {
@@ -129,11 +130,11 @@ fun Modifier.noteVectorBackground(
 }
 
 private fun buildCurledCatArt(
-  w: Float, h: Float, unit: Float,
+  w: Float, h: Float, unit: Float, isFullEditor: Boolean,
   line: Color, fill: Color, softFill: Color,
   stroke: Stroke, thin: Stroke
 ): DrawScope.() -> Unit {
-  val r = (unit * 0.34f).coerceAtMost(w * 0.44f)
+  val r = (unit * if (isFullEditor) 0.48f else 0.34f).coerceAtMost(w * if (isFullEditor) 0.58f else 0.44f)
   val cx = w - r * 0.92f
   val cy = h - r * 0.68f
 
@@ -198,11 +199,11 @@ private fun buildCurledCatArt(
 }
 
 private fun buildBloomingRoseArt(
-  w: Float, h: Float, unit: Float,
+  w: Float, h: Float, unit: Float, isFullEditor: Boolean,
   line: Color, fill: Color, softFill: Color,
   stroke: Stroke, thin: Stroke
 ): DrawScope.() -> Unit {
-  val r = (unit * 0.32f).coerceAtMost(w * 0.42f)
+  val r = (unit * if (isFullEditor) 0.46f else 0.32f).coerceAtMost(w * if (isFullEditor) 0.56f else 0.42f)
   val cx = w - r * 0.82f
   val cy = h - r * 0.98f
 
@@ -256,11 +257,11 @@ private fun buildBloomingRoseArt(
 }
 
 private fun buildTulipBouquetArt(
-  w: Float, h: Float, unit: Float,
+  w: Float, h: Float, unit: Float, isFullEditor: Boolean,
   line: Color, fill: Color, softFill: Color,
   stroke: Stroke, thin: Stroke
 ): DrawScope.() -> Unit {
-  val r = (unit * 0.34f).coerceAtMost(w * 0.44f)
+  val r = (unit * if (isFullEditor) 0.48f else 0.34f).coerceAtMost(w * if (isFullEditor) 0.58f else 0.44f)
   val baseX = w - r * 0.76f
   val baseY = h + r * 0.06f
 
@@ -314,11 +315,11 @@ private fun buildTulipBouquetArt(
 }
 
 private fun buildCherryBlossomArt(
-  w: Float, h: Float, unit: Float,
+  w: Float, h: Float, unit: Float, isFullEditor: Boolean,
   line: Color, fill: Color, softFill: Color,
   stroke: Stroke, thin: Stroke
 ): DrawScope.() -> Unit {
-  val r = (unit * 0.34f).coerceAtMost(w * 0.46f)
+  val r = (unit * if (isFullEditor) 0.48f else 0.34f).coerceAtMost(w * if (isFullEditor) 0.58f else 0.46f)
   val branch = Path().apply {
     moveTo(w + r * 0.08f, h - r * 0.22f)
     cubicTo(w - r * 0.64f, h - r * 0.42f, w - r * 1.18f, h - r * 0.78f, w - r * 1.62f, h - r * 1.24f)
@@ -376,11 +377,11 @@ private fun buildCherryBlossomArt(
 }
 
 private fun buildBotanicalLeavesArt(
-  w: Float, h: Float, unit: Float,
+  w: Float, h: Float, unit: Float, isFullEditor: Boolean,
   line: Color, fill: Color, softFill: Color,
   stroke: Stroke, thin: Stroke
 ): DrawScope.() -> Unit {
-  val r = (unit * 0.36f).coerceAtMost(w * 0.46f)
+  val r = (unit * if (isFullEditor) 0.50f else 0.36f).coerceAtMost(w * if (isFullEditor) 0.60f else 0.46f)
   val vine = Path().apply {
     moveTo(w - r * 0.22f, h + r * 0.06f)
     cubicTo(w - r * 0.38f, h - r * 0.48f, w - r * 0.88f, h - r * 0.88f, w - r * 1.18f, h - r * 1.44f)
@@ -411,11 +412,11 @@ private fun buildBotanicalLeavesArt(
 }
 
 private fun buildMountainPeaksArt(
-  w: Float, h: Float, unit: Float,
+  w: Float, h: Float, unit: Float, isFullEditor: Boolean,
   line: Color, fill: Color, softFill: Color,
   stroke: Stroke, thin: Stroke
 ): DrawScope.() -> Unit {
-  val r = (unit * 0.38f).coerceAtMost(w * 0.52f)
+  val r = (unit * if (isFullEditor) 0.52f else 0.38f).coerceAtMost(w * if (isFullEditor) 0.62f else 0.52f)
   val backRidge = Path().apply {
     moveTo(w - r * 1.85f, h + 4f)
     lineTo(w - r * 1.24f, h - r * 0.92f)
@@ -459,11 +460,11 @@ private fun buildMountainPeaksArt(
 }
 
 private fun buildStarryMoonArt(
-  w: Float, h: Float, unit: Float,
+  w: Float, h: Float, unit: Float, isFullEditor: Boolean,
   line: Color, fill: Color, softFill: Color,
   stroke: Stroke, thin: Stroke
 ): DrawScope.() -> Unit {
-  val r = (unit * 0.32f).coerceAtMost(w * 0.42f)
+  val r = (unit * if (isFullEditor) 0.46f else 0.32f).coerceAtMost(w * if (isFullEditor) 0.56f else 0.42f)
   val cx = w - r * 0.84f
   val cy = h - r * 0.96f
 
@@ -502,11 +503,11 @@ private fun buildStarryMoonArt(
 }
 
 private fun buildOceanWavesArt(
-  w: Float, h: Float, unit: Float,
+  w: Float, h: Float, unit: Float, isFullEditor: Boolean,
   line: Color, fill: Color, softFill: Color,
   stroke: Stroke, thin: Stroke
 ): DrawScope.() -> Unit {
-  val r = (unit * 0.36f).coerceAtMost(w * 0.48f)
+  val r = (unit * if (isFullEditor) 0.50f else 0.36f).coerceAtMost(w * if (isFullEditor) 0.60f else 0.48f)
   val wave1 = Path().apply {
     moveTo(w - r * 1.92f, h + 4f)
     cubicTo(w - r * 1.56f, h - r * 0.64f, w - r * 0.92f, h - r * 0.20f, w - r * 0.50f, h - r * 0.74f)

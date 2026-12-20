@@ -16,6 +16,7 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.sp
 import com.example.data.RichSpanData
+import com.example.ui.theme.DoodleOrange
 
 object RichStyle {
   const val BOLD = "b"
@@ -93,7 +94,9 @@ fun buildWysiwygAnnotatedString(
   activeMatchIndex: Int = -1,
   clickableLinks: Boolean = false,
   onLinkClick: ((String) -> Unit)? = null,
-  isDarkTheme: Boolean = false
+  isDarkTheme: Boolean = false,
+  diffSpans: List<WordDiffSpan> = emptyList(),
+  diffHighlightBg: Color = DoodleOrange.copy(alpha = 0.26f)
 ): AnnotatedString = buildAnnotatedString {
   append(text)
   val len = text.length
@@ -193,6 +196,23 @@ fun buildWysiwygAnnotatedString(
       )
     }
   }
+
+  // Inline Signed · Modified word diff highlights
+  if (diffSpans.isNotEmpty()) {
+    for (ds in diffSpans) {
+      val s = ds.start.coerceIn(0, len)
+      val e = ds.end.coerceIn(0, len)
+      if (e <= s) continue
+      addStyle(
+        SpanStyle(
+          background = diffHighlightBg,
+          textDecoration = TextDecoration.Underline
+        ),
+        s,
+        e
+      )
+    }
+  }
 }
 
 data class WysiwygVisualTransformation(
@@ -204,7 +224,9 @@ data class WysiwygVisualTransformation(
   val fontScale: Float = 1f,
   val findQuery: String = "",
   val activeMatchIndex: Int = -1,
-  val isDarkTheme: Boolean = false
+  val isDarkTheme: Boolean = false,
+  val diffSpans: List<WordDiffSpan> = emptyList(),
+  val diffHighlightBg: Color = DoodleOrange.copy(alpha = 0.26f)
 ) : VisualTransformation {
   override fun filter(text: AnnotatedString): TransformedText {
     val styled = buildWysiwygAnnotatedString(
@@ -218,7 +240,9 @@ data class WysiwygVisualTransformation(
       findQuery = findQuery,
       activeMatchIndex = activeMatchIndex,
       clickableLinks = false,
-      isDarkTheme = isDarkTheme
+      isDarkTheme = isDarkTheme,
+      diffSpans = diffSpans,
+      diffHighlightBg = diffHighlightBg
     )
     return TransformedText(styled, OffsetMapping.Identity)
   }

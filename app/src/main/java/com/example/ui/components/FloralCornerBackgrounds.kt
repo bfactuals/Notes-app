@@ -23,7 +23,8 @@ import kotlin.math.sin
 internal fun DrawScope.drawCornerArtBackground(
   pattern: String,
   tint: Color,
-  alphaScale: Float
+  alphaScale: Float,
+  isFullEditor: Boolean = false
 ) {
   val key = pattern.lowercase()
   val isMini = minOf(size.width, size.height) < 76.dp.toPx()
@@ -32,7 +33,7 @@ internal fun DrawScope.drawCornerArtBackground(
   if (key == "iso_dots" || key == "cornell" || key == "honeycomb") {
     val geoAlpha = ((if (isMini) 0.24f else 0.12f) * alphaScale).coerceIn(0.06f, 0.34f)
     val geoStroke = Stroke(width = (if (isMini) 1.0.dp else 1.15.dp).toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
-    drawNatureAndCraftBackground(key, isMini, tint.copy(alpha = geoAlpha), Color.Transparent, geoStroke)
+    drawNatureAndCraftBackground(key, isMini, tint.copy(alpha = geoAlpha), Color.Transparent, geoStroke, isFullEditor)
     return
   }
 
@@ -47,10 +48,10 @@ internal fun DrawScope.drawCornerArtBackground(
   val focalStroke = Stroke(width = strokeWidthPx, cap = StrokeCap.Round, join = StrokeJoin.Round)
 
   // Focal radius & bottom-right anchor: large graceful illustration emerging from bottom-right
-  val r = if (isMini) {
-    minOf(size.width, size.height) * 0.40f
-  } else {
-    (minOf(size.width, size.height) * 0.34f).coerceIn(48.dp.toPx(), 138.dp.toPx())
+  val r = when {
+    isMini -> minOf(size.width, size.height) * 0.40f
+    isFullEditor -> (minOf(size.width, size.height) * 0.48f).coerceAtLeast(110.dp.toPx()).coerceAtMost(size.width * 0.58f)
+    else -> (minOf(size.width, size.height) * 0.34f).coerceIn(48.dp.toPx(), 138.dp.toPx())
   }
   val cx = if (isMini) size.width * 0.54f else size.width - r * 0.78f
   val cy = if (isMini) size.height * 0.56f else size.height - r * 0.74f
@@ -69,7 +70,7 @@ internal fun DrawScope.drawCornerArtBackground(
     "butterflies" -> drawCornerButterflies(cx, cy, r, strokeColor, softFill, focalStroke)
     "feathers" -> drawCornerFeather(cx, cy, r, strokeColor, softFill, focalStroke)
     "sparkles" -> drawCornerSparkles(cx, cy, r, strokeColor, softFill, focalStroke)
-    else -> drawNatureAndCraftBackground(key, isMini, strokeColor, softFill, focalStroke)
+    else -> drawNatureAndCraftBackground(key, isMini, strokeColor, softFill, focalStroke, isFullEditor)
   }
 }
 

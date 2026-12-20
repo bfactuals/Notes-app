@@ -56,12 +56,17 @@ fun rememberHomeFilteredNotes(
       currentDrawerScreen == "reminders" -> reminderNotes
       currentDrawerScreen == "links" -> activeNotes.filter {
         val ex = NoteExtrasCodec.decode(it.checklistJson)
-        matchesSmartCategory(it, ex, NoteSmartCategory.LINKS)
+        !ex.isReceivedNote && matchesSmartCategory(it, ex, NoteSmartCategory.LINKS)
       }
       selectedLabelFilter != null -> activeNotes.filter { note ->
-        note.labels.split(",").map { it.trim() }.any { it.equals(selectedLabelFilter, ignoreCase = true) }
+        val ex = NoteExtrasCodec.decode(note.checklistJson)
+        !ex.isReceivedNote &&
+          note.labels.split(",").map { it.trim() }.any { it.equals(selectedLabelFilter, ignoreCase = true) }
       }
-      currentDrawerScreen == "labels" -> activeNotes.filter { it.labels.isNotBlank() }
+      currentDrawerScreen == "labels" -> activeNotes.filter { note ->
+        val ex = NoteExtrasCodec.decode(note.checklistJson)
+        !ex.isReceivedNote && note.labels.isNotBlank()
+      }
       else -> activeNotes
     }
   }
@@ -92,11 +97,12 @@ fun rememberHomeFilteredNotes(
     val searchFiltered = if (searchQuery.isNotEmpty() && !areHiddenRevealed) {
       baseNotes.filter { note ->
         val extras = NoteExtrasCodec.decode(note.checklistJson)
-        val headerMatch = note.title.contains(searchQuery, ignoreCase = true) ||
-          note.labels.contains(searchQuery, ignoreCase = true)
-        if (extras.isBiometricLocked) {
-          headerMatch
+        val isRecProtected = com.example.data.isReceivedProtectedNote(note, extras)
+        if (extras.isBiometricLocked || isRecProtected) {
+          note.title.contains(searchQuery, ignoreCase = true)
         } else {
+          val headerMatch = note.title.contains(searchQuery, ignoreCase = true) ||
+            note.labels.contains(searchQuery, ignoreCase = true)
           val checklistMatch = extras.checklist.any { it.text.contains(searchQuery, ignoreCase = true) }
           val codeMatch = extras.codeBlocks.any { it.text.contains(searchQuery, ignoreCase = true) }
           val roomLinkMatch = note.isLinkCard && (

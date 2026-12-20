@@ -18,14 +18,13 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.scaleIn
-import androidx.compose.animation.scaleOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.foundation.background
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Box
@@ -59,6 +58,7 @@ import com.example.ui.components.ProGiftModalDialog
 import com.example.ui.components.TelegramJoinPopupDialog
 import com.example.ui.components.ThemeRevealContainer
 import com.example.ui.components.VeilImportShimmerOverlay
+import com.example.ui.components.VeilPasswordPromptDialog
 import com.example.ui.components.openSafeExternalUrl
 import com.example.ui.PcWorkspaceScreen
 import com.example.ui.screens.*
@@ -84,7 +84,15 @@ class MainActivity : FragmentActivity() {
   private val pendingNotificationNoteId = MutableStateFlow<Long?>(null)
   private val pendingDeepLinkPromoCode = MutableStateFlow<String?>(null)
   private val isPreparingVeilImport = MutableStateFlow(false)
+  private val isAppBackgroundShieldVisible = MutableStateFlow(false)
   private val handledVeilImportKeys = LinkedHashSet<String>()
+
+  private data class LockedVeilPromptState(
+    val stagedFile: File,
+    val hint: String = "",
+    val errorText: String? = null,
+    val isBusy: Boolean = false
+  )
 
   private fun resolveThemeIsDark(themeMode: String): Boolean {
     val systemDark = (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
@@ -141,13 +149,23 @@ class MainActivity : FragmentActivity() {
 
   override fun onResume() {
     super.onResume()
+    isAppBackgroundShieldVisible.value = false
+    viewModel.setExternalPickerActive(false)
     viewModel.onAppForegrounded()
   }
 
   override fun onPause() {
     super.onPause()
-    // Leaving the app automatically conceals any unlocked hidden notes (stealth panic behavior)
-    viewModel.panicHide()
+    if (viewModel.isStealthSessionActive.value && !viewModel.isExternalPickerActive) {
+      isAppBackgroundShieldVisible.value = true
+    }
+  }
+
+  override fun onStop() {
+    super.onStop()
+    if (!isChangingConfigurations && !viewModel.isExternalPickerActive) {
+      viewModel.triggerProtectedAutoLock()
+    }
   }
 
   override fun onDestroy() {
@@ -293,9 +311,12 @@ class MainActivity : FragmentActivity() {
       val openNoteFromNotification by pendingNotificationNoteId.collectAsState()
       val incomingPromoCode by pendingDeepLinkPromoCode.collectAsState()
       val preparingVeilImport by isPreparingVeilImport.collectAsState()
+      val showBackgroundShield by isAppBackgroundShieldVisible.collectAsState()
       val remoteConfig by viewModel.remoteConfig.collectAsState()
       val isRefreshingConfig by viewModel.isRefreshingConfig.collectAsState()
       val availableUpdate by viewModel.availableUpdate.collectAsState()
+      val previewUpdateDialog by viewModel.previewUpdateDialog.collectAsState()
+      val previewTelegramPopup by viewModel.previewTelegramPopup.collectAsState()
       val isMandatoryUpdate by viewModel.isMandatoryUpdate.collectAsState()
       val isOptionalUpdateDismissed by viewModel.isOptionalUpdateDismissed.collectAsState()
       val updateDownloadState by viewModel.updateDownloadState.collectAsState()
@@ -350,12 +371,12 @@ class MainActivity : FragmentActivity() {
         val code = incomingPromoCode ?: return@LaunchedEffect
         pendingDeepLinkPromoCode.value = null
         if (viewModel.redeemPromoCode(code)) {
-          Toast.makeText(this@MainActivity, "Pro Unlocked · Early Supporter", Toast.LENGTH_LONG).show()
+          Toast.makeText(this@MainActivity, "Pro Unlocked", Toast.LENGTH_LONG).show()
         } else {
           viewModel.refreshRemoteData(force = true)
           delay(1500L)
           if (viewModel.redeemPromoCode(code)) {
-            Toast.makeText(this@MainActivity, "Pro Unlocked · Early Supporter", Toast.LENGTH_LONG).show()
+            Toast.makeText(this@MainActivity, "Pro Unlocked", Toast.LENGTH_LONG).show()
           } else {
             Toast.makeText(this@MainActivity, "Promo code is invalid or inactive", Toast.LENGTH_SHORT).show()
           }
@@ -383,7 +404,6 @@ class MainActivity : FragmentActivity() {
             val navController = rememberNavController()
 
             val incomingVeilFile by viewModel.pendingIncomingVeilFile.collectAsState()
-            var pendingLockedVeilImport by remember { mutableStateOf<NoteEntity?>(null) }
 
             fun openImportedNoteDirectly(noteId: Long, imported: NoteEntity) {
               viewModel.clearSelection()
@@ -398,13 +418,73 @@ class MainActivity : FragmentActivity() {
               }
               isPreparingVeilImport.value = false
               if (!extras.isViewOnce) {
-                Toast.makeText(this@MainActivity, "Note imported & opened", Toast.LENGTH_SHORT).show()
+                Toast.makeText(this@MainActivity, "Note imported to Received", Toast.LENGTH_SHORT).show()
+              }
+            }
+
+            val importScope = rememberCoroutineScope()
+            var lockedVeilPrompt by remember { mutableStateOf<LockedVeilPromptState?>(null) }
+
+            fun routeDecodedIncomingImport(imported: NoteEntity) {
+              val extras = NoteExtrasCodec.decode(imported.checklistJson)
+              val isLockedImport = imported.isHidden || extras.isBiometricLocked
+              if (extras.isViewOnce && isLockedImport) {
+                isPreparingVeilImport.value = false
+                NoteBiometricHelper.openNoteWithBiometricGate(
+                  context = this@MainActivity,
+                  isLocked = true,
+                  title = imported.title,
+                  onUnlocked = {
+                    viewModel.importSharedNote(imported) { noteId ->
+                      openImportedNoteDirectly(noteId, imported)
+                    }
+                  },
+                  onError = {
+                    extras.images.forEach { com.example.data.NoteImageHelper.deleteImageFile(it) }
+                  }
+                )
+              } else if (extras.isViewOnce) {
+                viewModel.importSharedNote(imported) { noteId ->
+                  openImportedNoteDirectly(noteId, imported)
+                }
+              } else {
+                viewModel.importSharedNote(imported) { noteId ->
+                  if (isLockedImport) {
+                    isPreparingVeilImport.value = false
+                    NoteBiometricHelper.openNoteWithBiometricGate(
+                      context = this@MainActivity,
+                      isLocked = true,
+                      title = imported.title,
+                      onUnlocked = { openImportedNoteDirectly(noteId, imported) },
+                      onError = {
+                        Toast.makeText(
+                          this@MainActivity,
+                          "Saved locked note to Received",
+                          Toast.LENGTH_SHORT
+                        ).show()
+                      }
+                    )
+                  } else {
+                    openImportedNoteDirectly(noteId, imported)
+                  }
+                }
               }
             }
 
             LaunchedEffect(incomingVeilFile) {
               val stagedFile = incomingVeilFile ?: return@LaunchedEffect
               viewModel.consumeIncomingVeilFile()
+              val isPasswordLocked = withContext(Dispatchers.IO) {
+                VeilPackageCodec.isPasswordLockedVeilFile(stagedFile)
+              }
+              if (isPasswordLocked) {
+                val hint = withContext(Dispatchers.IO) {
+                  VeilPackageCodec.inspectPasswordHint(stagedFile)
+                }
+                isPreparingVeilImport.value = false
+                lockedVeilPrompt = LockedVeilPromptState(stagedFile = stagedFile, hint = hint)
+                return@LaunchedEffect
+              }
               val result = withContext(Dispatchers.IO) {
                 try {
                   runCatching { VeilPackageCodec.decodeAndValidateFile(this@MainActivity, stagedFile) }
@@ -413,52 +493,7 @@ class MainActivity : FragmentActivity() {
                 }
               }
               result.onSuccess { imported ->
-                val extras = NoteExtrasCodec.decode(imported.checklistJson)
-                val isLockedImport = imported.isHidden || extras.isBiometricLocked
-                if (isLockedImport && secretPasswordHash.isEmpty()) {
-                  pendingLockedVeilImport = imported
-                  isPreparingVeilImport.value = false
-                } else if (extras.isViewOnce && isLockedImport) {
-                  isPreparingVeilImport.value = false
-                  NoteBiometricHelper.openNoteWithBiometricGate(
-                    context = this@MainActivity,
-                    isLocked = true,
-                    title = imported.title,
-                    onUnlocked = {
-                      viewModel.importSharedNote(imported) { noteId ->
-                        openImportedNoteDirectly(noteId, imported)
-                      }
-                    },
-                    onError = {
-                      extras.images.forEach { com.example.data.NoteImageHelper.deleteImageFile(it) }
-                    }
-                  )
-                } else if (extras.isViewOnce) {
-                  viewModel.importSharedNote(imported) { noteId ->
-                    openImportedNoteDirectly(noteId, imported)
-                  }
-                } else {
-                  viewModel.importSharedNote(imported) { noteId ->
-                    if (isLockedImport) {
-                      isPreparingVeilImport.value = false
-                      NoteBiometricHelper.openNoteWithBiometricGate(
-                        context = this@MainActivity,
-                        isLocked = true,
-                        title = imported.title,
-                        onUnlocked = { openImportedNoteDirectly(noteId, imported) },
-                        onError = {
-                          Toast.makeText(
-                            this@MainActivity,
-                            "Saved private note into Stealth Vault",
-                            Toast.LENGTH_SHORT
-                          ).show()
-                        }
-                      )
-                    } else {
-                      openImportedNoteDirectly(noteId, imported)
-                    }
-                  }
-                }
+                routeDecodedIncomingImport(imported)
               }.onFailure { err ->
                 isPreparingVeilImport.value = false
                 Toast.makeText(
@@ -469,23 +504,39 @@ class MainActivity : FragmentActivity() {
               }
             }
 
-            pendingLockedVeilImport?.let { lockedImport ->
-              SecretPasswordDialog(
-                hasExistingPassword = false,
-                onVerifyOldPassword = { false },
-                onDismiss = {
-                  val extras = NoteExtrasCodec.decode(lockedImport.checklistJson)
-                  if (extras.isViewOnce) {
-                    extras.images.forEach { com.example.data.NoteImageHelper.deleteImageFile(it) }
+            val activeVeilPrompt = lockedVeilPrompt
+            if (activeVeilPrompt != null) {
+              VeilPasswordPromptDialog(
+                hint = activeVeilPrompt.hint,
+                errorText = activeVeilPrompt.errorText,
+                isBusy = activeVeilPrompt.isBusy,
+                onConfirm = { enteredPwd ->
+                  lockedVeilPrompt = activeVeilPrompt.copy(isBusy = true, errorText = null)
+                  importScope.launch {
+                    val decodedRes = withContext(Dispatchers.IO) {
+                      runCatching {
+                        VeilPackageCodec.decodePasswordLockedFile(
+                          context = this@MainActivity,
+                          file = activeVeilPrompt.stagedFile,
+                          password = enteredPwd
+                        )
+                      }
+                    }
+                    decodedRes.onSuccess { imported ->
+                      runCatching { activeVeilPrompt.stagedFile.delete() }
+                      lockedVeilPrompt = null
+                      routeDecodedIncomingImport(imported)
+                    }.onFailure { err ->
+                      lockedVeilPrompt = activeVeilPrompt.copy(
+                        isBusy = false,
+                        errorText = err.message ?: "Wrong password or corrupted file."
+                      )
+                    }
                   }
-                  pendingLockedVeilImport = null
                 },
-                onSave = { newPin ->
-                  viewModel.setSecretPassword(newPin)
-                  pendingLockedVeilImport = null
-                  viewModel.importSharedNote(lockedImport) { noteId ->
-                    openImportedNoteDirectly(noteId, lockedImport)
-                  }
+                onDismiss = {
+                  runCatching { activeVeilPrompt.stagedFile.delete() }
+                  lockedVeilPrompt = null
                 }
               )
             }
@@ -518,14 +569,7 @@ class MainActivity : FragmentActivity() {
               }
             }
 
-            val enterDuration = if (reduceMotion) 0 else 200
-            val exitDuration = if (reduceMotion) 0 else 150
-            val navSpringSpec = remember(reduceMotion) {
-              spring<Float>(
-                dampingRatio = if (reduceMotion) Spring.DampingRatioNoBouncy else 0.82f,
-                stiffness = if (reduceMotion) Spring.StiffnessHigh else 380f
-              )
-            }
+            val navFadeDuration = if (reduceMotion) 0 else 180
             NavHost(
               navController = navController,
               startDestination = "home",
@@ -533,20 +577,24 @@ class MainActivity : FragmentActivity() {
                 .fillMaxSize()
                 .background(VeilThemeTokens.colors.bg),
               enterTransition = {
-                fadeIn(tween(enterDuration, easing = FastOutSlowInEasing)) +
-                  scaleIn(initialScale = 0.94f, animationSpec = navSpringSpec)
+                if (navFadeDuration == 0) EnterTransition.None
+                else fadeIn(tween(navFadeDuration, easing = FastOutSlowInEasing)) +
+                  slideInHorizontally(tween(navFadeDuration, easing = FastOutSlowInEasing)) { it / 20 }
               },
               exitTransition = {
-                fadeOut(tween(exitDuration, easing = FastOutSlowInEasing)) +
-                  scaleOut(targetScale = 0.98f, animationSpec = navSpringSpec)
+                if (navFadeDuration == 0) ExitTransition.None
+                else fadeOut(tween(navFadeDuration, easing = FastOutSlowInEasing)) +
+                  slideOutHorizontally(tween(navFadeDuration, easing = FastOutSlowInEasing)) { -it / 20 }
               },
               popEnterTransition = {
-                fadeIn(tween(enterDuration, easing = FastOutSlowInEasing)) +
-                  scaleIn(initialScale = 0.97f, animationSpec = navSpringSpec)
+                if (navFadeDuration == 0) EnterTransition.None
+                else fadeIn(tween(navFadeDuration, easing = FastOutSlowInEasing)) +
+                  slideInHorizontally(tween(navFadeDuration, easing = FastOutSlowInEasing)) { -it / 20 }
               },
               popExitTransition = {
-                fadeOut(tween(exitDuration, easing = FastOutSlowInEasing)) +
-                  scaleOut(targetScale = 0.95f, animationSpec = navSpringSpec)
+                if (navFadeDuration == 0) ExitTransition.None
+                else fadeOut(tween(navFadeDuration, easing = FastOutSlowInEasing)) +
+                  slideOutHorizontally(tween(navFadeDuration, easing = FastOutSlowInEasing)) { it / 20 }
               }
             ) {
               composable("home") {
@@ -734,14 +782,16 @@ class MainActivity : FragmentActivity() {
             }
           }
 
-          // In-App Update System Popup (master Gist `app_update`)
-          val updateTarget = availableUpdate
-          var installNotice by remember(updateTarget?.versionCode) { mutableStateOf<String?>(null) }
-          val isUpdateDialogVisible = updateTarget != null && (isMandatoryUpdate || !isOptionalUpdateDismissed)
+          // In-App Update System Popup (master Gist `app_update` or Creator Simulator preview)
+          val updateTarget = previewUpdateDialog ?: availableUpdate
+          val effectiveMandatory = previewUpdateDialog?.forceUpdate ?: isMandatoryUpdate
+          var installNotice by remember(updateTarget?.versionCode, previewUpdateDialog) { mutableStateOf<String?>(null) }
+          val isUpdateDialogVisible = previewUpdateDialog != null ||
+            (availableUpdate != null && (isMandatoryUpdate || !isOptionalUpdateDismissed))
           if (isUpdateDialogVisible && updateTarget != null) {
             AppUpdateDialog(
               versionInfo = updateTarget,
-              isMandatory = isMandatoryUpdate,
+              isMandatory = effectiveMandatory,
               downloadState = updateDownloadState,
               installNotice = installNotice,
               onStartDownload = {
@@ -756,8 +806,12 @@ class MainActivity : FragmentActivity() {
               },
               onDismiss = {
                 installNotice = null
-                viewModel.resetUpdateDownloadState()
-                viewModel.dismissOptionalUpdate()
+                if (previewUpdateDialog != null) {
+                  viewModel.dismissCreatorUpdatePreview()
+                } else {
+                  viewModel.resetUpdateDownloadState()
+                  viewModel.dismissOptionalUpdate()
+                }
               }
             )
           }
@@ -797,7 +851,18 @@ class MainActivity : FragmentActivity() {
             )
           }
 
-          if (showSmartTgPopup) {
+          val activePreviewTg = previewTelegramPopup
+          if (activePreviewTg != null) {
+            TelegramJoinPopupDialog(
+              popup = activePreviewTg,
+              onJoinTelegram = {
+                viewModel.dismissCreatorTelegramPreview()
+                openSafeExternalUrl(this@MainActivity, activePreviewTg.telegramUrl)
+              },
+              onMaybeLater = { viewModel.dismissCreatorTelegramPreview() },
+              onCancel = { viewModel.dismissCreatorTelegramPreview() }
+            )
+          } else if (showSmartTgPopup) {
             TelegramJoinPopupDialog(
               popup = tgPopup,
               onJoinTelegram = {
@@ -835,6 +900,15 @@ class MainActivity : FragmentActivity() {
             exit = fadeOut(tween(if (reduceMotion) 0 else 200, easing = FastOutSlowInEasing))
           ) {
             VeilImportShimmerOverlay(reduceMotion = reduceMotion)
+          }
+
+          // Opaque privacy shield on ON_PAUSE so Recent Apps snapshots never leak stealth/protected notes
+          if (showBackgroundShield) {
+            Box(
+              modifier = Modifier
+                .fillMaxSize()
+                .background(VeilThemeTokens.colors.bg)
+            )
           }
         }
       }

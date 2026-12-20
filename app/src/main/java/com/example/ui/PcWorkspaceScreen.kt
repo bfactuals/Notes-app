@@ -19,8 +19,6 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -29,7 +27,7 @@ import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -128,8 +126,6 @@ fun PcWorkspaceScreen(
 
   BackHandler { onBack() }
 
-  val statusBarTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
-  val effectiveTopPadding = if (statusBarTop > 44.dp) statusBarTop + 8.dp else 52.dp
   val cardBorder = if (colors.isDark) colors.hiddenBorder.copy(alpha = 0.28f) else Color.Black.copy(alpha = 0.08f)
 
   Box(
@@ -147,7 +143,8 @@ fun PcWorkspaceScreen(
       Row(
         modifier = Modifier
           .fillMaxWidth()
-          .padding(top = effectiveTopPadding, start = 10.dp, end = 14.dp, bottom = 10.dp),
+          .statusBarsPadding()
+          .padding(top = 8.dp, start = 10.dp, end = 14.dp, bottom = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp)
       ) {

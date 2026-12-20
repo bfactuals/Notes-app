@@ -6,14 +6,12 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
@@ -53,6 +51,7 @@ import com.example.viewmodel.deleteGlobalLabel
 import com.example.viewmodel.deleteTagGlobally
 import com.example.viewmodel.renameGlobalLabel
 import com.example.viewmodel.renameTagGlobally
+import com.example.viewmodel.setAllowScreenshotsInVault
 import com.example.viewmodel.setHapticFeedbackEnabled
 import com.example.viewmodel.setMoveTickedToBottom
 import com.example.viewmodel.setQuickIntentChipsOnLinkShare
@@ -69,8 +68,6 @@ fun GeneralSettingsScreen(
   onBack: () -> Unit
 ) {
   val colors = VeilThemeTokens.colors
-  val statusBarTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
-  val effectiveTopPadding = if (statusBarTop > 44.dp) statusBarTop + 12.dp else 56.dp
 
   Scaffold(containerColor = colors.bg) { innerPadding ->
     Column(
@@ -82,7 +79,8 @@ fun GeneralSettingsScreen(
       Row(
         modifier = Modifier
           .fillMaxWidth()
-          .padding(start = 12.dp, end = 16.dp, top = effectiveTopPadding, bottom = 12.dp),
+          .statusBarsPadding()
+          .padding(start = 12.dp, end = 16.dp, top = 12.dp, bottom = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp)
       ) {
@@ -129,6 +127,7 @@ fun SettingsGeneralCard(viewModel: VeilViewModel) {
   val quickIntentChipsOnLinkShare by viewModel.quickIntentChipsOnLinkShare.collectAsState()
   val quickIntentTags by viewModel.quickIntentTags.collectAsState()
   val showLockIconOnLockedCards by viewModel.showLockIconOnLockedCards.collectAsState()
+  val allowScreenshotsInVault by viewModel.allowScreenshotsInVault.collectAsState()
   val moveTickedToBottom by viewModel.moveTickedToBottom.collectAsState()
   val hapticFeedbackEnabled by viewModel.hapticFeedbackEnabled.collectAsState()
   val allLabels by viewModel.allLabels.collectAsState()
@@ -245,6 +244,18 @@ fun SettingsGeneralCard(viewModel: VeilViewModel) {
       },
       icon = { VeilIcons.LockOutline(tint = colors.text, size = 21.dp) },
       tag = "general_show_lock_icon_switch"
+    )
+    GeneralRowDivider()
+    SettingsSwitchRow(
+      title = "Allow Screenshots in My Vault",
+      subtitle = "By default, screenshots are blocked inside My Vault",
+      checked = allowScreenshotsInVault,
+      onCheckedChange = {
+        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+        viewModel.setAllowScreenshotsInVault(it)
+      },
+      icon = { VeilIcons.ShieldCheckOutline(tint = colors.text, size = 21.dp) },
+      tag = "general_allow_screenshots_vault_switch"
     )
     GeneralRowDivider()
     SettingsSwitchRow(

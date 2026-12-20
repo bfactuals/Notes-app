@@ -13,9 +13,13 @@ import kotlinx.coroutines.flow.map
 data class DriveBackupConfigState(
   val linkedUri: String = "",
   val displayName: String = "",
+  val isFolderDestination: Boolean = false,
   val autoBackupEnabled: Boolean = false,
   val lastBackupTimestampMs: Long = 0L,
+  val lastBackedUpNoteCount: Int = 0,
+  val lastNotesModifiedMs: Long = 0L,
   val hasPasswordConfigured: Boolean = false,
+  val passwordHint: String = "",
   val failedRestoreAttempts: Int = 0,
   val restoreLockoutUntilMs: Long = 0L
 ) {
@@ -25,7 +29,8 @@ data class DriveBackupConfigState(
 
 data class StoredBackupCryptoMaterial(
   val keystoreWrappedDekB64: String,
-  val envelopeHeaderB64: String
+  val envelopeHeaderB64: String,
+  val passwordHint: String = ""
 )
 
 data class RestoreFailureRecord(
@@ -34,25 +39,25 @@ data class RestoreFailureRecord(
   val cooldownMs: Long
 )
 
-/**
- * Modular DataStore wrapper for Encrypted Google Drive Backup settings & brute-force lockout state.
- * Plaintext backup passwords and recovery keys are NEVER stored here.
- */
 class BackupPreferences(private val context: Context) {
   companion object {
     val DRIVE_BACKUP_URI = stringPreferencesKey("drive_backup_uri")
     val DRIVE_BACKUP_DISPLAY_NAME = stringPreferencesKey("drive_backup_display_name")
+    val BACKUP_IS_FOLDER_TREE = booleanPreferencesKey("backup_is_folder_tree")
     val AUTO_BACKUP_ENABLED = booleanPreferencesKey("auto_backup_enabled")
     val LAST_BACKUP_TIMESTAMP_MS = longPreferencesKey("last_backup_timestamp_ms")
+    val LAST_NOTES_MODIFIED_MS = longPreferencesKey("last_notes_modified_ms")
+    val BACKUP_NOTE_COUNT = intPreferencesKey("backup_note_count")
     val BACKUP_KS_WRAPPED_DEK = stringPreferencesKey("backup_ks_wrapped_dek")
     val BACKUP_ENVELOPE_HEADER_B64 = stringPreferencesKey("backup_envelope_header_b64")
+    val BACKUP_PASSWORD_HINT = stringPreferencesKey("backup_password_hint")
     val BACKUP_FAILED_ATTEMPTS = intPreferencesKey("backup_failed_attempts")
     val BACKUP_LOCKOUT_UNTIL_MS = longPreferencesKey("backup_lockout_until_ms")
 
     fun computeCooldownMs(failedAttempts: Int): Long = when {
-      failedAttempts >= 10 -> 30L * 60L * 1000L // 30 minutes
-      failedAttempts >= 8 -> 5L * 60L * 1000L   // 5 minutes
-      failedAttempts >= 5 -> 30L * 1000L        // 30 seconds
+      failedAttempts >= 10 -> 30L * 60L * 1000L
+      failedAttempts >= 8 -> 5L * 60L * 1000L
+      failedAttempts >= 5 -> 30L * 1000L
       else -> 0L
     }
   }
@@ -63,9 +68,13 @@ class BackupPreferences(private val context: Context) {
     DriveBackupConfigState(
       linkedUri = prefs[DRIVE_BACKUP_URI] ?: "",
       displayName = prefs[DRIVE_BACKUP_DISPLAY_NAME] ?: "",
+      isFolderDestination = prefs[BACKUP_IS_FOLDER_TREE] ?: false,
       autoBackupEnabled = prefs[AUTO_BACKUP_ENABLED] ?: false,
       lastBackupTimestampMs = prefs[LAST_BACKUP_TIMESTAMP_MS] ?: 0L,
+      lastBackedUpNoteCount = prefs[BACKUP_NOTE_COUNT] ?: 0,
+      lastNotesModifiedMs = prefs[LAST_NOTES_MODIFIED_MS] ?: 0L,
       hasPasswordConfigured = wrappedDek.isNotBlank() && envelope.isNotBlank(),
+      passwordHint = prefs[BACKUP_PASSWORD_HINT] ?: "",
       failedRestoreAttempts = prefs[BACKUP_FAILED_ATTEMPTS] ?: 0,
       restoreLockoutUntilMs = prefs[BACKUP_LOCKOUT_UNTIL_MS] ?: 0L
     )
@@ -78,13 +87,18 @@ class BackupPreferences(private val context: Context) {
     val dek = prefs[BACKUP_KS_WRAPPED_DEK].orEmpty()
     val env = prefs[BACKUP_ENVELOPE_HEADER_B64].orEmpty()
     if (dek.isBlank() || env.isBlank()) return null
-    return StoredBackupCryptoMaterial(keystoreWrappedDekB64 = dek, envelopeHeaderB64 = env)
+    return StoredBackupCryptoMaterial(
+      keystoreWrappedDekB64 = dek,
+      envelopeHeaderB64 = env,
+      passwordHint = prefs[BACKUP_PASSWORD_HINT].orEmpty()
+    )
   }
 
-  suspend fun saveLinkedDriveFile(uriString: String, displayName: String) {
+  suspend fun saveLinkedDriveFile(uriString: String, displayName: String, isFolderTree: Boolean = false) {
     context.dataStore.edit { prefs ->
       prefs[DRIVE_BACKUP_URI] = uriString
       prefs[DRIVE_BACKUP_DISPLAY_NAME] = displayName.ifBlank { "Veil_AutoBackup.veilbackup" }
+      prefs[BACKUP_IS_FOLDER_TREE] = isFolderTree
     }
   }
 
@@ -92,14 +106,16 @@ class BackupPreferences(private val context: Context) {
     context.dataStore.edit { prefs ->
       prefs[DRIVE_BACKUP_URI] = ""
       prefs[DRIVE_BACKUP_DISPLAY_NAME] = ""
+      prefs[BACKUP_IS_FOLDER_TREE] = false
       prefs[AUTO_BACKUP_ENABLED] = false
     }
   }
 
-  suspend fun saveCryptoMaterial(keystoreWrappedDekB64: String, envelopeHeaderB64: String) {
+  suspend fun saveCryptoMaterial(keystoreWrappedDekB64: String, envelopeHeaderB64: String, passwordHint: String = "") {
     context.dataStore.edit { prefs ->
       prefs[BACKUP_KS_WRAPPED_DEK] = keystoreWrappedDekB64
       prefs[BACKUP_ENVELOPE_HEADER_B64] = envelopeHeaderB64
+      prefs[BACKUP_PASSWORD_HINT] = passwordHint.trim().take(80)
     }
   }
 
@@ -109,9 +125,16 @@ class BackupPreferences(private val context: Context) {
     }
   }
 
-  suspend fun setLastBackupTimestampMs(timestampMs: Long) {
+  suspend fun markNotesModified(timestampMs: Long = System.currentTimeMillis()) {
+    context.dataStore.edit { prefs ->
+      prefs[LAST_NOTES_MODIFIED_MS] = timestampMs
+    }
+  }
+
+  suspend fun setLastBackupTimestampMs(timestampMs: Long, noteCount: Int = 0) {
     context.dataStore.edit { prefs ->
       prefs[LAST_BACKUP_TIMESTAMP_MS] = timestampMs
+      if (noteCount > 0) prefs[BACKUP_NOTE_COUNT] = noteCount
     }
   }
 

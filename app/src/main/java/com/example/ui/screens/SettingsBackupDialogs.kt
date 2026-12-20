@@ -1,8 +1,5 @@
 package com.example.ui.screens
 
-import android.content.ClipData
-import android.content.ClipboardManager
-import android.content.Context
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -12,10 +9,10 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CheckboxDefaults
@@ -29,6 +26,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -38,31 +36,142 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.DialogProperties
+import com.example.backup.BackupHeaderPreview
+import com.example.data.NoteImageHelper
 import com.example.ui.components.VeilIcons
+import com.example.ui.components.applyAntiOverlayProtection
+import com.example.ui.components.tactilePress
 import com.example.ui.theme.VeilTextStyles
 import com.example.ui.theme.VeilThemeTokens
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+
+@Composable
+fun BackupDestinationDialog(
+  onPickDriveOrFile: () -> Unit,
+  onPickLocalFolder: () -> Unit,
+  onDismiss: () -> Unit
+) {
+  val colors = VeilThemeTokens.colors
+  AlertDialog(
+    onDismissRequest = onDismiss,
+    containerColor = colors.surface,
+    titleContentColor = colors.text,
+    textContentColor = colors.text,
+    shape = RoundedCornerShape(24.dp),
+    title = {
+      Text(
+        text = "Backup Destination",
+        style = VeilTextStyles.cardTitle.copy(fontWeight = FontWeight.SemiBold)
+      )
+    },
+    text = {
+      Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Text(
+          text = "Pick where your backup is saved. Auto-Backup keeps a single file up to date automatically.",
+          style = VeilTextStyles.meta,
+          color = colors.muted
+        )
+        DestinationOptionCard(
+          title = "Google Drive / Single File",
+          subtitle = "Save Veil_AutoBackup.veilbackup to Drive or storage",
+          icon = { VeilIcons.BackupOutline(tint = colors.accent, size = 20.dp) },
+          onClick = onPickDriveOrFile,
+          tag = "backup_dest_drive_file"
+        )
+        DestinationOptionCard(
+          title = "Local Device Folder",
+          subtitle = "Pick a folder on this phone to auto-update",
+          icon = { VeilIcons.ImportOutline(tint = colors.accent, size = 20.dp) },
+          onClick = onPickLocalFolder,
+          tag = "backup_dest_local_folder"
+        )
+      }
+    },
+    confirmButton = {},
+    dismissButton = {
+      TextButton(onClick = onDismiss) {
+        Text("Cancel", color = colors.muted)
+      }
+    }
+  )
+}
+
+@Composable
+private fun DestinationOptionCard(
+  title: String,
+  subtitle: String,
+  icon: @Composable () -> Unit,
+  onClick: () -> Unit,
+  tag: String
+) {
+  val colors = VeilThemeTokens.colors
+  val shape = RoundedCornerShape(14.dp)
+  Row(
+    modifier = Modifier
+      .fillMaxWidth()
+      .clip(shape)
+      .background(colors.bg)
+      .border(1.dp, colors.hiddenBorder.copy(alpha = 0.6f), shape)
+      .tactilePress(scaleDown = 0.97f, hapticOnClick = true, role = Role.Button, onClick = onClick)
+      .padding(horizontal = 12.dp, vertical = 12.dp)
+      .testTag(tag),
+    verticalAlignment = Alignment.CenterVertically,
+    horizontalArrangement = Arrangement.spacedBy(12.dp)
+  ) {
+    Box(
+      modifier = Modifier
+        .size(36.dp)
+        .clip(RoundedCornerShape(10.dp))
+        .background(colors.accentSoft),
+      contentAlignment = Alignment.Center
+    ) { icon() }
+    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+      Text(text = title, style = VeilTextStyles.cardBody.copy(fontWeight = FontWeight.SemiBold), color = colors.text)
+      Text(text = subtitle, style = VeilTextStyles.meta.copy(fontSize = 11.5.sp), color = colors.muted)
+    }
+    VeilIcons.ChevronRight(tint = colors.muted, size = 18.dp)
+  }
+}
 
 @Composable
 fun BackupPasswordSetupDialog(
   isUpdating: Boolean,
   isBusy: Boolean,
+  hasVaultPassword: Boolean = false,
+  onVerifyVaultPassword: (suspend (String) -> Boolean)? = null,
+  initialHint: String = "",
   errorText: String?,
   onDismiss: () -> Unit,
-  onConfirmPassword: (String) -> Unit
+  onConfirmPassword: (password: String, hint: String) -> Unit
 ) {
   val colors = VeilThemeTokens.colors
+  val scope = rememberCoroutineScope()
+  var useVaultPinMode by remember { mutableStateOf(false) }
+  var vaultPinInput by remember { mutableStateOf("") }
   var password by remember { mutableStateOf("") }
   var confirmPassword by remember { mutableStateOf("") }
+  var passwordHint by remember { mutableStateOf(initialHint) }
+  var verifyingVault by remember { mutableStateOf(false) }
   var localError by remember { mutableStateOf<String?>(null) }
 
+  val fieldColors = OutlinedTextFieldDefaults.colors(
+    focusedBorderColor = colors.accent,
+    unfocusedBorderColor = colors.hiddenBorder,
+    focusedTextColor = colors.text,
+    unfocusedTextColor = colors.text,
+    cursorColor = colors.accent
+  )
+  val working = isBusy || verifyingVault
+
   AlertDialog(
-    onDismissRequest = { if (!isBusy) onDismiss() },
+    onDismissRequest = { if (!working) onDismiss() },
     containerColor = colors.surface,
     titleContentColor = colors.text,
     textContentColor = colors.text,
@@ -74,85 +183,136 @@ fun BackupPasswordSetupDialog(
       )
     },
     text = {
-      Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+      Column(
+        modifier = Modifier.applyAntiOverlayProtection(true),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+      ) {
         Text(
-          text = "Your backup is locked on your phone before saving to Google Drive. Hidden and locked notes stay protected.",
+          text = "Your backup is locked on your phone before saving. Hidden and locked notes stay protected.",
           style = VeilTextStyles.meta,
           color = colors.muted
         )
+        if (hasVaultPassword && onVerifyVaultPassword != null) {
+          Row(
+            modifier = Modifier
+              .clip(RoundedCornerShape(12.dp))
+              .background(if (useVaultPinMode) colors.accentContainer else colors.accentSoft)
+              .border(1.dp, colors.accent.copy(alpha = 0.35f), RoundedCornerShape(12.dp))
+              .clickable(enabled = !working, role = Role.Button) {
+                useVaultPinMode = !useVaultPinMode
+                localError = null
+                vaultPinInput = ""
+              }
+              .padding(horizontal = 12.dp, vertical = 7.dp)
+              .testTag("backup_use_vault_pin_button"),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+          ) {
+            VeilIcons.LockOutline(tint = colors.accent, size = 14.dp)
+            Text(
+              text = if (useVaultPinMode) "Use Custom Password Instead" else "Use My Vault PIN",
+              style = VeilTextStyles.labelChip.copy(fontWeight = FontWeight.SemiBold),
+              color = colors.accent
+            )
+          }
+        }
+        if (useVaultPinMode) {
+          OutlinedTextField(
+            value = vaultPinInput,
+            onValueChange = { if (it.length <= 24) { vaultPinInput = it; localError = null } },
+            enabled = !working,
+            label = { Text("Enter your Vault PIN") },
+            singleLine = true,
+            visualTransformation = PasswordVisualTransformation(),
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+            shape = RoundedCornerShape(14.dp),
+            colors = fieldColors,
+            modifier = Modifier.fillMaxWidth().testTag("backup_vault_pin_input")
+          )
+        } else {
+          OutlinedTextField(
+            value = password,
+            onValueChange = { password = it; localError = null },
+            enabled = !working,
+            label = { Text("Backup password (min 6 chars)") },
+            singleLine = true,
+            visualTransformation = PasswordVisualTransformation(),
+            shape = RoundedCornerShape(14.dp),
+            colors = fieldColors,
+            modifier = Modifier.fillMaxWidth().testTag("backup_master_password_input")
+          )
+          OutlinedTextField(
+            value = confirmPassword,
+            onValueChange = { confirmPassword = it; localError = null },
+            enabled = !working,
+            label = { Text("Confirm backup password") },
+            singleLine = true,
+            visualTransformation = PasswordVisualTransformation(),
+            shape = RoundedCornerShape(14.dp),
+            colors = fieldColors,
+            modifier = Modifier.fillMaxWidth().testTag("backup_master_password_confirm")
+          )
+        }
         OutlinedTextField(
-          value = password,
-          onValueChange = {
-            password = it
-            localError = null
-          },
-          label = { Text("Backup password (min 6 chars)") },
+          value = passwordHint,
+          onValueChange = { if (it.length <= 80) passwordHint = it },
+          enabled = !working,
+          label = { Text("Password hint (optional)") },
           singleLine = true,
-          visualTransformation = PasswordVisualTransformation(),
           shape = RoundedCornerShape(14.dp),
-          colors = OutlinedTextFieldDefaults.colors(
-            focusedBorderColor = colors.accent,
-            unfocusedBorderColor = colors.hiddenBorder,
-            focusedTextColor = colors.text,
-            unfocusedTextColor = colors.text,
-            cursorColor = colors.accent
-          ),
-          modifier = Modifier
-            .fillMaxWidth()
-            .testTag("backup_master_password_input")
-        )
-        OutlinedTextField(
-          value = confirmPassword,
-          onValueChange = {
-            confirmPassword = it
-            localError = null
-          },
-          label = { Text("Confirm backup password") },
-          singleLine = true,
-          visualTransformation = PasswordVisualTransformation(),
-          shape = RoundedCornerShape(14.dp),
-          colors = OutlinedTextFieldDefaults.colors(
-            focusedBorderColor = colors.accent,
-            unfocusedBorderColor = colors.hiddenBorder,
-            focusedTextColor = colors.text,
-            unfocusedTextColor = colors.text,
-            cursorColor = colors.accent
-          ),
-          modifier = Modifier
-            .fillMaxWidth()
-            .testTag("backup_master_password_confirm")
+          colors = fieldColors,
+          modifier = Modifier.fillMaxWidth().testTag("backup_password_hint_input")
         )
         val shownError = localError ?: errorText
         if (!shownError.isNullOrBlank()) {
-          Text(
-            text = shownError,
-            style = VeilTextStyles.meta,
-            color = colors.doodlePink
-          )
+          Text(text = shownError, style = VeilTextStyles.meta, color = colors.doodlePink)
         }
       }
     },
     confirmButton = {
+      val canSubmit = !working && if (useVaultPinMode) {
+        vaultPinInput.isNotBlank()
+      } else {
+        password.isNotBlank() && confirmPassword.isNotBlank()
+      }
       TextButton(
-        enabled = !isBusy && password.isNotBlank() && confirmPassword.isNotBlank(),
+        enabled = canSubmit,
         onClick = {
-          when {
-            password.length < 6 -> localError = "Use at least 6 characters."
-            password != confirmPassword -> localError = "Passwords do not match."
-            else -> onConfirmPassword(password)
+          if (useVaultPinMode && onVerifyVaultPassword != null) {
+            val candidate = vaultPinInput.trim()
+            if (candidate.length < 4) {
+              localError = "Enter your Vault PIN."
+              return@TextButton
+            }
+            verifyingVault = true
+            scope.launch {
+              val ok = onVerifyVaultPassword(candidate)
+              verifyingVault = false
+              if (ok) {
+                onConfirmPassword(candidate, passwordHint.trim())
+              } else {
+                localError = "Incorrect Vault PIN."
+              }
+            }
+          } else {
+            when {
+              password.length < 6 -> localError = "Use at least 6 characters."
+              password != confirmPassword -> localError = "Passwords do not match."
+              else -> onConfirmPassword(password, passwordHint.trim())
+            }
           }
         },
         modifier = Modifier.testTag("backup_setup_confirm_button")
       ) {
         Text(
-          text = if (isBusy) "Securing…" else "Continue",
-          color = colors.accent,
+          text = if (working) "Securing…" else "Continue",
+          color = if (canSubmit) colors.accent else colors.muted,
           fontWeight = FontWeight.SemiBold
         )
       }
     },
     dismissButton = {
-      TextButton(enabled = !isBusy, onClick = onDismiss) {
+      TextButton(enabled = !working, onClick = onDismiss) {
         Text("Cancel", color = colors.muted)
       }
     }
@@ -189,7 +349,10 @@ fun RecoveryKeyOneTimeDialog(
       }
     },
     text = {
-      Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+      Column(
+        modifier = Modifier.applyAntiOverlayProtection(true),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+      ) {
         Text(
           text = "Save this 24-character Recovery Key somewhere safe. It is shown only once and unlocks your backup if you ever forget your password.",
           style = VeilTextStyles.meta,
@@ -225,8 +388,12 @@ fun RecoveryKeyOneTimeDialog(
             .clip(RoundedCornerShape(12.dp))
             .background(colors.accentSoft)
             .clickable(role = Role.Button) {
-              val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-              cm?.setPrimaryClip(ClipData.newPlainText("Veil Recovery Key", recoveryKeyFormatted))
+              NoteImageHelper.copyTextToClipboard(
+                context = context,
+                label = "Veil Recovery Key",
+                text = recoveryKeyFormatted,
+                isSensitive = true
+              )
               copied = true
             }
             .padding(horizontal = 14.dp, vertical = 12.dp)
@@ -293,6 +460,7 @@ fun RestoreBackupDialog(
   failedAttempts: Int,
   lockoutUntilMs: Long,
   isBusy: Boolean,
+  backupPreview: BackupHeaderPreview? = null,
   errorText: String?,
   onDismiss: () -> Unit,
   onConfirmRestore: (String) -> Unit
@@ -325,12 +493,41 @@ fun RestoreBackupDialog(
       )
     },
     text = {
-      Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+      Column(
+        modifier = Modifier.applyAntiOverlayProtection(true),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+      ) {
         Text(
           text = "Enter your backup password or 24-character Recovery Key. Hidden and locked notes stay locked after restore.",
           style = VeilTextStyles.meta,
           color = colors.muted
         )
+        if (backupPreview != null && (backupPreview.noteCount > 0 || backupPreview.passwordHint.isNotBlank())) {
+          Column(
+            modifier = Modifier
+              .fillMaxWidth()
+              .clip(RoundedCornerShape(12.dp))
+              .background(colors.accentSoft)
+              .padding(horizontal = 12.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(2.dp)
+          ) {
+            if (backupPreview.noteCount > 0) {
+              Text(
+                text = "Contains ${backupPreview.noteCount} note${if (backupPreview.noteCount == 1) "" else "s"}",
+                style = VeilTextStyles.labelChip.copy(fontWeight = FontWeight.SemiBold),
+                color = colors.text
+              )
+            }
+            if (backupPreview.passwordHint.isNotBlank()) {
+              Text(
+                text = "Hint: ${backupPreview.passwordHint}",
+                style = VeilTextStyles.meta.copy(fontWeight = FontWeight.Medium),
+                color = colors.accent,
+                modifier = Modifier.testTag("restore_backup_hint_text")
+              )
+            }
+          }
+        }
         if (isLockedOut) {
           Box(
             modifier = Modifier
@@ -383,7 +580,7 @@ fun RestoreBackupDialog(
       ) {
         Text(
           text = when {
-            isBusy -> "Decrypting…"
+            isBusy -> "Opening…"
             isLockedOut -> "Locked (${formatCountdown(remainingMs)})"
             else -> "Restore"
           },
@@ -417,7 +614,7 @@ fun EmptyDbBackupWarningDialog(onDismiss: () -> Unit) {
     },
     text = {
       Text(
-        text = "You have 0 notes on this device, so backup was paused to protect your existing Google Drive backup. Tap Restore first or add a note.",
+        text = "You have 0 notes on this device, so backup was paused to protect your existing backup. Tap Restore first or add a note.",
         style = VeilTextStyles.meta,
         color = colors.muted
       )

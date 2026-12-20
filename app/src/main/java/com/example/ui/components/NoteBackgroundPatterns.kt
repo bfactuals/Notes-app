@@ -27,6 +27,7 @@ import androidx.compose.ui.composed
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -94,15 +95,23 @@ fun NoteBackgroundPatternOverlay(
   pattern: String,
   tint: Color,
   modifier: Modifier = Modifier,
-  alphaScale: Float = 1f
+  alphaScale: Float = 1f,
+  isFullEditor: Boolean = false
 ) {
   if (pattern.isBlank() || pattern == "none") return
   Spacer(
-    modifier = modifier.noteVectorBackground(
-      pattern = pattern,
-      tint = tint,
-      alphaScale = alphaScale
-    )
+    modifier = modifier
+      .graphicsLayer {
+        if (!isFullEditor) {
+          compositingStrategy = CompositingStrategy.Offscreen
+        }
+      }
+      .noteVectorBackground(
+        pattern = pattern,
+        tint = tint,
+        alphaScale = alphaScale,
+        isFullEditor = isFullEditor
+      )
   )
 }
 

@@ -86,4 +86,22 @@ object VeilProIcons {
       drawPath(sideLeft, tint, style = stroke)
     }
   }
+
+  @Composable
+  fun PanArrows(tint: Color, modifier: Modifier = Modifier, size: Dp = 20.dp) {
+    Canvas(modifier = modifier.size(size)) {
+      val s = this.size.width / 24f
+      val strokePx = 1.9.dp.toPx()
+      val stroke = Stroke(width = strokePx, cap = StrokeCap.Round, join = StrokeJoin.Round)
+      drawLine(tint, Offset(12f * s, 3f * s), Offset(12f * s, 21f * s), strokeWidth = strokePx, cap = StrokeCap.Round)
+      drawLine(tint, Offset(3f * s, 12f * s), Offset(21f * s, 12f * s), strokeWidth = strokePx, cap = StrokeCap.Round)
+      val heads = Path().apply {
+        moveTo(9.2f * s, 5.8f * s); lineTo(12f * s, 3f * s); lineTo(14.8f * s, 5.8f * s)
+        moveTo(9.2f * s, 18.2f * s); lineTo(12f * s, 21f * s); lineTo(14.8f * s, 18.2f * s)
+        moveTo(5.8f * s, 9.2f * s); lineTo(3f * s, 12f * s); lineTo(5.8f * s, 14.8f * s)
+        moveTo(18.2f * s, 9.2f * s); lineTo(21f * s, 12f * s); lineTo(18.2f * s, 14.8f * s)
+      }
+      drawPath(heads, tint, style = stroke)
+    }
+  }
 }

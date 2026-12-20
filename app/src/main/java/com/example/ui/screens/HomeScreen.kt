@@ -9,34 +9,29 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
-import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
-import androidx.compose.animation.shrinkVertically
-import androidx.compose.animation.slideInVertically
-import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.statusBars
 import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -52,33 +47,39 @@ import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
-import android.content.ClipData
-import android.content.ClipboardManager
-import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import com.example.data.LinkPlatformFilter
 import com.example.data.NoteEntity
 import com.example.data.NoteExtrasCodec
+import com.example.data.NoteImageHelper
 import com.example.data.PinnedLinkConfig
+import com.example.data.VeilPreferences
 import com.example.data.isEffectiveLinkCard
+import com.example.data.isReceivedProtectedNote
+import com.example.share.VeilPackageCodec
+import com.example.share.VeilShareManager
+import com.example.ui.NoteShareSheet
+import com.example.ui.TransferHubSheet
 import com.example.ui.components.ArchiveUndoToast
+import com.example.ui.components.DraggableFilterPillsBar
 import com.example.ui.components.LinkPlatformFilterRow
 import com.example.ui.components.NoteBiometricHelper
 import com.example.ui.components.NoteSmartCategory
 import com.example.ui.components.SaveLinkSheet
-import com.example.ui.components.SmartCategoryFilterRow
 import com.example.ui.components.VeilIcons
+import com.example.ui.components.VeilPasswordPromptDialog
+import com.example.ui.components.applyAntiOverlayProtection
 import com.example.ui.components.openSafeExternalUrl
-import com.example.share.VeilShareManager
-import com.example.ui.NoteShareSheet
-import com.example.ui.TransferHubSheet
+import com.example.ui.components.parseInitialPillSelection
+import com.example.ui.components.resolveOrderedFilterPills
 import com.example.ui.theme.VeilEasing
 import com.example.ui.theme.VeilThemeTokens
 import com.example.viewmodel.*
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.File
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -136,12 +137,16 @@ fun HomeScreen(
   val effectiveEnableSharing = enableSharing && prefEnableSharing
   val pcWorkspaceEnabled = remoteConfig.remoteControls.pcWorkspaceEnabled
 
+  val filterPillOrder by viewModel.filterPillOrder.collectAsState()
+  val initialPillOrder = remember { VeilPreferences.readFilterPillOrderSync(context) }
+  val initialPillSelection = remember(initialPillOrder) {
+    parseInitialPillSelection(initialPillOrder.firstOrNull(), emptyList())
+  }
   var contextualNoteId by remember { mutableStateOf<Long?>(null) }
   var showTransferHub by remember { mutableStateOf(false) }
   var showQrScanner by remember { mutableStateOf(false) }
   var showSaveLinkSheet by remember { mutableStateOf(false) }
   var shareSheetNote by remember { mutableStateOf<NoteEntity?>(null) }
-  var pendingLockedImportNote by remember { mutableStateOf<Pair<NoteEntity, String>?>(null) }
   val quickIntentTags by viewModel.quickIntentTags.collectAsState()
   val recentNoteTintColors by viewModel.recentNoteTintColors.collectAsState()
 
@@ -154,16 +159,40 @@ fun HomeScreen(
   LaunchedEffect(sortOrder, searchQuery, currentDrawerScreen) {
     contextualNoteId = null
   }
-  var selectedCategory by remember { mutableStateOf(NoteSmartCategory.ALL) }
+  var selectedCategory by remember { mutableStateOf(initialPillSelection.first ?: NoteSmartCategory.ALL) }
   var selectedLinkPlatform by remember { mutableStateOf(LinkPlatformFilter.ALL) }
+  var appliedInitialLabelLanding by remember { mutableStateOf(false) }
+
+  LaunchedEffect(allLabels, initialPillOrder) {
+    val firstId = initialPillOrder.firstOrNull()
+    if (!appliedInitialLabelLanding && firstId?.startsWith("lbl:") == true && allLabels.isNotEmpty()) {
+      val (_, lbl) = parseInitialPillSelection(firstId, allLabels)
+      appliedInitialLabelLanding = true
+      if (!lbl.isNullOrBlank()) {
+        selectedCategory = NoteSmartCategory.ALL
+        viewModel.setDrawerScreen("labels", lbl)
+      }
+    }
+  }
+
+  val landingPair = remember(filterPillOrder, allLabels) {
+    parseInitialPillSelection(filterPillOrder.firstOrNull(), allLabels)
+  }
+  val defaultLandingCategory = landingPair.first ?: NoteSmartCategory.ALL
+  val defaultLandingLabel = landingPair.second
+
+  val isAtDefaultLanding = if (defaultLandingLabel != null) {
+    currentDrawerScreen == "labels" && selectedLabelFilter.equals(defaultLandingLabel, ignoreCase = true)
+  } else {
+    currentDrawerScreen == "notes" && selectedCategory == defaultLandingCategory
+  }
 
   val hasActiveHomeOverlayOrFilter = contextualNoteId != null ||
     selectedIds.isNotEmpty() ||
     drawerState.isOpen ||
     searchQuery.isNotEmpty() ||
     selectedLinkPlatform != LinkPlatformFilter.ALL ||
-    selectedCategory != NoteSmartCategory.ALL ||
-    currentDrawerScreen != "notes"
+    !isAtDefaultLanding
 
   BackHandler(enabled = hasActiveHomeOverlayOrFilter) {
     when {
@@ -172,16 +201,32 @@ fun HomeScreen(
       drawerState.isOpen -> scope.launch { drawerState.close() }
       searchQuery.isNotEmpty() -> viewModel.setSearchQuery("")
       selectedLinkPlatform != LinkPlatformFilter.ALL -> selectedLinkPlatform = LinkPlatformFilter.ALL
-      selectedCategory != NoteSmartCategory.ALL -> selectedCategory = NoteSmartCategory.ALL
+      !isAtDefaultLanding -> {
+        if (defaultLandingLabel != null) {
+          selectedCategory = NoteSmartCategory.ALL
+          viewModel.setDrawerScreen("labels", defaultLandingLabel)
+        } else {
+          selectedCategory = defaultLandingCategory
+          viewModel.setDrawerScreen("notes", null)
+        }
+      }
       currentDrawerScreen != "notes" -> viewModel.setDrawerScreen("notes", null)
     }
   }
 
-  LaunchedEffect(selectedCategory, currentDrawerScreen) {
+  LaunchedEffect(selectedCategory, currentDrawerScreen, selectedLabelFilter) {
     contextualNoteId = null
     if (currentDrawerScreen != "links" && selectedLinkPlatform != LinkPlatformFilter.ALL) {
       selectedLinkPlatform = LinkPlatformFilter.ALL
     }
+    viewModel.setReceivedTabActive(
+      currentDrawerScreen == "notes" &&
+        selectedLabelFilter == null &&
+        selectedCategory == NoteSmartCategory.RECEIVED
+    )
+  }
+  DisposableEffect(Unit) {
+    onDispose { viewModel.setReceivedTabActive(false) }
   }
   LaunchedEffect(showTopFilterTabs) {
     if (!showTopFilterTabs) {
@@ -202,16 +247,14 @@ fun HomeScreen(
       onNoteClick(noteId)
     }
     if (!extras.isViewOnce) {
-      toastController.showToast("Note imported & opened", emptyList(), 2600L)
+      toastController.showToast("Note imported to Received", emptyList(), 2600L)
     }
   }
 
   fun handleDecodedImport(imported: NoteEntity, @Suppress("UNUSED_PARAMETER") successToast: String) {
     val extras = NoteExtrasCodec.decode(imported.checklistJson)
     val isLockedImport = imported.isHidden || extras.isBiometricLocked
-    if (isLockedImport && secretPasswordHash.isEmpty()) {
-      pendingLockedImportNote = imported to "Note imported & opened"
-    } else if (extras.isViewOnce && isLockedImport) {
+    if (extras.isViewOnce && isLockedImport) {
       NoteBiometricHelper.openNoteWithBiometricGate(
         context = context,
         isLocked = true,
@@ -238,7 +281,7 @@ fun HomeScreen(
             title = imported.title,
             onUnlocked = { openImportedFromHub(noteId, imported) },
             onError = {
-              toastController.showToast("Saved private note into Stealth Vault", emptyList(), 2800L)
+              toastController.showToast("Saved locked note to Received", emptyList(), 2800L)
             }
           )
         } else {
@@ -282,21 +325,83 @@ fun HomeScreen(
     }
   }
 
+  var lockedVeilFile by remember { mutableStateOf<File?>(null) }
+  var lockedVeilHint by remember { mutableStateOf("") }
+  var lockedVeilError by remember { mutableStateOf<String?>(null) }
+  var lockedVeilBusy by remember { mutableStateOf(false) }
+
   val veilFilePickerLauncher = rememberLauncherForActivityResult(
     contract = ActivityResultContracts.OpenDocument()
   ) { uri ->
     if (uri != null) {
       scope.launch {
-        val result = withContext(Dispatchers.IO) {
-          VeilShareManager.importNoteFromVeilUri(context, uri)
+        val stageRes = withContext(Dispatchers.IO) {
+          VeilPackageCodec.stageValidatedVeilUriToCache(context, uri, "home_picked.veil")
         }
-        result.onSuccess { imported ->
-          handleDecodedImport(imported, "Imported .veil note")
+        stageRes.onSuccess { stagedFile ->
+          val isPwdLocked = withContext(Dispatchers.IO) {
+            VeilPackageCodec.isPasswordLockedVeilFile(stagedFile)
+          }
+          if (isPwdLocked) {
+            val hint = withContext(Dispatchers.IO) {
+              VeilPackageCodec.inspectPasswordHint(stagedFile)
+            }
+            lockedVeilFile = stagedFile
+            lockedVeilHint = hint
+            lockedVeilError = null
+            lockedVeilBusy = false
+          } else {
+            val decoded = withContext(Dispatchers.IO) {
+              try {
+                runCatching { VeilPackageCodec.decodeAndValidateFile(context, stagedFile) }
+              } finally {
+                runCatching { stagedFile.delete() }
+              }
+            }
+            decoded.onSuccess { imported ->
+              handleDecodedImport(imported, "Imported .veil note")
+            }.onFailure { err ->
+              toastController.showToast(err.message ?: VeilPackageCodec.INVALID_VEIL_FILE_MESSAGE, emptyList(), 2800L)
+            }
+          }
         }.onFailure { err ->
-          toastController.showToast(err.message ?: "Invalid or unsafe .veil file", emptyList(), 2800L)
+          toastController.showToast(err.message ?: VeilPackageCodec.INVALID_VEIL_FILE_MESSAGE, emptyList(), 2800L)
         }
       }
     }
+  }
+
+  val activeLockedFile = lockedVeilFile
+  if (activeLockedFile != null) {
+    VeilPasswordPromptDialog(
+      hint = lockedVeilHint,
+      errorText = lockedVeilError,
+      isBusy = lockedVeilBusy,
+      onConfirm = { enteredPwd ->
+        lockedVeilBusy = true
+        lockedVeilError = null
+        scope.launch {
+          val decoded = withContext(Dispatchers.IO) {
+            runCatching { VeilPackageCodec.decodePasswordLockedFile(context, activeLockedFile, enteredPwd) }
+          }
+          decoded.onSuccess { imported ->
+            runCatching { activeLockedFile.delete() }
+            lockedVeilFile = null
+            lockedVeilBusy = false
+            handleDecodedImport(imported, "Imported locked .veil note")
+          }.onFailure { err ->
+            lockedVeilBusy = false
+            lockedVeilError = err.message ?: "Wrong password or corrupted file."
+          }
+        }
+      },
+      onDismiss = {
+        runCatching { activeLockedFile.delete() }
+        lockedVeilFile = null
+        lockedVeilBusy = false
+        lockedVeilError = null
+      }
+    )
   }
 
   val galleryQrPickerLauncher = rememberLauncherForActivityResult(
@@ -334,11 +439,18 @@ fun HomeScreen(
     activeNotes.count { it.isEffectiveLinkCard() }
   }
 
-  val hasMatchingCategories = remember(filtered.smartCategoryCounts) {
-    filtered.smartCategoryCounts.any { (cat, count) -> cat != NoteSmartCategory.ALL && count > 0 }
+  val orderedFilterPills = remember(filterPillOrder, filtered.smartCategoryCounts, allLabels) {
+    resolveOrderedFilterPills(
+      persistedOrder = filterPillOrder,
+      counts = filtered.smartCategoryCounts,
+      allLabels = allLabels
+    )
   }
+
   LaunchedEffect(selectedCategory, filtered.smartCategoryCounts) {
-    if (selectedCategory != NoteSmartCategory.ALL && (filtered.smartCategoryCounts[selectedCategory] ?: 0) == 0) {
+    if (selectedCategory !in listOf(NoteSmartCategory.ALL, NoteSmartCategory.RECEIVED) &&
+      (filtered.smartCategoryCounts[selectedCategory] ?: 0) == 0
+    ) {
       selectedCategory = NoteSmartCategory.ALL
     }
   }
@@ -402,27 +514,6 @@ fun HomeScreen(
     onShowToast = { msg -> toastController.showToast(msg, emptyList(), 2600L) }
   )
 
-  pendingLockedImportNote?.let { (lockedNote, _) ->
-    SecretPasswordDialog(
-      hasExistingPassword = false,
-      onVerifyOldPassword = { false },
-      onDismiss = {
-        val extras = NoteExtrasCodec.decode(lockedNote.checklistJson)
-        if (extras.isViewOnce) {
-          extras.images.forEach { com.example.data.NoteImageHelper.deleteImageFile(it) }
-        }
-        pendingLockedImportNote = null
-      },
-      onSave = { newPin ->
-        viewModel.setSecretPassword(newPin)
-        pendingLockedImportNote = null
-        viewModel.importSharedNote(lockedNote) { noteId ->
-          openImportedFromHub(noteId, lockedNote)
-        }
-      }
-    )
-  }
-
   if (showTransferHub) {
     TransferHubSheet(
       workspaceState = pcWorkspaceState,
@@ -434,11 +525,13 @@ fun HomeScreen(
       onOpenWorkspaceStream = onOpenPcWorkspaceStream,
       onOpenCameraScanner = { showQrScanner = true },
       onPickQrFromGallery = {
+        viewModel.setExternalPickerActive(true)
         galleryQrPickerLauncher.launch(
           PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
         )
       },
       onImportVeilFile = {
+        viewModel.setExternalPickerActive(true)
         veilFilePickerLauncher.launch(arrayOf("*/*"))
       },
       onShowToast = { msg -> toastController.showToast(msg, emptyList(), 2400L) },
@@ -449,12 +542,23 @@ fun HomeScreen(
   var shareCardNote by remember { mutableStateOf<NoteEntity?>(null) }
   val savedIgHandle by viewModel.shareCardIgHandle.collectAsState()
 
+  val savedSigStrokes by viewModel.savedSignatureStrokes.collectAsState()
   shareSheetNote?.let { targetNote ->
+    val targetExtras = NoteExtrasCodec.decode(targetNote.checklistJson)
+    val canSignHere = !targetExtras.isReceivedNote && !com.example.data.isReceivedProtectedNote(targetNote, targetExtras) && !targetExtras.isViewOnce
     NoteShareSheet(
       note = targetNote,
       appDownloadUrl = remoteConfig.resolvedDownloadUrl(),
       imageCardShareEnabled = remoteConfig.remoteControls.imageCardShareEnabled,
       qrScannerEnabled = remoteConfig.remoteControls.qrScannerEnabled,
+      allowSign = canSignHere,
+      savedSignatureStrokes = savedSigStrokes,
+      onSavePersonalSignature = { strokes -> viewModel.setSavedSignatureStrokes(strokes) },
+      onSignNoteBeforeShare = { strokes ->
+        val signed = viewModel.applySignatureToNote(targetNote, strokes)
+        shareSheetNote = signed
+        signed
+      },
       onOpenShareCard = { shareCardNote = it },
       onDismiss = { shareSheetNote = null },
       onMessage = { msg -> toastController.showToast(msg, emptyList(), 2600L) }
@@ -465,6 +569,9 @@ fun HomeScreen(
     ShareCardScreen(
       note = cardTarget,
       selectedPassage = null,
+      noteBgColor = colors.noteCardColor(cardTarget.color),
+      noteInkColor = colors.noteOnSurfaceColor(cardTarget.color),
+      noteMutedColor = colors.noteMutedOnSurfaceColor(cardTarget.color),
       savedIgHandle = savedIgHandle,
       remoteInstagramUrl = remoteConfig.socialLinks.instagram,
       onSaveIgHandle = { handle -> viewModel.setShareCardIgHandle(handle) },
@@ -550,11 +657,9 @@ fun HomeScreen(
       modifier = Modifier
         .fillMaxSize()
         .background(colors.bg)
+        .applyAntiOverlayProtection(areHiddenUnlocked)
     ) {
       Column(modifier = Modifier.fillMaxSize()) {
-        val statusBarTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
-        val effectiveTopPadding = if (statusBarTop > 44.dp) statusBarTop + 12.dp else 56.dp
-
         HomeTopHeader(
           context = context,
           selectedNotes = filtered.selectedNotes,
@@ -565,10 +670,15 @@ fun HomeScreen(
           sortOrder = sortOrder,
           isDarkTheme = isDarkTheme,
           reduceMotion = reduceMotion,
-          effectiveTopPadding = effectiveTopPadding,
+          effectiveTopPadding = 12.dp,
           onClearSelection = { viewModel.clearSelection() },
           onTogglePin = { pinned ->
-            viewModel.setNotesPinned(filtered.selectedNotes, pinned)
+            val editable = filtered.selectedNotes.filterNot {
+              isReceivedProtectedNote(it, NoteExtrasCodec.decode(it.checklistJson))
+            }
+            if (editable.isNotEmpty()) {
+              viewModel.setNotesPinned(editable, pinned)
+            }
             viewModel.clearSelection()
           },
           onOpenReminder = { showSelectionReminderDialog = true },
@@ -576,8 +686,15 @@ fun HomeScreen(
           onOpenLabelManager = { showSelectionLabelDialog = true },
           onSelectAll = { ids -> viewModel.selectAllNotes(ids) },
           onArchive = { notes ->
-            handleSelectionArchive(viewModel, notes) { msg, archived ->
-              toastController.showToast(msg, archived, 5000L)
+            val archivable = notes.filterNot {
+              isReceivedProtectedNote(it, NoteExtrasCodec.decode(it.checklistJson))
+            }
+            if (archivable.isNotEmpty()) {
+              handleSelectionArchive(viewModel, archivable) { msg, archived ->
+                toastController.showToast(msg, archived, 5000L)
+              }
+            } else {
+              viewModel.clearSelection()
             }
           },
           onDelete = { notes ->
@@ -586,17 +703,27 @@ fun HomeScreen(
             }
           },
           onMakeCopy = { notes ->
-            handleSelectionCopy(viewModel, notes) { msg ->
-              toastController.showToast(msg, emptyList(), 2600L)
+            if (notes.none { isReceivedProtectedNote(it, NoteExtrasCodec.decode(it.checklistJson)) }) {
+              handleSelectionCopy(viewModel, notes) { msg ->
+                toastController.showToast(msg, emptyList(), 2600L)
+              }
+            } else {
+              viewModel.clearSelection()
             }
           },
           onCopyAllText = { notes ->
-            handleSelectionCopyText(context, viewModel, notes) { msg ->
-              toastController.showToast(msg, emptyList(), 2600L)
+            if (notes.none { isReceivedProtectedNote(it, NoteExtrasCodec.decode(it.checklistJson)) }) {
+              handleSelectionCopyText(context, viewModel, notes) { msg ->
+                toastController.showToast(msg, emptyList(), 2600L)
+              }
+            } else {
+              viewModel.clearSelection()
             }
           },
           onShare = { notes ->
-            if (notes.size == 1) {
+            if (notes.any { isReceivedProtectedNote(it, NoteExtrasCodec.decode(it.checklistJson)) }) {
+              viewModel.clearSelection()
+            } else if (notes.size == 1) {
               viewModel.clearSelection()
               shareSheetNote = notes.first()
             } else {
@@ -611,7 +738,10 @@ fun HomeScreen(
           isPcWorkspaceActive = pcWorkspaceState.isRunning,
           showTransferIcon = showTransferIconOnHome,
           onOpenTransferHub = { showTransferHub = true },
-          onDoubleTapImportVeil = { veilFilePickerLauncher.launch(arrayOf("*/*")) },
+          onDoubleTapImportVeil = {
+            viewModel.setExternalPickerActive(true)
+            veilFilePickerLauncher.launch(arrayOf("*/*"))
+          },
           onHoldOpenQrScanner = {
             if (remoteConfig.remoteControls.qrScannerEnabled) {
               showQrScanner = true
@@ -621,55 +751,69 @@ fun HomeScreen(
           }
         )
 
-        AnimatedVisibility(
-          visible = showTopFilterTabs && currentDrawerScreen != "links" && !isLoading && (hasMatchingCategories || allLabels.isNotEmpty() || activeNotes.isNotEmpty()),
-          enter = fadeIn(tween(if (reduceMotion) 0 else 200, easing = VeilEasing)) +
-            expandVertically(spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMediumLow)) +
-            slideInVertically(tween(if (reduceMotion) 0 else 200, easing = VeilEasing)) { -it / 4 },
-          exit = fadeOut(tween(if (reduceMotion) 0 else 150)) +
-            shrinkVertically(tween(if (reduceMotion) 0 else 160)) +
-            slideOutVertically(tween(if (reduceMotion) 0 else 150)) { -it / 4 }
-        ) {
-          SmartCategoryFilterRow(
-            selectedCategory = if (currentDrawerScreen == "labels" && selectedLabelFilter != null) {
-              NoteSmartCategory.ALL
-            } else {
-              selectedCategory
-            },
-            counts = filtered.smartCategoryCounts,
-            allLabels = allLabels,
-            selectedLabel = if (currentDrawerScreen == "labels") selectedLabelFilter else null,
-            onSelectCategory = { cat ->
-              selectedCategory = cat
-              if (currentDrawerScreen == "labels") {
-                viewModel.setDrawerScreen("notes", null)
-              }
-            },
-            onSelectLabel = { label ->
-              if (label.isNullOrBlank()) {
-                viewModel.setDrawerScreen("notes", null)
-              } else {
-                selectedCategory = NoteSmartCategory.ALL
-                viewModel.setDrawerScreen("labels", label)
-              }
-            },
-            modifier = Modifier.padding(bottom = 8.dp)
-          )
+        val crossfadeMs = if (reduceMotion) 0 else 180
+        val filterBarMode = when {
+          isLoading -> "none"
+          currentDrawerScreen == "links" -> "links"
+          showTopFilterTabs -> "pills"
+          else -> "none"
         }
-
-        // Show platform filter chips ONLY when opened from Navigation Drawer (single-row pills on Home)
-        AnimatedVisibility(
-          visible = !isLoading && currentDrawerScreen == "links",
-          enter = fadeIn(tween(if (reduceMotion) 0 else 180, easing = VeilEasing)) +
-            expandVertically(spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMediumLow)),
-          exit = fadeOut(tween(if (reduceMotion) 0 else 140)) +
-            shrinkVertically(tween(if (reduceMotion) 0 else 150))
-        ) {
-          LinkPlatformFilterRow(
-            selectedPlatform = selectedLinkPlatform,
-            onSelectPlatform = { selectedLinkPlatform = it },
-            modifier = Modifier.padding(bottom = 8.dp)
-          )
+        AnimatedContent(
+          targetState = filterBarMode,
+          transitionSpec = {
+            if (crossfadeMs == 0) {
+              EnterTransition.None.togetherWith(ExitTransition.None)
+            } else {
+              (fadeIn(tween(crossfadeMs, easing = FastOutSlowInEasing)) +
+                slideInHorizontally(tween(crossfadeMs, easing = FastOutSlowInEasing)) { it / 20 })
+                .togetherWith(
+                  fadeOut(tween(crossfadeMs, easing = FastOutSlowInEasing)) +
+                    slideOutHorizontally(tween(crossfadeMs, easing = FastOutSlowInEasing)) { -it / 20 }
+                )
+            }
+          },
+          label = "home_filter_bar_transition"
+        ) { mode ->
+          when (mode) {
+            "pills" -> {
+              DraggableFilterPillsBar(
+                orderedPills = orderedFilterPills,
+                persistedOrder = filterPillOrder,
+                selectedCategory = if (currentDrawerScreen == "labels" && selectedLabelFilter != null) {
+                  NoteSmartCategory.ALL
+                } else {
+                  selectedCategory
+                },
+                selectedLabel = if (currentDrawerScreen == "labels") selectedLabelFilter else null,
+                onSelectCategory = { cat ->
+                  selectedCategory = cat
+                  if (currentDrawerScreen == "labels") {
+                    viewModel.setDrawerScreen("notes", null)
+                  }
+                },
+                onSelectLabel = { label ->
+                  if (label.isNullOrBlank()) {
+                    viewModel.setDrawerScreen("notes", null)
+                  } else {
+                    selectedCategory = NoteSmartCategory.ALL
+                    viewModel.setDrawerScreen("labels", label)
+                  }
+                },
+                onReorderPills = { reordered ->
+                  viewModel.setFilterPillOrder(reordered)
+                },
+                modifier = Modifier.padding(bottom = 8.dp)
+              )
+            }
+            "links" -> {
+              LinkPlatformFilterRow(
+                selectedPlatform = selectedLinkPlatform,
+                onSelectPlatform = { selectedLinkPlatform = it },
+                modifier = Modifier.padding(bottom = 8.dp)
+              )
+            }
+            else -> Box(modifier = Modifier.fillMaxWidth())
+          }
         }
 
         if (!isLoading) {
@@ -697,15 +841,15 @@ fun HomeScreen(
         AnimatedContent(
           targetState = tabStateKey,
           transitionSpec = {
-            if (reduceMotion) {
+            if (crossfadeMs == 0) {
               EnterTransition.None.togetherWith(ExitTransition.None)
             } else {
-              (fadeIn(tween(170, easing = FastOutSlowInEasing)) +
-                scaleIn(
-                  initialScale = 0.96f,
-                  animationSpec = spring(dampingRatio = 0.84f, stiffness = 400f)
-                ))
-                .togetherWith(fadeOut(tween(120, easing = FastOutSlowInEasing)))
+              (fadeIn(tween(crossfadeMs, easing = FastOutSlowInEasing)) +
+                slideInHorizontally(tween(crossfadeMs, easing = FastOutSlowInEasing)) { it / 24 })
+                .togetherWith(
+                  fadeOut(tween(crossfadeMs, easing = FastOutSlowInEasing)) +
+                    slideOutHorizontally(tween(crossfadeMs, easing = FastOutSlowInEasing)) { -it / 24 }
+                )
             }
           },
           modifier = Modifier.weight(1f),
@@ -745,6 +889,7 @@ fun HomeScreen(
                     Text(
                       text = when {
                         searchQuery.isNotEmpty() -> "No matching notes"
+                        categoryKey == NoteSmartCategory.RECEIVED -> "No received notes yet"
                         categoryKey == NoteSmartCategory.LINKS && selectedLinkPlatform != LinkPlatformFilter.ALL ->
                           "No ${selectedLinkPlatform.label.lowercase()} links yet"
                         categoryKey != NoteSmartCategory.ALL ->
@@ -803,8 +948,8 @@ fun HomeScreen(
                   }
                 },
                 onCopyLink = { url ->
-                  val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-                  cm?.setPrimaryClip(ClipData.newPlainText("Veil Link", url))
+                  val isSensitiveContext = areHiddenUnlocked || selectedCategory == NoteSmartCategory.RECEIVED
+                  NoteImageHelper.copyTextToClipboard(context, "Veil Link", url, isSensitive = isSensitiveContext)
                   toastController.showToast("Link copied", emptyList(), 2000L)
                 },
                 onToggleNoteSelection = { viewModel.toggleNoteSelection(it) },
@@ -816,15 +961,21 @@ fun HomeScreen(
                 onOpenContextualNote = { id -> contextualNoteId = id },
                 onDismissContextualNote = { contextualNoteId = null },
                 onTogglePinNote = { note ->
-                  viewModel.togglePin(note)
-                  toastController.showToast(if (note.isPinned) "Unpinned" else "Pinned", emptyList(), 2000L)
+                  if (!isReceivedProtectedNote(note, NoteExtrasCodec.decode(note.checklistJson))) {
+                    viewModel.togglePin(note)
+                    toastController.showToast(if (note.isPinned) "Unpinned" else "Pinned", emptyList(), 2000L)
+                  }
                 },
                 onChangeNoteColor = { note, colorKey ->
-                  viewModel.updateNotesStyle(listOf(note), color = colorKey, pattern = null)
+                  if (!isReceivedProtectedNote(note, NoteExtrasCodec.decode(note.checklistJson))) {
+                    viewModel.updateNotesStyle(listOf(note), color = colorKey, pattern = null)
+                  }
                 },
                 onArchiveNote = { note ->
-                  viewModel.archiveNote(note)
-                  toastController.showToast("Archived", listOf(note), 5000L)
+                  if (!isReceivedProtectedNote(note, NoteExtrasCodec.decode(note.checklistJson))) {
+                    viewModel.archiveNote(note)
+                    toastController.showToast("Archived", listOf(note), 5000L)
+                  }
                 },
                 onDeleteNote = { note ->
                   viewModel.trashNote(note)

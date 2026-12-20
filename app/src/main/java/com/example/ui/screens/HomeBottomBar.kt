@@ -28,6 +28,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.PointerEventPass
@@ -85,7 +86,7 @@ fun VeilBottomBar(
   val minOffsetXPx = remember(containerWidthPx, density) {
     if (containerWidthPx <= 0) -with(density) { 260.dp.toPx() }
     else {
-      val usableSpan = (containerWidthPx - with(density) { (56.dp + 32.dp).toPx() }).coerceAtLeast(0f)
+      val usableSpan = (containerWidthPx - with(density) { (62.dp + 32.dp).toPx() }).coerceAtLeast(0f)
       -usableSpan
     }
   }
@@ -197,7 +198,7 @@ fun VeilBottomBar(
         Box(
           modifier = Modifier
             .align(Alignment.BottomEnd)
-            .padding(end = 3.dp, bottom = 3.dp)
+            .padding(end = 6.dp, bottom = 6.dp)
             .offset { animatedOffset }
             .size(50.dp)
             .graphicsLayer {
@@ -231,27 +232,33 @@ fun VeilBottomBar(
       }
     }
 
-    // Draggable floating '+' button: Tap = direct body note, 230ms Hold+Slide = 3 radial pills, 650ms stationary hold = drag to reposition
+    // Draggable floating '+' button: Tap = direct body note, 230ms Hold+Slide = 3 radial pills, 3000ms stationary hold = drag to reposition
     Box(
       modifier = Modifier
         .align(Alignment.BottomEnd)
         .offset { effectiveFabOffset }
         .onGloballyPositioned { fabCoords = it }
-        .size(56.dp)
+        .size(62.dp)
         .graphicsLayer {
           scaleX = fabScale
           scaleY = fabScale
         }
         .shadow(
-          elevation = if (isDragRepositioning) 18.dp else 12.dp,
+          elevation = if (isDragRepositioning) 22.dp else 16.dp,
           shape = CircleShape,
           ambientColor = colors.fabShadow,
           spotColor = colors.fabShadow
         )
         .clip(CircleShape)
         .background(colors.accent)
-        .then(
-          if (isDragRepositioning) Modifier.border(2.5.dp, colors.onAccent.copy(alpha = 0.85f), CircleShape) else Modifier
+        .border(
+          width = if (isDragRepositioning) 2.5.dp else 1.25.dp,
+          color = if (isDragRepositioning) {
+            colors.onAccent.copy(alpha = 0.88f)
+          } else {
+            Color.White.copy(alpha = if (colors.isDark) 0.24f else 0.44f)
+          },
+          shape = CircleShape
         )
         .semantics(mergeDescendants = true) {
           role = Role.Button
@@ -264,13 +271,14 @@ fun VeilBottomBar(
         .pointerInput(Unit) {
           val touchSlop = viewConfiguration.touchSlop
           val radialHoldMs = 230L
-          val dragHoldExtraMs = 420L
+          val dragUnlockTotalMs = 3000L
           val hitRadiusPx = with(density) { 44.dp.toPx() }
 
           awaitEachGesture {
             val down = awaitFirstDown(requireUnconsumed = false)
             if (down.isConsumed) return@awaitEachGesture
             val downId = down.id
+            val pressStartNs = System.nanoTime()
             val fabCenter = Offset(size.width / 2f, size.height / 2f)
             isFabPressed = true
             hoveredIndex = -1
@@ -336,14 +344,36 @@ fun VeilBottomBar(
               specs.map { spec -> Offset(fabCenter.x + spec.offsetXDp.toPx(), fabCenter.y + spec.offsetYDp.toPx()) }
             }
             val startBaseOffset = latestBaseOffsetPx
-            val holdStartNs = System.nanoTime()
             var enteredDragMode = false
             var fingerMovedAway = false
             var dragAnchorWindow = Offset.Zero
+            var lastKnownPos = down.position
 
             try {
               while (true) {
-                val event = awaitPointerEvent(PointerEventPass.Main)
+                val totalElapsedMs = (System.nanoTime() - pressStartNs) / 1_000_000L
+                val remainingToDragMs = (dragUnlockTotalMs - totalElapsedMs).coerceAtLeast(0L)
+                val event = if (!enteredDragMode && !fingerMovedAway && hoveredIndex < 0 && remainingToDragMs > 0L) {
+                  withTimeoutOrNull(remainingToDragMs) {
+                    awaitPointerEvent(PointerEventPass.Main)
+                  }
+                } else {
+                  awaitPointerEvent(PointerEventPass.Main)
+                }
+
+                if (event == null) {
+                  if (!enteredDragMode && !fingerMovedAway && hoveredIndex < 0) {
+                    val coords = fabCoords
+                    dragAnchorWindow = if (coords != null && coords.isAttached) coords.localToWindow(lastKnownPos) else lastKnownPos
+                    enteredDragMode = true
+                    isRadialOpen = false
+                    isDragRepositioning = true
+                    liveDragOffsetPx = startBaseOffset
+                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                  }
+                  continue
+                }
+
                 val change = event.changes.firstOrNull { it.id == downId } ?: break
                 if (!change.pressed || change.changedToUpIgnoreConsumed()) {
                   change.consume()
@@ -351,6 +381,7 @@ fun VeilBottomBar(
                 }
                 change.consume()
                 val p = change.position
+                lastKnownPos = p
 
                 if (enteredDragMode) {
                   val coords = fabCoords
@@ -377,8 +408,8 @@ fun VeilBottomBar(
                     hoveredIndex = bestIdx
                     if (bestIdx >= 0) haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                   }
-                  val extraElapsedMs = (System.nanoTime() - holdStartNs) / 1_000_000L
-                  if (!fingerMovedAway && bestIdx < 0 && extraElapsedMs >= dragHoldExtraMs) {
+                  val elapsedFromPressMs = (System.nanoTime() - pressStartNs) / 1_000_000L
+                  if (!fingerMovedAway && bestIdx < 0 && elapsedFromPressMs >= dragUnlockTotalMs) {
                     val coords = fabCoords
                     dragAnchorWindow = if (coords != null && coords.isAttached) coords.localToWindow(p) else p
                     enteredDragMode = true
@@ -422,7 +453,7 @@ fun VeilBottomBar(
     ) {
       VeilIcons.Plus(
         tint = colors.onAccent,
-        size = 26.dp,
+        size = 28.dp,
         modifier = Modifier.graphicsLayer { rotationZ = fabRotation }
       )
     }

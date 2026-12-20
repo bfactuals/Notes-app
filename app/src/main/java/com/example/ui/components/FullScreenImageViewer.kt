@@ -1,5 +1,6 @@
 package com.example.ui.components
 
+import android.view.WindowManager
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateFloatAsState
@@ -28,6 +29,7 @@ import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -37,8 +39,13 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.window.DialogWindowProvider
+import androidx.core.view.WindowCompat
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
+import com.example.backup.CryptoVaultManager
 import com.example.data.NoteImageHelper
 import com.example.ui.theme.VeilTextStyles
 import com.example.ui.theme.VeilThemeTokens
@@ -62,6 +69,8 @@ fun FullScreenImageViewer(
   ocrEnabled: Boolean = true,
   autoStartOcr: Boolean = false,
   allowDelete: Boolean = true,
+  allowCopyImage: Boolean = true,
+  protectScreenshots: Boolean = false,
   customOcrExtractor: (suspend () -> Result<NoteImageHelper.OcrImageResult>)? = null,
   emptyOcrMessage: String = "No readable text found.",
   onDismiss: () -> Unit,
@@ -164,20 +173,32 @@ fun FullScreenImageViewer(
     )
   }
 
-  BackHandler {
-    if (ocrResult != null) {
-      ocrResult = null
-      selectedLineIds = emptySet()
-    } else {
-      onDismiss()
-    }
-  }
-
-  val statusBarTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
-  val effectiveTopPadding = if (statusBarTop > 40.dp) statusBarTop + 8.dp else 48.dp
-
   val effectiveDismissY = if (isDraggingDismiss) dismissDragY else animatedDismissY
   val backdropAlpha = (0.96f - (effectiveDismissY.coerceAtLeast(0f) / (dismissThresholdPx * 3.2f))).coerceIn(0.35f, 0.96f)
+
+  Dialog(
+    onDismissRequest = onDismiss,
+    properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)
+  ) {
+    val view = LocalView.current
+    SideEffect {
+      (view.parent as? DialogWindowProvider)?.window?.let { win ->
+        WindowCompat.setDecorFitsSystemWindows(win, false)
+        if (protectScreenshots) {
+          win.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        } else {
+          win.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        }
+      }
+    }
+    BackHandler {
+      if (ocrResult != null) {
+        ocrResult = null
+        selectedLineIds = emptySet()
+      } else {
+        onDismiss()
+      }
+    }
 
   Box(
     modifier = Modifier
@@ -256,7 +277,7 @@ fun FullScreenImageViewer(
       ) {
         AsyncImage(
           model = ImageRequest.Builder(context)
-            .data(File(currentPath))
+            .data(CryptoVaultManager.resolveReadableFile(context, currentPath))
             .crossfade(true)
             .build(),
           contentDescription = "Full screen attached image",
@@ -352,7 +373,9 @@ fun FullScreenImageViewer(
     Row(
       modifier = Modifier
         .fillMaxWidth()
-        .padding(start = 12.dp, end = 12.dp, top = effectiveTopPadding),
+        .statusBarsPadding()
+        .displayCutoutPadding()
+        .padding(horizontal = 12.dp, vertical = 10.dp),
       verticalAlignment = Alignment.CenterVertically,
       horizontalArrangement = Arrangement.SpaceBetween
     ) {
@@ -387,67 +410,74 @@ fun FullScreenImageViewer(
         )
       }
 
-      Box {
-        IconButton(
-          onClick = { menuExpanded = true },
-          modifier = Modifier
-            .size(48.dp)
-            .semantics { contentDescription = "Image actions" }
-            .testTag("image_viewer_more_button")
-        ) {
-          VeilIcons.MoreVert(tint = Color.White, size = 24.dp)
-        }
+      val hasMenuActions = ocrEnabled || allowCopyImage || enableSharing || allowDelete
+      if (hasMenuActions) {
+        Box {
+          IconButton(
+            onClick = { menuExpanded = true },
+            modifier = Modifier
+              .size(48.dp)
+              .semantics { contentDescription = "Image actions" }
+              .testTag("image_viewer_more_button")
+          ) {
+            VeilIcons.MoreVert(tint = Color.White, size = 24.dp)
+          }
 
-        DropdownMenu(
-          expanded = menuExpanded,
-          onDismissRequest = { menuExpanded = false },
-          containerColor = colors.surface,
-          shape = RoundedCornerShape(18.dp)
-        ) {
-          if (ocrEnabled) {
-            DropdownMenuItem(
-              text = { Text("Copy Text", style = VeilTextStyles.cardBody, color = colors.text) },
-              leadingIcon = { VeilIcons.TextScanOutline(tint = colors.accent, size = 20.dp) },
-              onClick = {
-                menuExpanded = false
-                runInPlaceOcr()
-              },
-              modifier = Modifier.testTag("image_action_ocr")
-            )
-          }
-          DropdownMenuItem(
-            text = { Text("Copy Image", style = VeilTextStyles.cardBody, color = colors.text) },
-            leadingIcon = { VeilIcons.CopyOutline(tint = colors.text, size = 20.dp) },
-            onClick = {
-              menuExpanded = false
-              onCopyImage(currentPath)
-            },
-            modifier = Modifier.testTag("image_action_copy")
-          )
-          if (enableSharing) {
-            DropdownMenuItem(
-              text = { Text("Share", style = VeilTextStyles.cardBody, color = colors.text) },
-              leadingIcon = { VeilIcons.ShareOutline(tint = colors.text, size = 20.dp) },
-              onClick = {
-                menuExpanded = false
-                onShareImage(currentPath)
-              },
-              modifier = Modifier.testTag("image_action_share")
-            )
-          }
-          if (allowDelete) {
-            HorizontalDivider(color = colors.accentSoft, thickness = 1.dp)
-            DropdownMenuItem(
-              text = { Text("Delete", style = VeilTextStyles.cardBody, color = colors.doodlePink) },
-              leadingIcon = { VeilIcons.Trash(tint = colors.doodlePink, size = 20.dp) },
-              onClick = {
-                menuExpanded = false
-                onDeleteImage(currentPath)
-              },
-              modifier = Modifier.testTag("image_action_delete")
-            )
+          DropdownMenu(
+            expanded = menuExpanded,
+            onDismissRequest = { menuExpanded = false },
+            containerColor = colors.surface,
+            shape = RoundedCornerShape(18.dp)
+          ) {
+            if (ocrEnabled) {
+              DropdownMenuItem(
+                text = { Text("Copy Text", style = VeilTextStyles.cardBody, color = colors.text) },
+                leadingIcon = { VeilIcons.TextScanOutline(tint = colors.accent, size = 20.dp) },
+                onClick = {
+                  menuExpanded = false
+                  runInPlaceOcr()
+                },
+                modifier = Modifier.testTag("image_action_ocr")
+              )
+            }
+            if (allowCopyImage) {
+              DropdownMenuItem(
+                text = { Text("Copy Image", style = VeilTextStyles.cardBody, color = colors.text) },
+                leadingIcon = { VeilIcons.CopyOutline(tint = colors.text, size = 20.dp) },
+                onClick = {
+                  menuExpanded = false
+                  onCopyImage(currentPath)
+                },
+                modifier = Modifier.testTag("image_action_copy")
+              )
+            }
+            if (enableSharing) {
+              DropdownMenuItem(
+                text = { Text("Share", style = VeilTextStyles.cardBody, color = colors.text) },
+                leadingIcon = { VeilIcons.ShareOutline(tint = colors.text, size = 20.dp) },
+                onClick = {
+                  menuExpanded = false
+                  onShareImage(currentPath)
+                },
+                modifier = Modifier.testTag("image_action_share")
+              )
+            }
+            if (allowDelete) {
+              HorizontalDivider(color = colors.accentSoft, thickness = 1.dp)
+              DropdownMenuItem(
+                text = { Text("Delete", style = VeilTextStyles.cardBody, color = colors.doodlePink) },
+                leadingIcon = { VeilIcons.Trash(tint = colors.doodlePink, size = 20.dp) },
+                onClick = {
+                  menuExpanded = false
+                  onDeleteImage(currentPath)
+                },
+                modifier = Modifier.testTag("image_action_delete")
+              )
+            }
           }
         }
+      } else {
+        Spacer(modifier = Modifier.size(48.dp))
       }
     }
 
@@ -575,44 +605,46 @@ fun FullScreenImageViewer(
           }
         }
       } else {
-        Row(
-          modifier = Modifier
-            .clip(RoundedCornerShape(24.dp))
-            .background(Color(0xDD171926))
-            .border(1.dp, Color.White.copy(alpha = 0.14f), RoundedCornerShape(24.dp))
-            .padding(horizontal = 8.dp, vertical = 6.dp),
-          verticalAlignment = Alignment.CenterVertically,
-          horizontalArrangement = Arrangement.spacedBy(6.dp)
-        ) {
-          if (ocrEnabled) {
-            ViewerBottomActionPill(
-              label = "Copy Text",
-              bgColor = colors.accent.copy(alpha = 0.22f),
-              contentColor = Color.White,
-              testTag = "image_viewer_extract_text_pill",
-              onClick = { runInPlaceOcr() },
-              icon = { VeilIcons.TextScanOutline(tint = colors.accent, size = 16.dp) }
-            )
-          }
-          if (enableSharing) {
-            ViewerBottomActionPill(
-              label = "Share",
-              bgColor = Color.White.copy(alpha = 0.10f),
-              contentColor = Color.White,
-              testTag = "image_viewer_share_pill",
-              onClick = { onShareImage(currentPath) },
-              icon = { VeilIcons.ShareOutline(tint = Color.White, size = 16.dp) }
-            )
-          }
-          if (allowDelete) {
-            ViewerBottomActionPill(
-              label = "Delete",
-              bgColor = colors.doodlePink.copy(alpha = 0.18f),
-              contentColor = colors.doodlePink,
-              testTag = "image_viewer_delete_pill",
-              onClick = { onDeleteImage(currentPath) },
-              icon = { VeilIcons.Trash(tint = colors.doodlePink, size = 16.dp) }
-            )
+        if (ocrEnabled || enableSharing || allowDelete) {
+          Row(
+            modifier = Modifier
+              .clip(RoundedCornerShape(24.dp))
+              .background(Color(0xDD171926))
+              .border(1.dp, Color.White.copy(alpha = 0.14f), RoundedCornerShape(24.dp))
+              .padding(horizontal = 8.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+          ) {
+            if (ocrEnabled) {
+              ViewerBottomActionPill(
+                label = "Copy Text",
+                bgColor = colors.accent.copy(alpha = 0.22f),
+                contentColor = Color.White,
+                testTag = "image_viewer_extract_text_pill",
+                onClick = { runInPlaceOcr() },
+                icon = { VeilIcons.TextScanOutline(tint = colors.accent, size = 16.dp) }
+              )
+            }
+            if (enableSharing) {
+              ViewerBottomActionPill(
+                label = "Share",
+                bgColor = Color.White.copy(alpha = 0.10f),
+                contentColor = Color.White,
+                testTag = "image_viewer_share_pill",
+                onClick = { onShareImage(currentPath) },
+                icon = { VeilIcons.ShareOutline(tint = Color.White, size = 16.dp) }
+              )
+            }
+            if (allowDelete) {
+              ViewerBottomActionPill(
+                label = "Delete",
+                bgColor = colors.doodlePink.copy(alpha = 0.18f),
+                contentColor = colors.doodlePink,
+                testTag = "image_viewer_delete_pill",
+                onClick = { onDeleteImage(currentPath) },
+                icon = { VeilIcons.Trash(tint = colors.doodlePink, size = 16.dp) }
+              )
+            }
           }
         }
 
@@ -639,7 +671,7 @@ fun FullScreenImageViewer(
                   .clickable { currentIndex = idx }
               ) {
                 AsyncImage(
-                  model = File(path),
+                  model = CryptoVaultManager.resolveReadableFile(context, path),
                   contentDescription = "Thumbnail ${idx + 1}",
                   contentScale = ContentScale.Crop,
                   modifier = Modifier.fillMaxSize()
@@ -650,6 +682,7 @@ fun FullScreenImageViewer(
         }
       }
     }
+  }
   }
 }
 

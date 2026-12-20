@@ -16,14 +16,12 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -132,9 +130,6 @@ fun HelpFaqScreen(
   val haptic = LocalHapticFeedback.current
   var expandedIds by remember { mutableStateOf(setOf(VEIL_FAQ_ITEMS.first().id)) }
 
-  val statusBarTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
-  val effectiveTopPadding = if (statusBarTop > 44.dp) statusBarTop + 12.dp else 56.dp
-
   Scaffold(containerColor = colors.bg) { innerPadding ->
     Column(
       modifier = Modifier
@@ -145,7 +140,8 @@ fun HelpFaqScreen(
       Row(
         modifier = Modifier
           .fillMaxWidth()
-          .padding(start = 12.dp, end = 16.dp, top = effectiveTopPadding, bottom = 12.dp),
+          .statusBarsPadding()
+          .padding(start = 12.dp, end = 16.dp, top = 12.dp, bottom = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp)
       ) {

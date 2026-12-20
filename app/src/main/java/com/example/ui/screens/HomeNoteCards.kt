@@ -52,6 +52,7 @@ import androidx.compose.ui.semantics.onLongClick as semanticsOnLongClick
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import com.example.data.NoteEntity
+import com.example.ui.components.HomeCardPreviewData
 import com.example.ui.components.NoteBackgroundPatternOverlay
 import com.example.ui.components.NotePreviewCache
 import com.example.ui.components.VeilIcons
@@ -73,6 +74,8 @@ fun HiddenNoteCard(
   smartLinkSaverEnabled: Boolean = true,
   showNotePills: Boolean = true,
   showLockIconOnLockedCards: Boolean = false,
+  precomputedPreview: HomeCardPreviewData? = null,
+  precomputedPattern: String? = null,
   onOpenLink: ((String) -> Unit)? = null,
   onCopyLink: ((String) -> Unit)? = null,
   onClick: () -> Unit,
@@ -88,8 +91,8 @@ fun HiddenNoteCard(
     label = "hidden_card_press_scale"
   )
   val cardShape = RoundedCornerShape(16.dp)
-  val extras = remember(note.id, note.updatedAt) {
-    NotePreviewCache.getOrDecodeExtras(note.id, note.updatedAt, note.checklistJson)
+  val bgPattern = precomputedPattern ?: remember(note.id, note.updatedAt) {
+    NotePreviewCache.getOrDecodeExtras(note.id, note.updatedAt, note.checklistJson).backgroundPattern
   }
 
   Box(
@@ -115,7 +118,7 @@ fun HiddenNoteCard(
       .testTag("hidden_note_card_${note.id}")
   ) {
     NoteBackgroundPatternOverlay(
-      pattern = extras.backgroundPattern,
+      pattern = bgPattern,
       tint = colors.text,
       alphaScale = 0.85f,
       modifier = Modifier.matchParentSize()
@@ -130,6 +133,7 @@ fun HiddenNoteCard(
         smartLinkSaverEnabled = smartLinkSaverEnabled,
         showNotePills = showNotePills,
         showLockIconOnLockedCards = showLockIconOnLockedCards,
+        precomputedPreview = precomputedPreview,
         onOpenLink = onOpenLink,
         onCopyLink = onCopyLink
       )
@@ -151,6 +155,9 @@ fun InteractiveHomeNoteCard(
   smartLinkSaverEnabled: Boolean = true,
   showNotePills: Boolean = true,
   showLockIconOnLockedCards: Boolean = false,
+  precomputedPreview: HomeCardPreviewData? = null,
+  precomputedPattern: String? = null,
+  precomputedTheme: HomeCardThemeColors? = null,
   onOpenLink: ((String) -> Unit)? = null,
   onCopyLink: ((String) -> Unit)? = null,
   onBoundsMeasured: (Rect) -> Unit,
@@ -197,10 +204,13 @@ fun InteractiveHomeNoteCard(
     label = "card_press_scale"
   )
 
-  val cardBg = colors.noteCardColor(note.color)
-  val lightCardBorder = colors.noteCardBorderColor(note.color)
-  val extras = remember(note.id, note.updatedAt) {
-    NotePreviewCache.getOrDecodeExtras(note.id, note.updatedAt, note.checklistJson)
+  val cardBg = precomputedTheme?.cardBg ?: colors.noteCardColor(note.color)
+  val lightCardBorder = precomputedTheme?.cardBorder ?: colors.noteCardBorderColor(note.color)
+  val cardInk = precomputedTheme?.cardInk ?: colors.noteOnSurfaceColor(note.color)
+  val isDefaultPlainCard = precomputedTheme?.isDefaultPlainCard
+    ?: (note.color.isBlank() || note.color.equals("plain", ignoreCase = true) || note.color.equals("white", ignoreCase = true))
+  val bgPattern = precomputedPattern ?: remember(note.id, note.updatedAt) {
+    NotePreviewCache.getOrDecodeExtras(note.id, note.updatedAt, note.checklistJson).backgroundPattern
   }
 
   val currentSwipePx = if (swipeEnabled) swipeOffsetX.value else 0f
@@ -265,7 +275,6 @@ fun InteractiveHomeNoteCard(
           } else {
             val highlightBorder = isSelected || isContextHighlighted
             val darkDefaultCardBorder = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.28f)
-            val isDefaultPlainCard = note.color.isBlank() || note.color.equals("plain", ignoreCase = true) || note.color.equals("white", ignoreCase = true)
             Modifier
               .shadow(
                 elevation = if (colors.isDark) 2.dp else 1.5.dp,
@@ -456,8 +465,8 @@ fun InteractiveHomeNoteCard(
           .graphicsLayer { alpha = if (isDragging) 0f else 1f }
       ) {
         NoteBackgroundPatternOverlay(
-          pattern = extras.backgroundPattern,
-          tint = colors.noteOnSurfaceColor(note.color),
+          pattern = bgPattern,
+          tint = cardInk,
           alphaScale = 0.9f,
           modifier = Modifier.matchParentSize()
         )
@@ -471,6 +480,8 @@ fun InteractiveHomeNoteCard(
             smartLinkSaverEnabled = smartLinkSaverEnabled,
             showNotePills = showNotePills,
             showLockIconOnLockedCards = showLockIconOnLockedCards,
+            precomputedPreview = precomputedPreview,
+            precomputedTheme = precomputedTheme,
             onOpenLink = onOpenLink,
             onCopyLink = onCopyLink
           )

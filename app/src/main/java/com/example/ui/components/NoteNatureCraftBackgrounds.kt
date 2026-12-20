@@ -24,12 +24,13 @@ internal fun DrawScope.drawNatureAndCraftBackground(
   isMini: Boolean,
   strokeColor: Color,
   softFill: Color,
-  focalStroke: Stroke
+  focalStroke: Stroke,
+  isFullEditor: Boolean = false
 ) {
-  val r = if (isMini) {
-    minOf(size.width, size.height) * 0.40f
-  } else {
-    (minOf(size.width, size.height) * 0.34f).coerceIn(48.dp.toPx(), 138.dp.toPx())
+  val r = when {
+    isMini -> minOf(size.width, size.height) * 0.40f
+    isFullEditor -> (minOf(size.width, size.height) * 0.48f).coerceAtLeast(110.dp.toPx()).coerceAtMost(size.width * 0.58f)
+    else -> (minOf(size.width, size.height) * 0.34f).coerceIn(48.dp.toPx(), 138.dp.toPx())
   }
   val cx = if (isMini) size.width * 0.54f else size.width - r * 0.78f
   val cy = if (isMini) size.height * 0.56f else size.height - r * 0.74f

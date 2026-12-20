@@ -37,7 +37,7 @@ private enum class SecretDoorMode {
 /**
  * Unified 5-tap Secret Door dialog opened from Settings -> Version:
  * - Enter Vault PIN -> unlocks Stealth Vault immediately.
- * - Enter Creator PIN -> verified offline via salted SHA-256 + persistent escalating lockout -> opens Creator Options.
+ * - Enter Master PIN -> verified offline via salted SHA-256 + persistent escalating lockout.
  * - Set / Change Vault PIN directly inside the dialog (verifies old Vault PIN before changing).
  */
 @Composable
@@ -54,7 +54,9 @@ fun SecretDoorDialog(
   val scope = rememberCoroutineScope()
   val unlockState by ProUnlockManager.state.collectAsState()
 
-  var mode by remember { mutableStateOf(SecretDoorMode.UNLOCK) }
+  var mode by remember {
+    mutableStateOf(if (hasVaultPassword) SecretDoorMode.UNLOCK else SecretDoorMode.SETUP_VAULT)
+  }
   var entryPin by remember { mutableStateOf("") }
   var currentVaultPin by remember { mutableStateOf("") }
   var newVaultPin by remember { mutableStateOf("") }
@@ -62,6 +64,13 @@ fun SecretDoorDialog(
   var errorText by remember { mutableStateOf<String?>(null) }
   var isBusy by remember { mutableStateOf(false) }
   var remainingMs by remember { mutableLongStateOf(ProUnlockManager.remainingLockoutMs()) }
+
+  LaunchedEffect(hasVaultPassword) {
+    if (hasVaultPassword && mode == SecretDoorMode.SETUP_VAULT) {
+      mode = SecretDoorMode.UNLOCK
+      errorText = null
+    }
+  }
 
   LaunchedEffect(unlockState.lockoutUntilMs) {
     while (true) {
@@ -75,18 +84,14 @@ fun SecretDoorDialog(
   val isLocked = mode == SecretDoorMode.UNLOCK && remainingMs > 0L
 
   val dialogTitle = when (mode) {
-    SecretDoorMode.UNLOCK -> "Secret Door"
-    SecretDoorMode.SETUP_VAULT -> "Set Vault PIN"
+    SecretDoorMode.UNLOCK -> "Enter your Vault PIN"
+    SecretDoorMode.SETUP_VAULT -> "Create your Vault PIN"
     SecretDoorMode.CHANGE_VAULT -> "Change Vault PIN"
   }
 
   val dialogSubtitle = when (mode) {
-    SecretDoorMode.UNLOCK -> if (hasVaultPassword) {
-      "Enter your Vault PIN or Creator PIN."
-    } else {
-      "Enter your Creator PIN, or set a new Vault PIN below."
-    }
-    SecretDoorMode.SETUP_VAULT -> "Create a PIN to hide and unlock private notes."
+    SecretDoorMode.UNLOCK -> "Enter your PIN to unlock private notes."
+    SecretDoorMode.SETUP_VAULT -> "Create a PIN (min 4 characters) to hide and unlock private notes."
     SecretDoorMode.CHANGE_VAULT -> "Verify your current Vault PIN, then choose a new one."
   }
 
@@ -104,7 +109,9 @@ fun SecretDoorDialog(
     },
     text = {
       Column(
-        modifier = Modifier.testTag("secret_door_dialog"),
+        modifier = Modifier
+          .applyAntiOverlayProtection(true)
+          .testTag("secret_door_dialog"),
         verticalArrangement = Arrangement.spacedBy(10.dp)
       ) {
         Text(
@@ -133,33 +140,34 @@ fun SecretDoorDialog(
                 .testTag("secret_door_pin_input")
             )
 
-            Row(
-              modifier = Modifier.fillMaxWidth(),
-              horizontalArrangement = Arrangement.End
-            ) {
-              val actionLabel = if (hasVaultPassword) "Change Vault PIN" else "Set Vault PIN"
-              val pillShape = RoundedCornerShape(10.dp)
-              Box(
-                modifier = Modifier
-                  .clip(pillShape)
-                  .background(colors.bg)
-                  .border(1.dp, colors.muted.copy(alpha = 0.22f), pillShape)
-                  .tactilePress(scaleDown = 0.95f, hapticOnClick = true, role = Role.Button) {
-                    errorText = null
-                    entryPin = ""
-                    currentVaultPin = ""
-                    newVaultPin = ""
-                    confirmVaultPin = ""
-                    mode = if (hasVaultPassword) SecretDoorMode.CHANGE_VAULT else SecretDoorMode.SETUP_VAULT
-                  }
-                  .padding(horizontal = 11.dp, vertical = 6.dp)
-                  .testTag("secret_door_manage_vault_pin_button")
+            if (hasVaultPassword) {
+              Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.End
               ) {
-                Text(
-                  text = actionLabel,
-                  style = VeilTextStyles.labelChip.copy(fontWeight = FontWeight.Medium),
-                  color = colors.accent
-                )
+                val pillShape = RoundedCornerShape(10.dp)
+                Box(
+                  modifier = Modifier
+                    .clip(pillShape)
+                    .background(colors.bg)
+                    .border(1.dp, colors.muted.copy(alpha = 0.22f), pillShape)
+                    .tactilePress(scaleDown = 0.95f, hapticOnClick = true, role = Role.Button) {
+                      errorText = null
+                      entryPin = ""
+                      currentVaultPin = ""
+                      newVaultPin = ""
+                      confirmVaultPin = ""
+                      mode = SecretDoorMode.CHANGE_VAULT
+                    }
+                    .padding(horizontal = 11.dp, vertical = 6.dp)
+                    .testTag("secret_door_manage_vault_pin_button")
+                ) {
+                  Text(
+                    text = "Change Vault PIN",
+                    style = VeilTextStyles.labelChip.copy(fontWeight = FontWeight.Medium),
+                    color = colors.accent
+                  )
+                }
               }
             }
           }
@@ -176,7 +184,7 @@ fun SecretDoorDialog(
               singleLine = true,
               visualTransformation = PasswordVisualTransformation(),
               keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
-              placeholder = { Text("New Vault PIN (min 4 chars)") },
+              placeholder = { Text("New PIN") },
               modifier = Modifier
                 .fillMaxWidth()
                 .testTag("secret_door_new_vault_pin")
@@ -192,7 +200,7 @@ fun SecretDoorDialog(
               singleLine = true,
               visualTransformation = PasswordVisualTransformation(),
               keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
-              placeholder = { Text("Confirm Vault PIN") },
+              placeholder = { Text("Confirm PIN") },
               modifier = Modifier
                 .fillMaxWidth()
                 .testTag("secret_door_confirm_vault_pin")
@@ -364,15 +372,16 @@ fun SecretDoorDialog(
     dismissButton = {
       TextButton(
         onClick = {
-          if (mode != SecretDoorMode.UNLOCK) {
+          if (mode == SecretDoorMode.CHANGE_VAULT) {
             mode = SecretDoorMode.UNLOCK
             errorText = null
           } else {
             onDismiss()
           }
-        }
+        },
+        modifier = Modifier.testTag("secret_door_dismiss_button")
       ) {
-        Text(if (mode != SecretDoorMode.UNLOCK) "Back" else "Cancel", color = colors.muted)
+        Text(if (mode == SecretDoorMode.CHANGE_VAULT) "Back" else "Cancel", color = colors.muted)
       }
     }
   )

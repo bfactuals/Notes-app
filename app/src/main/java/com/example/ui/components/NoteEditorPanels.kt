@@ -15,6 +15,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -49,12 +50,14 @@ import com.example.ui.theme.VeilThemeTokens
 fun NoteEditorBottomBar(
   barBgColor: Color,
   tonalColor: Color,
+  contentInk: Color = VeilThemeTokens.colors.text,
   isColoredNote: Boolean = false,
   isInsertOpen: Boolean,
   isPaletteOpen: Boolean,
   isFormatBarOpen: Boolean,
   isOverflowOpen: Boolean,
   isReadOnlyMode: Boolean,
+  isReceivedProtected: Boolean = false,
   showTimerButton: Boolean = false,
   isTimerOpen: Boolean = false,
   hasActiveTimer: Boolean = false,
@@ -69,6 +72,7 @@ fun NoteEditorBottomBar(
   Row(
     modifier = modifier
       .fillMaxWidth()
+      .focusProperties { canFocus = false }
       .background(barBgColor)
       .pointerInput(Unit) { detectTapGestures { } }
       .padding(horizontal = 16.dp, vertical = 10.dp),
@@ -84,6 +88,7 @@ fun NoteEditorBottomBar(
         active = isInsertOpen,
         enabled = !isReadOnlyMode,
         tonalColor = tonalColor,
+        contentInk = contentInk,
         isColoredNote = isColoredNote,
         isLightBar = isLightBar,
         description = "Insert attachment or tool",
@@ -106,6 +111,7 @@ fun NoteEditorBottomBar(
           active = isTimerOpen || hasActiveTimer,
           enabled = true,
           tonalColor = tonalColor,
+          contentInk = contentInk,
           isColoredNote = isColoredNote,
           isLightBar = isLightBar,
           description = "Self-destruct timer",
@@ -118,8 +124,9 @@ fun NoteEditorBottomBar(
 
       EditorBottomTonalButton(
         active = isPaletteOpen,
-        enabled = true,
+        enabled = !isReceivedProtected,
         tonalColor = tonalColor,
+        contentInk = contentInk,
         isColoredNote = isColoredNote,
         isLightBar = isLightBar,
         description = "Note colors and backgrounds",
@@ -131,8 +138,9 @@ fun NoteEditorBottomBar(
 
       EditorBottomTonalButton(
         active = isFormatBarOpen,
-        enabled = !isReadOnlyMode,
+        enabled = !isReadOnlyMode && !isReceivedProtected,
         tonalColor = tonalColor,
+        contentInk = contentInk,
         isColoredNote = isColoredNote,
         isLightBar = isLightBar,
         description = "Rich text formatting",
@@ -156,6 +164,7 @@ fun NoteEditorBottomBar(
       active = isOverflowOpen,
       enabled = true,
       tonalColor = tonalColor,
+      contentInk = contentInk,
       isColoredNote = isColoredNote,
       isLightBar = isLightBar,
       description = "More note options",
@@ -172,6 +181,7 @@ private fun EditorBottomTonalButton(
   active: Boolean,
   enabled: Boolean = true,
   tonalColor: Color,
+  contentInk: Color = VeilThemeTokens.colors.text,
   isColoredNote: Boolean = false,
   isLightBar: Boolean = true,
   description: String,
@@ -196,15 +206,16 @@ private fun EditorBottomTonalButton(
     else -> tonalColor
   }
   val tint = when {
-    !enabled -> colors.muted.copy(alpha = 0.4f)
+    !enabled -> contentInk.copy(alpha = 0.35f)
     active -> activeFg
-    else -> colors.text
+    else -> contentInk
   }
   Box(
     modifier = Modifier
       .size(44.dp)
       .clip(CircleShape)
       .background(containerBg)
+      .focusProperties { canFocus = false }
       .tactilePress(scaleDown = 0.88f, enabled = enabled, hapticOnClick = true, onClick = onClick)
       .semantics { contentDescription = description }
       .testTag(tag),
@@ -222,6 +233,8 @@ private fun EditorBottomTonalButton(
 fun RichTextFormattingBar(
   sheetBg: Color,
   tonalColor: Color,
+  contentInk: Color = VeilThemeTokens.colors.text,
+  mutedInk: Color = VeilThemeTokens.colors.muted,
   isColoredNote: Boolean = false,
   activeHeadingLevel: Int,
   activeInlineStyles: Set<String>,
@@ -241,7 +254,7 @@ fun RichTextFormattingBar(
 ) {
   val colors = VeilThemeTokens.colors
   val shape = RoundedCornerShape(18.dp)
-  val borderColor = if (colors.isDark) Color.White.copy(alpha = 0.10f) else Color.Black.copy(alpha = 0.09f)
+  val borderColor = if (sheetBg.luminance() < 0.45f) Color.White.copy(alpha = 0.12f) else Color.Black.copy(alpha = 0.09f)
   var showHighlightPalette by remember { mutableStateOf(false) }
   val activeHighlightInSelection = activeInlineStyles.firstOrNull { RichStyle.isHighlightStyle(it) }
   val displayedHighlightStyle = activeHighlightInSelection ?: activeHighlightStyle
@@ -249,6 +262,7 @@ fun RichTextFormattingBar(
   LazyRow(
     modifier = modifier
       .fillMaxWidth()
+      .focusProperties { canFocus = false }
       .shadow(
         elevation = 5.dp,
         shape = shape,
@@ -268,6 +282,8 @@ fun RichTextFormattingBar(
         label = "H1",
         active = activeHeadingLevel == 1,
         tonalColor = tonalColor,
+        contentInk = contentInk,
+        isColoredNote = isColoredNote,
         weight = FontWeight.Bold,
         onClick = onHeading1,
         tag = "fmt_h1"
@@ -278,6 +294,8 @@ fun RichTextFormattingBar(
         label = "H2",
         active = activeHeadingLevel == 2,
         tonalColor = tonalColor,
+        contentInk = contentInk,
+        isColoredNote = isColoredNote,
         weight = FontWeight.SemiBold,
         onClick = onHeading2,
         tag = "fmt_h2"
@@ -288,6 +306,8 @@ fun RichTextFormattingBar(
         label = "Normal",
         active = activeHeadingLevel == 0,
         tonalColor = tonalColor,
+        contentInk = contentInk,
+        isColoredNote = isColoredNote,
         weight = FontWeight.Medium,
         onClick = onNormalText,
         tag = "fmt_normal"
@@ -298,7 +318,7 @@ fun RichTextFormattingBar(
         modifier = Modifier
           .width(1.dp)
           .height(22.dp)
-          .background(colors.muted.copy(alpha = 0.25f))
+          .background(mutedInk.copy(alpha = 0.28f))
       )
     }
     item {
@@ -306,6 +326,8 @@ fun RichTextFormattingBar(
         label = "B",
         active = RichStyle.BOLD in activeInlineStyles,
         tonalColor = tonalColor,
+        contentInk = contentInk,
+        isColoredNote = isColoredNote,
         weight = FontWeight.Bold,
         onClick = onBold,
         tag = "fmt_bold"
@@ -316,6 +338,8 @@ fun RichTextFormattingBar(
         label = "I",
         active = RichStyle.ITALIC in activeInlineStyles,
         tonalColor = tonalColor,
+        contentInk = contentInk,
+        isColoredNote = isColoredNote,
         style = FontStyle.Italic,
         weight = FontWeight.SemiBold,
         onClick = onItalic,
@@ -327,6 +351,8 @@ fun RichTextFormattingBar(
         label = "U",
         active = RichStyle.UNDERLINE in activeInlineStyles,
         tonalColor = tonalColor,
+        contentInk = contentInk,
+        isColoredNote = isColoredNote,
         decoration = TextDecoration.Underline,
         weight = FontWeight.SemiBold,
         onClick = onUnderline,
@@ -338,6 +364,8 @@ fun RichTextFormattingBar(
         label = "S",
         active = RichStyle.STRIKE in activeInlineStyles,
         tonalColor = tonalColor,
+        contentInk = contentInk,
+        isColoredNote = isColoredNote,
         decoration = TextDecoration.LineThrough,
         weight = FontWeight.SemiBold,
         onClick = onStrikethrough,
@@ -349,6 +377,7 @@ fun RichTextFormattingBar(
         active = activeHighlightInSelection != null,
         highlightStyleKey = displayedHighlightStyle,
         tonalColor = tonalColor,
+        contentInk = contentInk,
         popupSurfaceBg = sheetBg,
         showPalette = showHighlightPalette,
         onTap = {
@@ -379,6 +408,7 @@ private fun HighlightFormatChip(
   active: Boolean,
   highlightStyleKey: String,
   tonalColor: Color,
+  contentInk: Color = VeilThemeTokens.colors.text,
   popupSurfaceBg: Color,
   showPalette: Boolean,
   onTap: () -> Unit,
@@ -393,7 +423,14 @@ private fun HighlightFormatChip(
   val indicatorColor = HighlightColorOption.resolveIndicatorColor(highlightStyleKey, colors.isDark)
   val activeFill = HighlightColorOption.resolveFillColor(highlightStyleKey, colors.isDark, colors.highlight)
   val bg = if (active) activeFill else tonalColor
-  val fg = colors.text
+  val fg = if (active) {
+    if (activeFill.luminance() > 0.45f) Color(0xFF171726) else Color.White
+  } else {
+    contentInk
+  }
+
+  val latestOnTap by rememberUpdatedState(onTap)
+  val latestOnLongPress by rememberUpdatedState(onLongPress)
 
   Box(
     modifier = Modifier
@@ -402,15 +439,15 @@ private fun HighlightFormatChip(
       .defaultMinSize(minWidth = 42.dp)
       .clip(RoundedCornerShape(12.dp))
       .background(bg)
-      .pointerInput(onTap, onLongPress) {
+      .pointerInput(Unit) {
         detectTapGestures(
           onTap = {
             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-            onTap()
+            latestOnTap()
           },
           onLongPress = {
             haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-            onLongPress()
+            latestOnLongPress()
           }
         )
       }
@@ -460,6 +497,8 @@ private fun FormatChip(
   label: String,
   active: Boolean,
   tonalColor: Color,
+  contentInk: Color = VeilThemeTokens.colors.text,
+  isColoredNote: Boolean = false,
   weight: FontWeight = FontWeight.Medium,
   style: FontStyle = FontStyle.Normal,
   decoration: TextDecoration = TextDecoration.None,
@@ -469,14 +508,24 @@ private fun FormatChip(
   val colors = VeilThemeTokens.colors
   val haptic = LocalHapticFeedback.current
   val reduceMotion = VeilThemeTokens.reduceMotion
-  val bg = if (active) colors.accent else tonalColor
-  val fg = if (active) colors.onAccent else colors.text
+  val bg = when {
+    active && isColoredNote -> contentInk
+    active -> colors.accent
+    else -> tonalColor
+  }
+  val fg = when {
+    active && isColoredNote -> if (contentInk.luminance() > 0.45f) Color(0xFF181826) else Color.White
+    active -> colors.onAccent
+    else -> contentInk
+  }
   var isPressed by remember { mutableStateOf(false) }
   val chipScale by animateFloatAsState(
     targetValue = if (isPressed && !reduceMotion) 0.90f else 1f,
     animationSpec = spring(dampingRatio = 0.72f, stiffness = Spring.StiffnessMedium),
     label = "format_chip_scale"
   )
+
+  val latestOnClick by rememberUpdatedState(onClick)
 
   Box(
     modifier = Modifier
@@ -489,7 +538,7 @@ private fun FormatChip(
       .defaultMinSize(minWidth = 38.dp)
       .clip(RoundedCornerShape(12.dp))
       .background(bg)
-      .pointerInput(onClick) {
+      .pointerInput(Unit) {
         detectTapGestures(
           onPress = {
             isPressed = true
@@ -498,7 +547,7 @@ private fun FormatChip(
           },
           onTap = {
             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-            onClick()
+            latestOnClick()
           }
         )
       }

@@ -50,6 +50,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
@@ -69,10 +70,12 @@ import androidx.compose.ui.unit.dp
 import com.example.data.ChecklistItemData
 import com.example.data.CodeBlockData
 import com.example.data.DoodleStrokeData
+import com.example.data.ImagePanData
 import com.example.data.NoteBodyBlock
 import com.example.data.NoteMusicData
 import com.example.data.ScratchCardData
 import com.example.data.VoiceNoteData
+import com.example.ui.components.ActiveWordDiffAnchor
 import com.example.ui.components.DetectedUrl
 import com.example.ui.components.DrawingStampType
 import com.example.ui.components.EditorDrawTool
@@ -85,13 +88,18 @@ import com.example.ui.components.ResizableInlineDrawBox
 import com.example.ui.components.ScratchCardBlock
 import com.example.ui.components.VeilIcons
 import com.example.ui.components.VeilProIcons
+import com.example.ui.components.WordDiffFloatingPopover
+import com.example.ui.components.WordDiffHelper
+import com.example.ui.components.WordDiffSpan
 import com.example.ui.components.WysiwygVisualTransformation
 import com.example.ui.components.buildWysiwygAnnotatedString
 import com.example.ui.components.tactilePress
+import com.example.ui.theme.DoodleOrange
 import com.example.ui.theme.LocalVeilFontFamily
 import com.example.ui.theme.VeilTextStyles
 import com.example.ui.theme.VeilThemeTokens
 import kotlin.math.abs
+import kotlin.math.roundToInt
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -109,13 +117,22 @@ fun NoteEditorBody(
   activeFindIndex: Int,
   isReadOnlyMode: Boolean,
   isViewOnce: Boolean = false,
+  isReceivedNote: Boolean = false,
+  receivedAtMs: Long = 0L,
+  isReceivedProtected: Boolean = false,
+  signature: com.example.data.NoteSignatureData? = null,
+  signatureCurrentBody: String = "",
+  showInlineSignatureDiff: Boolean = true,
+  onOpenSignatureDiff: () -> Unit = {},
   orderedImagePaths: List<String>,
   imageCropBiases: Map<String, Float> = emptyMap(),
+  imagePans: Map<String, ImagePanData> = emptyMap(),
   selectedImagePath: String? = null,
   isCropPanActive: Boolean = false,
   onSelectImage: (String?) -> Unit = {},
   onToggleCropPan: () -> Unit = {},
   onImageCropBiasChange: (String, Float) -> Unit = { _, _ -> },
+  onImagePanChange: (String, ImagePanData) -> Unit = { _, _ -> },
   onImageResizeHeight: (String, Float) -> Unit = { _, _ -> },
   onOpenImageMenu: (String) -> Unit = {},
   onImageClick: (Int) -> Unit,
@@ -169,6 +186,7 @@ fun NoteEditorBody(
   onUpdateScratchCard: (ScratchCardData) -> Unit = {},
   onDeleteScratchCard: (Long) -> Unit = {},
   onExpiredScratchCard: (ScratchCardData) -> Unit = {},
+  onOpenScratchImageLightbox: (ScratchCardData) -> Unit = {},
   voiceNotes: List<VoiceNoteData> = emptyList(),
   onDeleteVoiceNote: (VoiceNoteData) -> Unit = {},
   attachedMusic: NoteMusicData? = null,
@@ -206,6 +224,27 @@ fun NoteEditorBody(
   var focusedBlockCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
   var lastImeBottomPx by remember { mutableIntStateOf(0) }
   val extraImeClearancePx = with(density) { 48.dp.toPx() }
+
+  val isSignatureModified = remember(signature, title, signatureCurrentBody) {
+    signature?.isModifiedAgainst(title, signatureCurrentBody) == true
+  }
+  val inlineDiffMap = remember(signature, isSignatureModified, showInlineSignatureDiff, bodyBlocks) {
+    if (signature != null && isSignatureModified && showInlineSignatureDiff) {
+      WordDiffHelper.mapCombinedSpansToBlocks(signature.signedContent, bodyBlocks)
+    } else {
+      emptyMap()
+    }
+  }
+  val diffHighlightBg = remember(colors.isDark) {
+    DoodleOrange.copy(alpha = if (colors.isDark) 0.34f else 0.25f)
+  }
+  var activeDiffPopover by remember { mutableStateOf<ActiveWordDiffAnchor?>(null) }
+
+  LaunchedEffect(showInlineSignatureDiff, isSignatureModified, signature, scrollState.isScrollInProgress) {
+    if (!showInlineSignatureDiff || !isSignatureModified || signature == null || scrollState.isScrollInProgress) {
+      activeDiffPopover = null
+    }
+  }
 
   // Safe, crash-proof scroll adjustment when IME opens/grows (disabled while dragging selection handles)
   LaunchedEffect(imeBottomPx) {
@@ -300,7 +339,10 @@ fun NoteEditorBody(
         .fillMaxSize()
         .verticalScroll(state = scrollState, enabled = !isInlineGestureLocked && !isAnnotatingOverNote)
         .pointerInput(Unit) {
-          detectTapGestures { latestDismissOverlays() }
+          detectTapGestures {
+            activeDiffPopover = null
+            latestDismissOverlays()
+          }
         }
     ) {
       Column(
@@ -364,8 +406,30 @@ fun NoteEditorBody(
         }
         }
 
+        if (isReceivedNote) {
+          val formattedReceived = remember(receivedAtMs) {
+            if (receivedAtMs > 0L) {
+              java.text.SimpleDateFormat("d MMM yyyy, h:mm a", java.util.Locale.getDefault())
+                .format(java.util.Date(receivedAtMs))
+            } else {
+              ""
+            }
+          }
+          if (formattedReceived.isNotEmpty()) {
+            Spacer(modifier = Modifier.height(5.dp))
+            Text(
+              text = "Received · $formattedReceived",
+              fontFamily = activeFontFamily,
+              style = VeilThemeTokens.metaStyle.copy(fontFamily = activeFontFamily),
+              color = noteMutedInk.copy(alpha = 0.78f),
+              modifier = Modifier.testTag("received_timestamp_subtitle")
+            )
+          }
+        }
+
       Spacer(modifier = Modifier.height(14.dp))
 
+      val canEditMetaChips = !isViewOnce && !isReceivedProtected
       if (countdownBadge.isNotEmpty() || reminderLabel.isNotEmpty() || isPinnedNotification || isBiometricLocked || assignedLabels.isNotEmpty()) {
         LazyRow(
           modifier = Modifier
@@ -378,6 +442,7 @@ fun NoteEditorBody(
             item {
               MetaChipPill(
                 bg = tonalSurfaceColor,
+                enabled = canEditMetaChips,
                 onClick = onBiometricLockClick,
                 tag = "editor_biometric_chip"
               ) {
@@ -390,6 +455,7 @@ fun NoteEditorBody(
             item {
               MetaChipPill(
                 bg = tonalSurfaceColor,
+                enabled = canEditMetaChips,
                 onClick = onPinnedNotifClick,
                 tag = "editor_pinned_notif_chip"
               ) {
@@ -402,6 +468,7 @@ fun NoteEditorBody(
             item {
               MetaChipPill(
                 bg = tonalSurfaceColor,
+                enabled = canEditMetaChips,
                 onClick = onCountdownClick,
                 tag = "editor_countdown_badge"
               ) {
@@ -414,6 +481,7 @@ fun NoteEditorBody(
               val remTint = if (reminderIsPast) noteMutedInk else noteContentInk
               MetaChipPill(
                 bg = if (reminderIsPast) tonalSurfaceColor.copy(alpha = 0.55f) else tonalSurfaceColor,
+                enabled = canEditMetaChips,
                 onClick = onReminderClick,
                 tag = "editor_reminder_chip"
               ) {
@@ -429,7 +497,12 @@ fun NoteEditorBody(
             }
           }
           items(assignedLabels.take(4).toList()) { lbl ->
-            MetaChipPill(bg = tonalSurfaceColor, onClick = onLabelClick, tag = "editor_label_chip_$lbl") {
+            MetaChipPill(
+              bg = tonalSurfaceColor,
+              enabled = canEditMetaChips,
+              onClick = onLabelClick,
+              tag = "editor_label_chip_$lbl"
+            ) {
               Text(lbl, style = VeilTextStyles.labelChip, color = noteContentInk)
             }
           }
@@ -445,8 +518,8 @@ fun NoteEditorBody(
           mutedInk = noteMutedInk,
           isColoredNote = isColoredNote,
           onTogglePlay = onToggleMusicPlay,
-          onOpenPicker = onOpenMusicPicker,
-          onDismissCard = onDismissMusicCard
+          onOpenPicker = { if (!isReceivedProtected && !isReadOnlyMode) onOpenMusicPicker() },
+          onDismissCard = { if (!isReceivedProtected && !isReadOnlyMode) onDismissMusicCard() }
         )
         Spacer(modifier = Modifier.height(12.dp))
       }
@@ -492,8 +565,8 @@ fun NoteEditorBody(
             mutedInk = noteMutedInk,
             isColoredNote = isColoredNote,
             onTogglePlay = onToggleMusicPlay,
-            onOpenPicker = onOpenMusicPicker,
-            onDismissCard = onDismissMusicCard
+            onOpenPicker = { if (!isReceivedProtected && !isReadOnlyMode) onOpenMusicPicker() },
+            onDismissCard = { if (!isReceivedProtected && !isReadOnlyMode) onDismissMusicCard() }
           )
           Spacer(modifier = Modifier.height(12.dp))
         }
@@ -522,11 +595,15 @@ fun NoteEditorBody(
                   else -> 32.dp
                 }
 
+                val blockDiffSpans = inlineDiffMap[block.id].orEmpty()
                 if (isReadOnlyMode) {
                   if (block.text.isNotEmpty()) {
+                    var roTextLayout by remember(block.id) { mutableStateOf<TextLayoutResult?>(null) }
+                    var roBlockCoords by remember(block.id) { mutableStateOf<LayoutCoordinates?>(null) }
                     val annotated = remember(
                       block.text, block.richSpans, block.lineHeadings, colors.highlight,
-                      noteMutedInk, colors.accent, fontScale, findQuery, activeFindIndex, showFindBar, isViewOnce
+                      noteMutedInk, colors.accent, fontScale, findQuery, activeFindIndex, showFindBar, isViewOnce,
+                      blockDiffSpans, diffHighlightBg
                     ) {
                       buildWysiwygAnnotatedString(
                         text = block.text,
@@ -540,11 +617,14 @@ fun NoteEditorBody(
                         activeMatchIndex = if (showFindBar) activeFindIndex else -1,
                         clickableLinks = !isViewOnce,
                         onLinkClick = if (isViewOnce) null else onOpenUrl,
-                        isDarkTheme = colors.isDark
+                        isDarkTheme = colors.isDark,
+                        diffSpans = blockDiffSpans,
+                        diffHighlightBg = diffHighlightBg
                       )
                     }
                     Text(
                       text = annotated,
+                      onTextLayout = { roTextLayout = it },
                       fontFamily = activeFontFamily,
                       style = VeilThemeTokens.editorBodyStyle.copy(
                         color = noteContentInk,
@@ -553,6 +633,16 @@ fun NoteEditorBody(
                       modifier = Modifier
                         .fillMaxWidth()
                         .padding(vertical = 4.dp)
+                        .onGloballyPositioned { roBlockCoords = it }
+                        .observeTapWithoutConsuming { tapPos ->
+                          activeDiffPopover = resolveTappedWordDiffAnchor(
+                            blockId = block.id,
+                            diffSpans = blockDiffSpans,
+                            tapOffset = tapPos,
+                            layout = roTextLayout,
+                            coords = roBlockCoords
+                          )
+                        }
                         .testTag(if (index == 0) "note_content_readonly" else "note_text_block_ro_${block.id}")
                     )
                   } else if (isOnlyBlock && codeBlocks.isEmpty()) {
@@ -569,6 +659,7 @@ fun NoteEditorBody(
                   val keyboardController = LocalSoftwareKeyboardController.current
                   var isThisBlockFocused by remember(block.id) { mutableStateOf(false) }
                   var lastTextLayout by remember(block.id) { mutableStateOf<TextLayoutResult?>(null) }
+                  var thisBlockCoords by remember(block.id) { mutableStateOf<LayoutCoordinates?>(null) }
                   val cursorExtraBottomPx = with(density) { 88.dp.toPx() }
                   val cursorExtraTopPx = with(density) { 24.dp.toPx() }
 
@@ -610,7 +701,8 @@ fun NoteEditorBody(
 
                   val blockTransform = remember(
                     block.richSpans, block.lineHeadings, colors.highlight, colors.isDark, noteMutedInk,
-                    noteContentInk, colors.accent, isColoredNote, fontScale, findQuery, activeFindIndex, showFindBar
+                    noteContentInk, colors.accent, isColoredNote, fontScale, findQuery, activeFindIndex, showFindBar,
+                    blockDiffSpans, diffHighlightBg
                   ) {
                     WysiwygVisualTransformation(
                       spans = block.richSpans,
@@ -621,13 +713,18 @@ fun NoteEditorBody(
                       fontScale = fontScale,
                       findQuery = if (showFindBar) findQuery else "",
                       activeMatchIndex = if (showFindBar) activeFindIndex else -1,
-                      isDarkTheme = colors.isDark
+                      isDarkTheme = colors.isDark,
+                      diffSpans = blockDiffSpans,
+                      diffHighlightBg = diffHighlightBg
                     )
                   }
 
                   BasicTextField(
                     value = fieldVal,
-                    onValueChange = { nextVal -> onTextBlockChange(block.id, nextVal) },
+                    onValueChange = { nextVal ->
+                      activeDiffPopover = null
+                      onTextBlockChange(block.id, nextVal)
+                    },
                     onTextLayout = { layoutResult -> lastTextLayout = layoutResult },
                     textStyle = VeilThemeTokens.editorBodyStyle.copy(
                       color = noteContentInk,
@@ -656,14 +753,22 @@ fun NoteEditorBody(
                       .fillMaxWidth()
                       .bringIntoViewRequester(bringIntoViewRequester)
                       .onGloballyPositioned { coords ->
+                        thisBlockCoords = coords
                         if (isThisBlockFocused && coords.isAttached) {
                           focusedBlockCoords = coords
                         }
                       }
                       .focusRequester(focusRequester)
-                      .observeTapWithoutConsuming {
+                      .observeTapWithoutConsuming { tapPos ->
                         latestDismissOverlays()
                         onFocusTextBlock(block.id)
+                        activeDiffPopover = resolveTappedWordDiffAnchor(
+                          blockId = block.id,
+                          diffSpans = blockDiffSpans,
+                          tapOffset = tapPos,
+                          layout = lastTextLayout,
+                          coords = thisBlockCoords
+                        )
                       }
                       .onFocusChanged { f ->
                         isThisBlockFocused = f.isFocused
@@ -698,12 +803,14 @@ fun NoteEditorBody(
                   imageIndex = imgIndex,
                   heightDp = block.heightDp,
                   cropBias = imageCropBiases[block.imagePath] ?: 0f,
+                  panData = imagePans[block.imagePath] ?: ImagePanData(),
                   isSelected = isSelected,
                   isCropPanActive = isSelected && isCropPanActive,
                   isEditable = !isReadOnlyMode,
                   onSelectImage = onSelectImage,
                   onToggleCropPan = onToggleCropPan,
                   onCropBiasChange = { bias -> onImageCropBiasChange(block.imagePath, bias) },
+                  onPanChange = { pan -> onImagePanChange(block.imagePath, pan) },
                   onResizeHeight = { h -> onImageResizeHeight(block.imagePath, h) },
                   onGestureLockChanged = onInlineGestureLockChanged,
                   onOpenFullScreen = { onImageClick(imgIndex) },
@@ -801,7 +908,8 @@ fun NoteEditorBody(
                 NoteEditorCodeBlocksSection(
                   codeBlocks = listOf(block.codeBlock),
                   isReadOnlyMode = isReadOnlyMode,
-                  allowCopy = !isViewOnce,
+                  allowCopy = !isViewOnce && !isReceivedProtected,
+                  isSensitiveCopy = isBiometricLocked || isReceivedProtected,
                   tonalSurfaceColor = tonalSurfaceColor,
                   contentInk = noteContentInk,
                   mutedInk = noteMutedInk,
@@ -835,6 +943,7 @@ fun NoteEditorBody(
                   onUpdateCard = onUpdateScratchCard,
                   onDeleteCard = { onDeleteScratchCard(block.scratchCard.id) },
                   onExpiredVanish = onExpiredScratchCard,
+                  onOpenImageLightbox = onOpenScratchImageLightbox,
                   onGestureLockChanged = onInlineGestureLockChanged
                 )
               }
@@ -845,11 +954,28 @@ fun NoteEditorBody(
       }
       }
 
+      if (signature != null) {
+        Spacer(modifier = Modifier.height(14.dp))
+        com.example.ui.components.SignedNoteSection(
+          signature = signature,
+          isModified = isSignatureModified,
+          isInlineDiffActive = showInlineSignatureDiff,
+          tonalSurfaceColor = tonalSurfaceColor,
+          contentInk = noteContentInk,
+          mutedInk = noteMutedInk,
+          onTapBadge = {
+            activeDiffPopover = null
+            onOpenSignatureDiff()
+          }
+        )
+      }
+
       if (detectedUrls.isNotEmpty()) {
         Spacer(modifier = Modifier.height(16.dp))
         NoteEditorLinksSection(
           detectedUrls = detectedUrls,
           tonalSurfaceColor = tonalSurfaceColor,
+          allowCopy = !isViewOnce && !isReceivedProtected,
           onOpenUrl = onOpenUrl,
           onCopyUrl = onCopyUrl
         )
@@ -873,12 +999,20 @@ fun NoteEditorBody(
       onAddStroke = onAddOverlayStroke,
       modifier = Modifier.matchParentSize()
     )
+
+    activeDiffPopover?.let { anchor ->
+      WordDiffFloatingPopover(
+        anchor = anchor,
+        onDismiss = { activeDiffPopover = null }
+      )
+    }
   }
 }
 
 @Composable
 private fun MetaChipPill(
   bg: Color,
+  enabled: Boolean = true,
   onClick: () -> Unit,
   tag: String,
   content: @Composable () -> Unit
@@ -887,7 +1021,13 @@ private fun MetaChipPill(
     modifier = Modifier
       .clip(RoundedCornerShape(10.dp))
       .background(bg)
-      .tactilePress(scaleDown = 0.94f, hapticOnClick = true, onClick = onClick)
+      .then(
+        if (enabled) {
+          Modifier.tactilePress(scaleDown = 0.94f, hapticOnClick = true, onClick = onClick)
+        } else {
+          Modifier
+        }
+      )
       .padding(horizontal = 10.dp, vertical = 5.dp)
       .testTag(tag),
     verticalAlignment = Alignment.CenterVertically,
@@ -897,24 +1037,59 @@ private fun MetaChipPill(
   }
 }
 
-private fun Modifier.observeTapWithoutConsuming(onTap: () -> Unit): Modifier = pointerInput(onTap) {
-  val touchSlop = viewConfiguration.touchSlop
-  awaitEachGesture {
-    val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
-    var maxDist = 0f
-    while (true) {
-      val event = awaitPointerEvent(pass = PointerEventPass.Initial)
-      val change = event.changes.firstOrNull { it.id == down.id } ?: break
-      val dist = (change.position - down.position).let { d ->
-        kotlin.math.max(abs(d.x), abs(d.y))
-      }
-      if (dist > maxDist) maxDist = dist
-      if (!change.pressed) {
-        if (maxDist <= touchSlop) {
-          onTap()
+@Composable
+private fun Modifier.observeTapWithoutConsuming(onTap: (Offset) -> Unit): Modifier {
+  val latestOnTap by rememberUpdatedState(onTap)
+  return pointerInput(Unit) {
+    val touchSlop = viewConfiguration.touchSlop
+    awaitEachGesture {
+      val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+      val downTime = System.currentTimeMillis()
+      var maxDist = 0f
+      while (true) {
+        val event = awaitPointerEvent(pass = PointerEventPass.Initial)
+        val change = event.changes.firstOrNull { it.id == down.id } ?: break
+        val dist = (change.position - down.position).let { d ->
+          kotlin.math.max(abs(d.x), abs(d.y))
         }
-        break
+        if (dist > maxDist) maxDist = dist
+        if (!change.pressed) {
+          val elapsed = System.currentTimeMillis() - downTime
+          if (maxDist <= touchSlop && elapsed < 260L) {
+            latestOnTap(change.position)
+          }
+          break
+        }
       }
     }
   }
+}
+
+private fun resolveTappedWordDiffAnchor(
+  blockId: Long,
+  diffSpans: List<WordDiffSpan>,
+  tapOffset: Offset,
+  layout: TextLayoutResult?,
+  coords: LayoutCoordinates?
+): ActiveWordDiffAnchor? {
+  if (diffSpans.isEmpty() || layout == null || coords == null || !coords.isAttached) return null
+  val len = layout.layoutInput.text.length
+  if (len <= 0) return null
+  val charOffset = layout.getOffsetForPosition(tapOffset).coerceIn(0, len)
+  val hit = (diffSpans.firstOrNull { charOffset in it.start until it.end }
+    ?: if (charOffset > 0) diffSpans.firstOrNull { (charOffset - 1) in it.start until it.end } else null)
+    ?: return null
+  val sIdx = hit.start.coerceIn(0, len - 1)
+  val eIdx = (hit.end - 1).coerceIn(sIdx, len - 1)
+  val startBox = layout.getBoundingBox(sIdx)
+  val endBox = layout.getBoundingBox(eIdx)
+  val anchorLocal = Offset((startBox.left + endBox.right) * 0.5f, minOf(startBox.top, endBox.top))
+  val anchorWin = coords.localToWindow(anchorLocal)
+  return ActiveWordDiffAnchor(
+    blockId = blockId,
+    span = hit,
+    windowX = anchorWin.x.roundToInt(),
+    windowY = anchorWin.y.roundToInt(),
+    lineHeightPx = (startBox.bottom - startBox.top).roundToInt().coerceAtLeast(24)
+  )
 }

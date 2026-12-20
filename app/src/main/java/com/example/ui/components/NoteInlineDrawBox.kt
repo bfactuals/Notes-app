@@ -526,12 +526,32 @@ fun ResizableInlineDrawBox(
                 var autoFilledStroke: DoodleStrokeData? = null
                 var holdAnchor = down.position
                 var holdJob: Job? = null
+                var bendAnchor = Offset.Unspecified
+                var bendJob: Job? = null
+
+                fun restartBendTimer() {
+                  bendJob?.cancel()
+                  val cur = snappedShape ?: return
+                  if (cur.kind != RecognizedShapeKind.LINE && cur.kind != RecognizedShapeKind.ARROW) return
+                  bendJob = scope.launch {
+                    delay(550L)
+                    val latestSnap = snappedShape
+                    if (latestSnap != null && autoFilledStroke == null) {
+                      val bent = ShapeRecognizer.lockCornerAndBend(latestSnap)
+                      if (bent != null) {
+                        snappedShape = bent
+                        activePoints = bent.snappedPoints
+                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                      }
+                    }
+                  }
+                }
 
                 fun restartHoldTimer() {
                   holdJob?.cancel()
                   if (latestColorIndex < 0 || snappedShape != null || autoFilledStroke != null) return
                   holdJob = scope.launch {
-                    delay(350L)
+                    delay(300L)
                     if (snappedShape == null && autoFilledStroke == null && pts.size >= 5) {
                       val fillMatch = DrawingEffectsHelper.detectEnclosingShapeForAutoFill(
                         scribblePoints = pts.toList(),
@@ -568,6 +588,10 @@ fun ResizableInlineDrawBox(
                         snappedShape = rec
                         activePoints = rec.snappedPoints
                         haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                        if (rec.kind == RecognizedShapeKind.LINE || rec.kind == RecognizedShapeKind.ARROW) {
+                          bendAnchor = holdAnchor
+                          restartBendTimer()
+                        }
                       }
                     }
                   }
@@ -598,6 +622,22 @@ fun ResizableInlineDrawBox(
                       val updated = ShapeRecognizer.updateForLiveDrag(curSnap, targetFit)
                       snappedShape = updated
                       activePoints = updated.snappedPoints
+                      if (curSnap.kind == RecognizedShapeKind.LINE || curSnap.kind == RecognizedShapeKind.ARROW) {
+                        val bendMove = if (bendAnchor == Offset.Unspecified) {
+                          Float.MAX_VALUE
+                        } else {
+                          hypot(
+                            (change.position.x - bendAnchor.x).toDouble(),
+                            (change.position.y - bendAnchor.y).toDouble()
+                          ).toFloat()
+                        }
+                        if (bendMove > holdStillRadiusPx) {
+                          bendAnchor = change.position
+                          restartBendTimer()
+                        } else if (bendJob == null) {
+                          restartBendTimer()
+                        }
+                      }
                     } else {
                       val currFit = localToFit(change.position)
                       val cx = (currFit.x / w).coerceIn(0f, 1f)
@@ -623,6 +663,7 @@ fun ResizableInlineDrawBox(
                   }
                 } finally {
                   holdJob?.cancel()
+                  bendJob?.cancel()
                   val filled = autoFilledStroke
                   if (filled != null) {
                     latestOnAddStroke(filled)

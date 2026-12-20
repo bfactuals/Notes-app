@@ -137,6 +137,7 @@ private fun resolveLinkTypeBadge(savedLink: SavedLinkData): String {
   val urlLower = savedLink.cleanUrl.lowercase()
   return when {
     urlLower.contains("/reel/") || urlLower.contains("/reels/") -> "REEL"
+    urlLower.contains("/p/") && (urlLower.contains("instagram.com") || savedLink.platformId == LinkPlatform.INSTAGRAM.id) -> "POST"
     urlLower.contains("/shorts/") -> "SHORT"
     urlLower.contains("youtube.com/watch") || urlLower.contains("youtu.be/") -> "VIDEO"
     urlLower.contains("drive.google.com") || urlLower.contains("docs.google.com") -> "DOC"
@@ -173,10 +174,15 @@ fun HomeLinkCardContent(
       !it.equals(reasonClean, ignoreCase = true)
   }
   val cardTitle = customTitle ?: reasonClean.ifBlank { savedLink.domain.ifBlank { platform.label } }
-  val domainPreview = remember(savedLink.cleanUrl, savedLink.domain) {
-    SmartLinkUtils.formatCompactLinkPreview(savedLink.cleanUrl, savedLink.domain)
+  val cleanDomain = remember(savedLink.cleanUrl, savedLink.domain, platform) {
+    savedLink.domain.trim()
+      .ifBlank { SmartLinkUtils.extractCleanDomain(savedLink.cleanUrl) }
+      .ifBlank { platform.label }
   }
-  val badgeLabel = remember(savedLink.intentTag, savedLink.cleanUrl) {
+  val domainPreview = remember(savedLink.cleanUrl, cleanDomain) {
+    SmartLinkUtils.formatCompactLinkPreview(savedLink.cleanUrl, cleanDomain)
+  }
+  val badgeLabel = remember(savedLink.intentTag, savedLink.cleanUrl, savedLink.platformId) {
     resolveLinkTypeBadge(savedLink)
   }
 
@@ -291,7 +297,7 @@ fun HomeLinkCardContent(
   }
 
   Column(modifier = Modifier.fillMaxWidth()) {
-    // Brand Vector Icon + Intent/Type Badge only (no duplicate platform text above domain)
+    // Brand Vector Icon + clean domain + Intent/Type Badge (single clean header row)
     Row(
       modifier = Modifier.fillMaxWidth(),
       verticalAlignment = Alignment.CenterVertically,
@@ -310,6 +316,19 @@ fun HomeLinkCardContent(
           size = 16.dp
         )
       }
+      Text(
+        text = cleanDomain,
+        fontFamily = activeFontFamily,
+        style = VeilThemeTokens.metaStyle.copy(
+          fontFamily = activeFontFamily,
+          fontSize = 11.5.sp,
+          fontWeight = FontWeight.Medium
+        ),
+        color = colors.muted,
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis,
+        modifier = Modifier.weight(1f, fill = false)
+      )
       if (showNotePills && badgeLabel.isNotBlank()) {
         LinkTypeBadgeChip(
           label = badgeLabel,
@@ -333,22 +352,25 @@ fun HomeLinkCardContent(
       overflow = TextOverflow.Ellipsis
     )
 
-    Spacer(modifier = Modifier.height(4.dp))
-
-    // Clean truncated domain + path preview
-    Text(
-      text = domainPreview,
-      fontFamily = activeFontFamily,
-      style = VeilThemeTokens.metaStyle.copy(
+    // Show compact path preview below title only when it adds path detail beyond cleanDomain/title
+    if (!domainPreview.equals(cleanDomain, ignoreCase = true) &&
+      !domainPreview.equals(cardTitle, ignoreCase = true)
+    ) {
+      Spacer(modifier = Modifier.height(4.dp))
+      Text(
+        text = domainPreview,
         fontFamily = activeFontFamily,
-        fontSize = 12.sp,
-        lineHeight = (16.5f * scale).sp,
-        fontWeight = FontWeight.Normal
-      ),
-      color = colors.muted,
-      maxLines = 1,
-      overflow = TextOverflow.Ellipsis
-    )
+        style = VeilThemeTokens.metaStyle.copy(
+          fontFamily = activeFontFamily,
+          fontSize = 12.sp,
+          lineHeight = (16.5f * scale).sp,
+          fontWeight = FontWeight.Normal
+        ),
+        color = colors.muted,
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis
+      )
+    }
 
     // Saved reason ("WHY I SAVED THIS") below the domain preview (avoid repeating if already title)
     if (reasonClean.isNotBlank() && !reasonClean.equals(cardTitle, ignoreCase = true)) {

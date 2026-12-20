@@ -21,6 +21,7 @@ import java.io.File
 
 data class HomeCardPreviewData(
   val isBiometricLocked: Boolean,
+  val isReceivedProtected: Boolean = false,
   val savedLink: SavedLinkData?,
   val validImages: List<String>,
   val doodleStrokes: List<DoodleStrokeData>,
@@ -87,9 +88,16 @@ object NotePreviewCache {
     }
 
     val extras = getOrDecodeExtras(note.id, note.updatedAt, note.checklistJson)
-    val built = if (extras.isBiometricLocked) {
+    val isReceivedProtected = com.example.data.isReceivedProtectedNote(note, extras)
+    val selfDestructBadge = if (showSelfDestructBadge && extras.expiresAt > System.currentTimeMillis()) {
+      formatCountdownBadge(extras.expiresAt)
+    } else {
+      ""
+    }
+    val built = if (extras.isBiometricLocked || isReceivedProtected) {
       HomeCardPreviewData(
-        isBiometricLocked = true,
+        isBiometricLocked = extras.isBiometricLocked,
+        isReceivedProtected = isReceivedProtected,
         savedLink = null,
         validImages = emptyList(),
         doodleStrokes = emptyList(),
@@ -101,7 +109,7 @@ object NotePreviewCache {
         labelList = emptyList(),
         reminderLabel = "",
         reminderPast = false,
-        selfDestructBadge = ""
+        selfDestructBadge = if (isReceivedProtected) selfDestructBadge else ""
       )
     } else {
       val resolvedLink = resolveSavedLinkForCard(note, extras.savedLink, smartLinkSaverEnabled)
@@ -145,13 +153,9 @@ object NotePreviewCache {
       val labelList = note.labels.split(",").map { it.trim() }.filter { it.isNotEmpty() }.take(3)
       val reminderLabel = formatReminderChip(note.reminderTime)
       val reminderPast = isReminderPast(note.reminderTime)
-      val selfDestructBadge = if (showSelfDestructBadge && extras.expiresAt > System.currentTimeMillis()) {
-        formatCountdownBadge(extras.expiresAt)
-      } else {
-        ""
-      }
       HomeCardPreviewData(
         isBiometricLocked = false,
+        isReceivedProtected = false,
         savedLink = resolvedLink,
         validImages = validImages,
         doodleStrokes = doodleStrokes,
@@ -186,7 +190,7 @@ object NotePreviewCache {
     val safeW = widthPx.coerceIn(120, 420)
     val safeH = heightPx.coerceIn(80, 360)
     val paletteHash = palette.fold(17) { acc, c -> acc * 31 + c.toArgb() }
-    val fullKey = "${cacheKey}_${strokes.size}_${safeW}x${safeH}_${paletteHash}_${(sourceAspectRatio * 100f).toInt()}"
+    val fullKey = "${cacheKey}_${strokes.size}_${strokes.hashCode()}_${safeW}x${safeH}_${paletteHash}_${(sourceAspectRatio * 100f).toInt()}"
     doodleBitmapCache.get(fullKey)?.let { return it }
 
     return runCatching {

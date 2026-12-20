@@ -1,6 +1,5 @@
 package com.example.ui.theme
 
-import android.graphics.Typeface
 import androidx.compose.material3.Typography
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
@@ -8,15 +7,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
 import com.example.data.VeilPreferences
 
-val VeilSansFontFamily: FontFamily = FontFamily(
-  Typeface.create("sans-serif", Typeface.NORMAL)
-)
-val VeilSerifFontFamily: FontFamily = FontFamily(
-  Typeface.create("serif", Typeface.NORMAL)
-)
-val VeilMonoFontFamily: FontFamily = FontFamily(
-  Typeface.create("monospace", Typeface.NORMAL)
-)
+val VeilSansFontFamily: FontFamily = FontFamily.SansSerif
+val VeilSerifFontFamily: FontFamily = FontFamily.Serif
+val VeilMonoFontFamily: FontFamily = FontFamily.Monospace
 
 val InterFontFamily: FontFamily = VeilSansFontFamily
 

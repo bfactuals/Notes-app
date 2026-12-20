@@ -108,9 +108,6 @@ fun ArchiveTrashScreen(
     )
   }
 
-  val statusBarTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
-  val effectiveTopPadding = if (statusBarTop > 44.dp) statusBarTop + 12.dp else 56.dp
-
   Scaffold(
     containerColor = colors.bg,
     contentWindowInsets = WindowInsets(0, 0, 0, 0),
@@ -129,7 +126,8 @@ fun ArchiveTrashScreen(
     Row(
       modifier = Modifier
         .fillMaxWidth()
-        .padding(start = 12.dp, end = 12.dp, top = effectiveTopPadding, bottom = 12.dp),
+        .statusBarsPadding()
+        .padding(start = 12.dp, end = 12.dp, top = 12.dp, bottom = 12.dp),
       verticalAlignment = Alignment.CenterVertically
     ) {
       IconButton(

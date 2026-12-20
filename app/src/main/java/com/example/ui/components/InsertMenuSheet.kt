@@ -21,6 +21,7 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -44,6 +45,8 @@ import com.example.ui.theme.VeilThemeTokens
 fun InsertMenuSheet(
   sheetBg: Color,
   tonalColor: Color = VeilThemeTokens.colors.bg,
+  contentInk: Color = VeilThemeTokens.colors.text,
+  isColoredNote: Boolean = false,
   isSongActive: Boolean = false,
   isMusicPlaying: Boolean = false,
   onAddImage: () -> Unit,
@@ -64,7 +67,11 @@ fun InsertMenuSheet(
 ) {
   val colors = VeilThemeTokens.colors
   val shape = RoundedCornerShape(22.dp)
-  val borderColor = if (colors.isDark) Color.White.copy(alpha = 0.10f) else Color.Black.copy(alpha = 0.09f)
+  val borderColor = if (sheetBg.luminance() < 0.45f) {
+    Color.White.copy(alpha = 0.12f)
+  } else {
+    Color.Black.copy(alpha = 0.09f)
+  }
   var isScratchTileActive by remember { mutableStateOf(false) }
 
   Column(
@@ -92,6 +99,8 @@ fun InsertMenuSheet(
       InsertGridTile(
         label = "Image",
         tonalColor = tonalColor,
+        contentInk = contentInk,
+        isColoredNote = isColoredNote,
         active = false,
         tag = "insert_tile_image",
         icon = { tint -> VeilIcons.ImageOutline(tint = tint, size = 21.dp) },
@@ -102,6 +111,8 @@ fun InsertMenuSheet(
       InsertGridTile(
         label = "Draw",
         tonalColor = tonalColor,
+        contentInk = contentInk,
+        isColoredNote = isColoredNote,
         active = false,
         tag = "insert_tile_draw",
         icon = { tint -> VeilIcons.Pen(tint = tint, size = 21.dp) },
@@ -113,6 +124,8 @@ fun InsertMenuSheet(
       InsertGridTile(
         label = "Checklist",
         tonalColor = tonalColor,
+        contentInk = contentInk,
+        isColoredNote = isColoredNote,
         active = false,
         tag = "insert_tile_checklist",
         icon = { tint -> VeilIcons.Checklist(tint = tint, size = 21.dp) },
@@ -122,6 +135,8 @@ fun InsertMenuSheet(
       InsertGridTile(
         label = if (isScratchTileActive) "Scratch" else "Code",
         tonalColor = tonalColor,
+        contentInk = contentInk,
+        isColoredNote = isColoredNote,
         active = isScratchTileActive,
         tag = if (isScratchTileActive) "insert_tile_scratch" else "insert_tile_code",
         icon = { tint ->
@@ -154,6 +169,8 @@ fun InsertMenuSheet(
       InsertGridTile(
         label = "Voice",
         tonalColor = tonalColor,
+        contentInk = contentInk,
+        isColoredNote = isColoredNote,
         active = false,
         tag = "insert_tile_voice",
         icon = { tint -> VeilIcons.Mic(tint = tint, size = 21.dp) },
@@ -164,6 +181,8 @@ fun InsertMenuSheet(
       InsertGridTile(
         label = "Song",
         tonalColor = tonalColor,
+        contentInk = contentInk,
+        isColoredNote = isColoredNote,
         active = isSongActive,
         tag = "insert_tile_song",
         icon = { tint -> SongDiscOutlineIcon(tint = tint, size = 21.dp) },
@@ -173,6 +192,8 @@ fun InsertMenuSheet(
       InsertGridTile(
         label = "Music",
         tonalColor = tonalColor,
+        contentInk = contentInk,
+        isColoredNote = isColoredNote,
         active = isMusicPlaying && !isSongActive,
         tag = "insert_tile_music",
         icon = { tint -> MusicNoteOutlineIcon(tint = tint, size = 21.dp) },
@@ -182,6 +203,8 @@ fun InsertMenuSheet(
       InsertGridTile(
         label = "Date",
         tonalColor = tonalColor,
+        contentInk = contentInk,
+        isColoredNote = isColoredNote,
         active = false,
         tag = "insert_tile_date",
         icon = { tint -> CalendarDateOutlineIcon(tint = tint, size = 21.dp) },
@@ -197,6 +220,8 @@ fun InsertMenuSheet(
 private fun InsertGridTile(
   label: String,
   tonalColor: Color,
+  contentInk: Color = VeilThemeTokens.colors.text,
+  isColoredNote: Boolean = false,
   active: Boolean,
   tag: String,
   icon: @Composable (Color) -> Unit,
@@ -207,8 +232,16 @@ private fun InsertGridTile(
 ) {
   val colors = VeilThemeTokens.colors
   val haptic = LocalHapticFeedback.current
-  val tileBg = if (active) colors.accentContainer else tonalColor.copy(alpha = 0.80f)
-  val tileInk = if (active) colors.onAccentContainer else colors.text
+  val tileBg = when {
+    active && isColoredNote -> contentInk
+    active -> colors.accentContainer
+    else -> tonalColor.copy(alpha = 0.80f)
+  }
+  val tileInk = when {
+    active && isColoredNote -> if (contentInk.luminance() > 0.45f) Color(0xFF181826) else Color.White
+    active -> colors.onAccentContainer
+    else -> contentInk
+  }
 
   Box(
     modifier = modifier
@@ -252,7 +285,7 @@ private fun InsertGridTile(
               .offset(x = 4.dp, y = (-2).dp)
               .size(6.dp)
               .clip(CircleShape)
-              .background(colors.accent)
+              .background(if (isColoredNote) tileInk else colors.accent)
           )
         }
       }

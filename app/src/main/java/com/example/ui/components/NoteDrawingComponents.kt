@@ -487,12 +487,32 @@ fun FullPageDrawingCanvas(
             var autoFilledStroke: DoodleStrokeData? = null
             var holdAnchorScreen = firstDown.position
             var holdJob: Job? = null
+            var bendAnchorScreen = Offset.Unspecified
+            var bendJob: Job? = null
+
+            fun restartBendTimer() {
+              bendJob?.cancel()
+              val cur = snappedShape ?: return
+              if (cur.kind != RecognizedShapeKind.LINE && cur.kind != RecognizedShapeKind.ARROW) return
+              bendJob = scope.launch {
+                delay(550L)
+                val latestSnap = snappedShape
+                if (!isMultiTouch && latestSnap != null && autoFilledStroke == null) {
+                  val bent = ShapeRecognizer.lockCornerAndBend(latestSnap)
+                  if (bent != null) {
+                    snappedShape = bent
+                    activePoints = bent.snappedPoints
+                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                  }
+                }
+              }
+            }
 
             fun restartHoldTimer() {
               holdJob?.cancel()
               if (latestColorIndex < 0 || snappedShape != null || autoFilledStroke != null) return
               holdJob = scope.launch {
-                delay(350L)
+                delay(300L)
                 if (!isMultiTouch && snappedShape == null && autoFilledStroke == null && pts.size >= 5) {
                   val fillMatch = DrawingEffectsHelper.detectEnclosingShapeForAutoFill(
                     scribblePoints = pts.toList(),
@@ -529,6 +549,10 @@ fun FullPageDrawingCanvas(
                     snappedShape = rec
                     activePoints = rec.snappedPoints
                     haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                    if (rec.kind == RecognizedShapeKind.LINE || rec.kind == RecognizedShapeKind.ARROW) {
+                      bendAnchorScreen = holdAnchorScreen
+                      restartBendTimer()
+                    }
                   }
                 }
               }
@@ -547,6 +571,7 @@ fun FullPageDrawingCanvas(
                 }
                 if (pressed.size >= 2) {
                   holdJob?.cancel()
+                  bendJob?.cancel()
                   if (!isMultiTouch) {
                     isMultiTouch = true
                     pts.clear()
@@ -581,7 +606,7 @@ fun FullPageDrawingCanvas(
                   if (autoFilledStroke != null) {
                     // Clean auto-fill stays locked inside enclosing boundary until finger lifts
                   } else if (curSnap != null) {
-                    // Live endpoint drag/rotate/resize while holding finger pressed
+                    // Live endpoint drag/rotate/resize + 550ms hold-and-bend corner lock without lifting
                     val currCanvas = screenToCanvas(change.position)
                     val targetCanvas = if (curSnap.kind == RecognizedShapeKind.LINE || curSnap.kind == RecognizedShapeKind.ARROW) {
                       ShapeRecognizer.findMagneticVertexSnap(
@@ -596,6 +621,22 @@ fun FullPageDrawingCanvas(
                     val updated = ShapeRecognizer.updateForLiveDrag(curSnap, targetCanvas)
                     snappedShape = updated
                     activePoints = updated.snappedPoints
+                    if (curSnap.kind == RecognizedShapeKind.LINE || curSnap.kind == RecognizedShapeKind.ARROW) {
+                      val bendMove = if (bendAnchorScreen == Offset.Unspecified) {
+                        Float.MAX_VALUE
+                      } else {
+                        hypot(
+                          (change.position.x - bendAnchorScreen.x).toDouble(),
+                          (change.position.y - bendAnchorScreen.y).toDouble()
+                        ).toFloat()
+                      }
+                      if (bendMove > holdStillRadiusPx) {
+                        bendAnchorScreen = change.position
+                        restartBendTimer()
+                      } else if (bendJob == null) {
+                        restartBendTimer()
+                      }
+                    }
                   } else {
                     val screenDist = hypot(
                       (change.position.x - firstDown.position.x).toDouble(),
@@ -625,6 +666,7 @@ fun FullPageDrawingCanvas(
               }
             } finally {
               holdJob?.cancel()
+              bendJob?.cancel()
               if (!isMultiTouch) {
                 val filled = autoFilledStroke
                 if (filled != null) {
@@ -1045,7 +1087,8 @@ fun DrawScope.drawNormalizedStrokes(
         drawCircle(color = strokeColor, radius = basePx / 2f, center = pt, blendMode = blendMode)
       }
     } else if (s.points.size > 1) {
-      if (s.brushType == EditorDrawTool.FOUNTAIN_PEN.brushTypeId && !isEraser && s.strokeStyle == EditorStrokeStyle.SOLID.id && s.points.size > 8) {
+      val hasArrowTipPattern = s.points.size >= 5 && s.points[s.points.lastIndex - 1] == s.points[s.points.lastIndex - 3]
+      if (s.brushType == EditorDrawTool.FOUNTAIN_PEN.brushTypeId && !isEraser && s.strokeStyle == EditorStrokeStyle.SOLID.id && s.points.size > 12 && !hasArrowTipPattern) {
         var smoothWidth = basePx
         var prevPt = toOffset(s.points[0])
         var prevMid = prevPt
@@ -1119,7 +1162,8 @@ fun DrawScope.drawFittedThumbnailStrokes(
   strokes: List<DoodleStrokeData>,
   palette: List<Color>,
   sourceAspectRatio: Float = 0f,
-  widthScale: Float = 0.45f
+  widthScale: Float = 0.45f,
+  isDarkCanvas: Boolean = false
 ) {
   if (strokes.isEmpty() || size.width <= 0f || size.height <= 0f) return
   val hasAbsolute = strokes.any { it.isAbsoluteDp }
@@ -1157,16 +1201,17 @@ fun DrawScope.drawFittedThumbnailStrokes(
       }
     }
     val contentAspect = (spanX / spanY).coerceIn(0.35f, 3.0f)
-    drawAspectFittedNormalized(normalized, palette, contentAspect, widthScale)
+    drawAspectFittedNormalized(normalized, palette, contentAspect, widthScale, isDarkCanvas)
   } else if (sourceAspectRatio > 0.05f) {
-    drawAspectFittedNormalized(strokes, palette, sourceAspectRatio, widthScale)
+    drawAspectFittedNormalized(strokes, palette, sourceAspectRatio, widthScale, isDarkCanvas)
   } else {
     drawNormalizedStrokes(
       strokes = strokes,
       palette = palette,
       eraserColor = Color.Transparent,
       widthScale = widthScale,
-      useClearEraser = true
+      useClearEraser = true,
+      isDarkCanvas = isDarkCanvas
     )
   }
 }
@@ -1175,7 +1220,8 @@ private fun DrawScope.drawAspectFittedNormalized(
   strokes: List<DoodleStrokeData>,
   palette: List<Color>,
   aspect: Float,
-  widthScale: Float
+  widthScale: Float,
+  isDarkCanvas: Boolean = false
 ) {
   val cw = size.width
   val ch = size.height
@@ -1201,7 +1247,8 @@ private fun DrawScope.drawAspectFittedNormalized(
       widthScale = widthScale,
       useClearEraser = true,
       targetWidthPx = drawW,
-      targetHeightPx = drawH
+      targetHeightPx = drawH,
+      isDarkCanvas = isDarkCanvas
     )
   }
 }

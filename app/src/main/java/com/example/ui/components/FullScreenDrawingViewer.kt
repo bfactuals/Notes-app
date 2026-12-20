@@ -58,6 +58,7 @@ fun FullScreenDrawingViewer(
   canvasBgColor: Color,
   ocrEnabled: Boolean = true,
   isRunningOcr: Boolean = false,
+  allowEdit: Boolean = true,
   onCopyText: () -> Unit,
   onEdit: () -> Unit,
   onDismiss: () -> Unit
@@ -220,18 +221,20 @@ fun FullScreenDrawingViewer(
             }
           }
 
-          Row(
-            modifier = Modifier
-              .clip(RoundedCornerShape(20.dp))
-              .background(colors.accentContainer)
-              .tactilePress(scaleDown = 0.94f, hapticOnClick = true, onClick = onEdit)
-              .padding(horizontal = 13.dp, vertical = 9.dp)
-              .testTag("fullscreen_draw_edit_button"),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(5.dp)
-          ) {
-            VeilIcons.FountainPen(tint = colors.onAccentContainer, size = 15.dp)
-            Text("Edit", style = VeilTextStyles.toolbarLabel, color = colors.onAccentContainer)
+          if (allowEdit) {
+            Row(
+              modifier = Modifier
+                .clip(RoundedCornerShape(20.dp))
+                .background(colors.accentContainer)
+                .tactilePress(scaleDown = 0.94f, hapticOnClick = true, onClick = onEdit)
+                .padding(horizontal = 13.dp, vertical = 9.dp)
+                .testTag("fullscreen_draw_edit_button"),
+              verticalAlignment = Alignment.CenterVertically,
+              horizontalArrangement = Arrangement.spacedBy(5.dp)
+            ) {
+              VeilIcons.FountainPen(tint = colors.onAccentContainer, size = 15.dp)
+              Text("Edit", style = VeilTextStyles.toolbarLabel, color = colors.onAccentContainer)
+            }
           }
         }
       }

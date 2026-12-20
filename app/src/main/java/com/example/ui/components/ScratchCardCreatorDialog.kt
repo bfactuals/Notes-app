@@ -11,9 +11,11 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
@@ -65,7 +67,8 @@ fun ScratchCardCreatorDialog(
   val drawPalette = remember(colors) { colors.drawingPalette() }
 
   var selectedType by remember { mutableStateOf("text") } // "text", "image", "draw"
-  var timerSeconds by remember { mutableIntStateOf(0) } // 0, 10, 15, 30
+  var timerSeconds by remember { mutableIntStateOf(0) } // 0..604,800s (7 days)
+  var preventScreenshot by remember { mutableStateOf(false) }
   var secretText by remember { mutableStateOf("") }
 
   var pickedImagePath by remember { mutableStateOf("") }
@@ -136,6 +139,7 @@ fun ScratchCardCreatorDialog(
     Column(
       modifier = Modifier
         .fillMaxWidth()
+        .verticalScroll(rememberScrollState())
         .navigationBarsPadding()
         .imePadding()
         .padding(horizontal = 20.dp, vertical = 8.dp)
@@ -446,57 +450,22 @@ fun ScratchCardCreatorDialog(
         }
       }
 
-      // Silent Self-Destruct Timer selector
-      Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        Row(
-          modifier = Modifier.fillMaxWidth(),
-          horizontalArrangement = Arrangement.SpaceBetween,
-          verticalAlignment = Alignment.CenterVertically
-        ) {
-          Text(
-            text = "Vanish after reveal",
-            style = VeilTextStyles.labelChip.copy(fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold),
-            color = contentInk
-          )
-          Text(
-            text = if (timerSeconds > 0) "Silent vanish · Screenshots blocked" else "Stays revealed",
-            style = VeilTextStyles.meta.copy(fontSize = 11.5.sp),
-            color = mutedInk
-          )
+      // Cycling Self-Destruct Timer (max 7 days) & Prevent Screenshot Toggle
+      CyclingTimerAndScreenshotControls(
+        timerSeconds = timerSeconds,
+        preventScreenshot = preventScreenshot,
+        title = "Vanish after reveal",
+        inactiveSubtitle = "Stays revealed",
+        contentInk = contentInk,
+        mutedInk = mutedInk,
+        surfaceBgColor = surfaceBgColor,
+        sheetBgColor = sheetBgColor,
+        testTagPrefix = "scratch",
+        onChange = { nextSec, nextPreventSs ->
+          timerSeconds = nextSec
+          preventScreenshot = nextPreventSs
         }
-        Row(
-          modifier = Modifier.fillMaxWidth(),
-          horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-          listOf(0 to "Off", 10 to "10s", 15 to "15s", 30 to "30s").forEach { (sec, label) ->
-            val active = timerSeconds == sec
-            Box(
-              modifier = Modifier
-                .weight(1f)
-                .clip(RoundedCornerShape(10.dp))
-                .background(if (active) colors.accentSoft else surfaceBgColor)
-                .border(
-                  width = 1.dp,
-                  color = if (active) colors.accent else contentInk.copy(alpha = 0.10f),
-                  shape = RoundedCornerShape(10.dp)
-                )
-                .clickable(role = Role.Button) { timerSeconds = sec }
-                .padding(vertical = 8.dp)
-                .testTag("scratch_timer_$sec"),
-              contentAlignment = Alignment.Center
-            ) {
-              Text(
-                text = label,
-                style = VeilTextStyles.labelChip.copy(
-                  fontSize = 12.5.sp,
-                  fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium
-                ),
-                color = if (active) colors.accent else contentInk
-              )
-            }
-          }
-        }
-      }
+      )
 
       // Confirm button
       Box(
@@ -511,27 +480,31 @@ fun ScratchCardCreatorDialog(
             enabled = canCreate,
             role = Role.Button
           ) {
+            val effectivePreventSs = preventScreenshot || timerSeconds > 0
             val card = when (selectedType) {
               "image" -> ScratchCardData(
                 id = 0L,
                 contentType = "image",
                 imagePath = pickedImagePath,
                 isRevealed = false,
-                timerSeconds = timerSeconds
+                timerSeconds = timerSeconds,
+                preventScreenshot = effectivePreventSs
               )
               "draw" -> ScratchCardData(
                 id = 0L,
                 contentType = "draw",
                 strokes = drawnStrokes,
                 isRevealed = false,
-                timerSeconds = timerSeconds
+                timerSeconds = timerSeconds,
+                preventScreenshot = effectivePreventSs
               )
               else -> ScratchCardData(
                 id = 0L,
                 contentType = "text",
                 secretText = secretText.trim(),
                 isRevealed = false,
-                timerSeconds = timerSeconds
+                timerSeconds = timerSeconds,
+                preventScreenshot = effectivePreventSs
               )
             }
             onCreate(card)

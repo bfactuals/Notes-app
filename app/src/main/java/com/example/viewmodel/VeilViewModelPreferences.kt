@@ -57,6 +57,7 @@ fun VeilViewModel.setHapticFeedbackEnabled(enabled: Boolean) {
 
 fun VeilViewModel.claimFreeProGift(emitOverlayCelebration: Boolean = true) {
   viewModelScope.launch {
+    com.example.data.ProUnlockManager.grantLocalPromoUnlock(getApplication())
     preferences.claimProGift()
     if (emitOverlayCelebration) {
       _proCelebrationEvent.update { it + 1 }
@@ -74,6 +75,9 @@ fun VeilViewModel.dismissProGift() {
 fun VeilViewModel.setAllProFeatures(enabled: Boolean) {
   viewModelScope.launch {
     val wasClaimedBefore = preferences.proGiftClaimed.first()
+    if (enabled) {
+      com.example.data.ProUnlockManager.grantLocalPromoUnlock(getApplication())
+    }
     preferences.setAllProFeatures(enabled)
     if (enabled && !wasClaimedBefore) {
       _proCelebrationEvent.update { it + 1 }
@@ -133,6 +137,15 @@ fun VeilViewModel.setShowTopFilterTabs(enabled: Boolean) {
   viewModelScope.launch { preferences.setShowTopFilterTabs(enabled) }
 }
 
+fun VeilViewModel.setAllowScreenshotsInVault(enabled: Boolean) {
+  viewModelScope.launch { preferences.setAllowScreenshotsInVault(enabled) }
+}
+
+fun VeilViewModel.setFilterPillOrder(order: List<String>) {
+  com.example.data.VeilPreferences.writeFilterPillOrderSync(getApplication(), order)
+  viewModelScope.launch { preferences.setFilterPillOrder(order) }
+}
+
 fun VeilViewModel.setSwipeToArchive(enabled: Boolean) {
   viewModelScope.launch { preferences.setSwipeToArchive(enabled) }
 }
@@ -147,6 +160,10 @@ fun VeilViewModel.setQuickIntentChipsOnLinkShare(enabled: Boolean) {
 
 fun VeilViewModel.setShowLockIconOnLockedCards(enabled: Boolean) {
   viewModelScope.launch { preferences.setShowLockIconOnLockedCards(enabled) }
+}
+
+fun VeilViewModel.setSavedSignatureStrokes(strokes: List<com.example.data.DoodleStrokeData>) {
+  viewModelScope.launch { preferences.setSavedSignatureStrokes(strokes) }
 }
 
 fun VeilViewModel.setQuickIntentTags(tags: List<String>) {

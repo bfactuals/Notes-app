@@ -167,6 +167,19 @@ object ProUnlockManager {
     return true
   }
 
+  /**
+   * Permanently persists local Pro unlock in hardware-backed Keystore storage.
+   * Never revoked even if remote GitHub Gist promo_code rotates, changes, or clears.
+   */
+  @Synchronized
+  fun grantLocalPromoUnlock(context: Context) {
+    init(context)
+    if (_state.value.isPromoProUnlocked) return
+    val next = _state.value.copy(isPromoProUnlocked = true)
+    _state.value = next
+    persist(context.applicationContext, next, cachedPinHashHex)
+  }
+
   @Synchronized
   fun setCreatorProMode(context: Context, enabled: Boolean) {
     init(context)

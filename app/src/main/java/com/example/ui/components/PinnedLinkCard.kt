@@ -83,7 +83,7 @@ fun RemotePinnedLinkCard(
 
       Column(
         modifier = Modifier.weight(1f),
-        verticalArrangement = Arrangement.spacedBy(2.dp)
+        verticalArrangement = Arrangement.spacedBy(3.dp)
       ) {
         Row(
           verticalAlignment = Alignment.CenterVertically,
@@ -100,11 +100,13 @@ fun RemotePinnedLinkCard(
                 text = link.badge.uppercase(),
                 style = VeilTextStyles.labelChip.copy(
                   fontSize = 9.5.sp,
+                  lineHeight = 12.sp,
                   fontWeight = FontWeight.Bold,
                   letterSpacing = 0.5.sp
                 ),
                 color = colors.onAccentContainer,
-                maxLines = 1
+                maxLines = 1,
+                softWrap = false
               )
             }
           }
@@ -113,7 +115,11 @@ fun RemotePinnedLinkCard(
           }
           Text(
             text = domain,
-            style = VeilTextStyles.meta.copy(fontSize = 11.sp),
+            style = VeilTextStyles.meta.copy(
+              fontSize = 11.5.sp,
+              lineHeight = 14.sp,
+              fontWeight = FontWeight.Medium
+            ),
             color = colors.muted,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis
@@ -154,21 +160,27 @@ fun RemotePinnedLinkCard(
       }
     }
 
-    if (link.subtitle.isNotBlank()) {
-      Text(
-        text = link.subtitle,
-        style = VeilTextStyles.meta.copy(fontSize = if (compact) 12.sp else 12.5.sp, lineHeight = 17.sp),
-        color = colors.muted,
-        maxLines = 2,
-        overflow = TextOverflow.Ellipsis
-      )
-    }
-
     Row(
       modifier = Modifier.fillMaxWidth(),
       verticalAlignment = Alignment.CenterVertically,
-      horizontalArrangement = Arrangement.End
+      horizontalArrangement = Arrangement.spacedBy(10.dp)
     ) {
+      if (link.subtitle.isNotBlank()) {
+        Text(
+          text = link.subtitle,
+          style = VeilTextStyles.meta.copy(
+            fontSize = if (compact) 12.sp else 12.5.sp,
+            lineHeight = 17.sp
+          ),
+          color = colors.muted,
+          maxLines = 2,
+          overflow = TextOverflow.Ellipsis,
+          modifier = Modifier.weight(1f)
+        )
+      } else {
+        Spacer(modifier = Modifier.weight(1f))
+      }
+
       Row(
         modifier = Modifier
           .height(if (compact) 34.dp else 36.dp)
@@ -181,7 +193,7 @@ fun RemotePinnedLinkCard(
           ) {
             onOpenUrl(link.url)
           }
-          .padding(horizontal = if (compact) 16.dp else 18.dp)
+          .padding(horizontal = if (compact) 15.dp else 17.dp)
           .semantics { contentDescription = "Open ${link.title}" }
           .testTag("open_pinned_link_${link.resolvedId}"),
         verticalAlignment = Alignment.CenterVertically,

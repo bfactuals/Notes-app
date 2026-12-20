@@ -7,6 +7,7 @@ import android.graphics.Matrix
 import android.media.ExifInterface
 import android.net.Uri
 import android.util.Base64
+import com.example.backup.CryptoVaultManager
 import com.example.data.ChecklistItemData
 import com.example.data.CodeBlockData
 import com.example.data.DoodleBlockData
@@ -40,6 +41,7 @@ import java.util.zip.GZIPOutputStream
  */
 object VeilPackageCodec {
   private val MAGIC_HEADER = "VEIL_PKG_V1".toByteArray(Charsets.US_ASCII)
+  const val ENCRYPTED_VEIL_MAGIC = "VEIL_PKG_ENC1"
   const val MAX_VEIL_FILE_BYTES = 24 * 1024 * 1024
   private const val MAX_DECOMPRESSED_BYTES = 36 * 1024 * 1024
   private const val MAX_IMAGE_COUNT = 10
@@ -51,21 +53,59 @@ object VeilPackageCodec {
   private val ALLOWED_AUDIO_EXTENSIONS = setOf("mp3", "m4a", "aac", "wav", "ogg", "flac", "opus")
   private const val MAX_IMAGE_DIMENSION_PX = 1280
   private const val JPEG_QUALITY = 80
-  private const val MAGIC_SNIFF_BYTES = 16
+  private const val MAGIC_SNIFF_BYTES = 512
   const val INCOMING_CACHE_FILE_NAME = "incoming_import.veil"
   const val INVALID_VEIL_FILE_MESSAGE = "Only valid .veil note files can be opened"
   private const val UNSAFE_ERROR = INVALID_VEIL_FILE_MESSAGE
 
   /**
-   * Strictly checks the first bytes against the 11-byte ASCII "VEIL_PKG_V1" magic header.
+   * Checks the first bytes against standard "VEIL_PKG_V1" or encrypted "VEIL_PKG_ENC1" JSON header.
    */
   fun hasValidMagicHeader(firstBytes: ByteArray, length: Int): Boolean {
-    if (length < MAGIC_HEADER.size + 2) return false
-    for (i in MAGIC_HEADER.indices) {
-      if (firstBytes[i] != MAGIC_HEADER[i]) return false
+    if (length >= MAGIC_HEADER.size + 2) {
+      var matchesPlain = true
+      for (i in MAGIC_HEADER.indices) {
+        if (firstBytes[i] != MAGIC_HEADER[i]) {
+          matchesPlain = false
+          break
+        }
+      }
+      if (matchesPlain) {
+        val next = firstBytes[MAGIC_HEADER.size]
+        if (next == '\n'.code.toByte() || next == '\r'.code.toByte()) return true
+      }
     }
-    val next = firstBytes[MAGIC_HEADER.size]
-    return next == '\n'.code.toByte() || next == '\r'.code.toByte()
+    if (length > 16 && firstBytes[0] == '{'.code.toByte()) {
+      return CryptoVaultManager.inspectEnvelopeHeader(firstBytes.copyOf(length), ENCRYPTED_VEIL_MAGIC) != null
+    }
+    return false
+  }
+
+  fun isPasswordLockedVeilFile(file: File): Boolean {
+    if (!file.exists() || !file.isFile) return false
+    return runCatching {
+      FileInputStream(file).use { fis ->
+        val head = ByteArray(MAGIC_SNIFF_BYTES)
+        val n = fis.read(head)
+        n > 16 && head[0] == '{'.code.toByte() &&
+          CryptoVaultManager.inspectEnvelopeHeader(head.copyOf(n), ENCRYPTED_VEIL_MAGIC) != null
+      }
+    }.getOrDefault(false)
+  }
+
+  fun inspectPasswordHint(file: File): String {
+    if (!file.exists() || !file.isFile) return ""
+    return runCatching {
+      FileInputStream(file).use { fis ->
+        val head = ByteArray(MAGIC_SNIFF_BYTES)
+        val n = fis.read(head)
+        if (n <= 16) return@use ""
+        CryptoVaultManager.inspectEnvelopeHeader(head.copyOf(n), ENCRYPTED_VEIL_MAGIC)
+          ?.optString("hint", "")
+          .orEmpty()
+          .trim()
+      }
+    }.getOrDefault("")
   }
 
   /**
@@ -124,10 +164,34 @@ object VeilPackageCodec {
   }
 
   fun decodeAndValidateFile(context: Context, file: File): NoteEntity {
+    val rawBytes = readValidatedFileBytes(file)
+    return decodeAndValidatePackage(context, rawBytes)
+  }
+
+  fun decodePasswordLockedFile(context: Context, file: File, password: String): NoteEntity {
+    val rawBytes = readValidatedFileBytes(file)
+    val (_, plainPackageBytes) = CryptoVaultManager.decryptPayloadWithPassword(
+      bytes = rawBytes,
+      password = password,
+      expectedMagic = ENCRYPTED_VEIL_MAGIC
+    )
+    val decoded = decodeAndValidatePackage(context, plainPackageBytes)
+    val extras = NoteExtrasCodec.decode(decoded.checklistJson)
+    val enforced = extras.copy(
+      preventScreenshot = true,
+      isBiometricLocked = true
+    )
+    return decoded.copy(
+      isHidden = true,
+      checklistJson = NoteExtrasCodec.encode(enforced)
+    )
+  }
+
+  private fun readValidatedFileBytes(file: File): ByteArray {
     if (!file.exists() || !file.isFile || file.length() > MAX_VEIL_FILE_BYTES) {
       throw IllegalArgumentException(INVALID_VEIL_FILE_MESSAGE)
     }
-    val rawBytes = FileInputStream(file).use { src ->
+    return FileInputStream(file).use { src ->
       val headBuf = ByteArray(MAGIC_SNIFF_BYTES)
       var headRead = 0
       while (headRead < MAGIC_SNIFF_BYTES) {
@@ -151,7 +215,6 @@ object VeilPackageCodec {
       }
       out.toByteArray()
     }
-    return decodeAndValidatePackage(context, rawBytes)
   }
 
   /**
@@ -173,6 +236,9 @@ object VeilPackageCodec {
       append('\u0000')
       append(extras.doodle?.strokes?.size ?: 0).append(':').append(extras.overlayStrokes.size)
       append(':').append(extras.images.size)
+      extras.signature?.let { sig ->
+        append('\u0000').append("sig:").append(sig.signedAtMs).append(':').append(sig.strokes.size)
+      }
       if (extras.isViewOnce && extras.sharePacketId.isNotBlank()) {
         append('\u0000').append("vo:").append(extras.sharePacketId)
       }
@@ -181,7 +247,36 @@ object VeilPackageCodec {
     return digest.joinToString("") { "%02x".format(it) }
   }
 
-  fun encodeNotePackage(note: NoteEntity, viewOnce: Boolean = false): ByteArray {
+  fun encodeEncryptedNotePackage(
+    note: NoteEntity,
+    password: String,
+    hint: String = "",
+    viewOnce: Boolean = false,
+    preventScreenshot: Boolean = false
+  ): ByteArray {
+    val plainPackage = encodeNotePackage(
+      note = note,
+      viewOnce = viewOnce,
+      preventScreenshot = preventScreenshot
+    )
+    val meta = JSONObject().apply {
+      val cleanHint = hint.trim().take(80)
+      if (cleanHint.isNotEmpty()) put("hint", cleanHint)
+      if (viewOnce) put("vo", true)
+    }
+    return CryptoVaultManager.encryptPayloadWithPassword(
+      payload = plainPackage,
+      password = password,
+      magic = ENCRYPTED_VEIL_MAGIC,
+      headerMeta = meta
+    )
+  }
+
+  fun encodeNotePackage(
+    note: NoteEntity,
+    viewOnce: Boolean = false,
+    preventScreenshot: Boolean = false
+  ): ByteArray {
     val extras = NoteExtrasCodec.decode(note.checklistJson)
     val savedLink = note.toSavedLinkData(extras)
     val isLocked = note.isHidden || extras.isBiometricLocked
@@ -196,6 +291,11 @@ object VeilPackageCodec {
         put("bg", extras.backgroundPattern)
       }
       if (isLocked) put("locked", true)
+      val remainingExpMs = (extras.expiresAt - System.currentTimeMillis()).coerceIn(0L, 604_800_000L)
+      if (remainingExpMs > 0L) put("expMs", remainingExpMs)
+      if (preventScreenshot || effectiveViewOnce || extras.preventScreenshot || remainingExpMs > 0L) {
+        put("nps", true)
+      }
       if (effectiveViewOnce) {
         put("view_once", true)
         put("share_packet_id", VeilViewOnceManager.generateFreshPacketId())
@@ -222,7 +322,8 @@ object VeilPackageCodec {
               if (sc.secretText.isNotBlank()) put("t", sc.secretText)
               // Timed scratch cards ALWAYS export un-scratched with timerSeconds intact (even in Creator Mode)
               put("r", if (sc.timerSeconds > 0) false else sc.isRevealed)
-              if (sc.timerSeconds > 0) put("ts", sc.timerSeconds)
+              if (sc.timerSeconds > 0) put("ts", sc.timerSeconds.coerceIn(0, 604_800))
+              if (sc.preventScreenshot || sc.timerSeconds > 0) put("ps", true)
               if (sc.contentType == "image" && sc.imagePath.isNotBlank()) {
                 val compressed = compressImageFileToJpeg(sc.imagePath)
                 if (compressed != null) {
@@ -284,6 +385,12 @@ object VeilPackageCodec {
             if (extras.imageFitModes.contains(path)) put("fit", true)
             val bias = extras.imageCropBiases[path]
             if (bias != null && bias != 0f) put("bias", bias.coerceIn(-1f, 1f).toDouble())
+            extras.imagePans[path]?.takeIf { !it.isDefault }?.let { pan ->
+              put("px", pan.panOffsetX.coerceIn(-2f, 2f).toDouble())
+              put("py", pan.panOffsetY.coerceIn(-2f, 2f).toDouble())
+              put("ps", pan.panScale.coerceIn(1f, 4f).toDouble())
+              if (pan.biasX != 0f) put("bx", pan.biasX.coerceIn(-1f, 1f).toDouble())
+            }
           })
         }
         if (imgArr.length() > 0) put("imgs", imgArr)
@@ -292,17 +399,14 @@ object VeilPackageCodec {
       if (extras.voiceNotes.isNotEmpty()) {
         val vnArr = JSONArray()
         extras.voiceNotes.take(MAX_VOICE_NOTE_COUNT).forEach { vn ->
-          val vf = File(vn.filePath)
-          if (vf.exists() && vf.isFile && vf.length() in 256L..MAX_SINGLE_VOICE_BYTES.toLong()) {
-            val rawAudio = runCatching { vf.readBytes() }.getOrNull()
-            if (rawAudio != null && rawAudio.isNotEmpty()) {
-              vnArr.put(JSONObject().apply {
-                put("id", vn.id)
-                put("d", vn.durationMs.coerceAtLeast(1_000L))
-                put("ts", vn.createdAt)
-                put("b64", Base64.encodeToString(rawAudio, Base64.NO_WRAP))
-              })
-            }
+          val rawAudio = CryptoVaultManager.readMediaBytes(null, vn.filePath)
+          if (rawAudio != null && rawAudio.size in 256..MAX_SINGLE_VOICE_BYTES) {
+            vnArr.put(JSONObject().apply {
+              put("id", vn.id)
+              put("d", vn.durationMs.coerceAtLeast(1_000L))
+              put("ts", vn.createdAt)
+              put("b64", Base64.encodeToString(rawAudio, Base64.NO_WRAP))
+            })
           }
         }
         if (vnArr.length() > 0) put("vn", vnArr)
@@ -319,18 +423,25 @@ object VeilPackageCodec {
           put("q", music.quality.ifBlank { "standard" })
         }
         if (music.mode == "my_song" && music.songPath.isNotBlank()) {
-          val mf = File(music.songPath)
           val maxBytes = if (music.quality == "high") MAX_MUSIC_HIGH_BYTES else MAX_MUSIC_STANDARD_BYTES
-          if (mf.exists() && mf.isFile && mf.length() in 256L..maxBytes.toLong()) {
-            val ext = mf.extension.lowercase().takeIf { it in ALLOWED_AUDIO_EXTENSIONS } ?: "mp3"
-            val audioBytes = runCatching { mf.readBytes() }.getOrNull()
-            if (audioBytes != null && audioBytes.isNotEmpty()) {
-              mObj.put("ext", ext)
-              mObj.put("b64", Base64.encodeToString(audioBytes, Base64.NO_WRAP))
-            }
+          val ext = File(music.songPath).name.removeSuffix(".venc")
+            .substringAfterLast('.', "mp3").lowercase()
+            .takeIf { it in ALLOWED_AUDIO_EXTENSIONS } ?: "mp3"
+          val audioBytes = CryptoVaultManager.readMediaBytes(null, music.songPath)
+          if (audioBytes != null && audioBytes.size in 256..maxBytes) {
+            mObj.put("ext", ext)
+            mObj.put("b64", Base64.encodeToString(audioBytes, Base64.NO_WRAP))
           }
         }
         put("mus", mObj)
+      }
+      extras.signature?.takeIf { it.strokes.isNotEmpty() }?.let { sig ->
+        put("sig", JSONObject().apply {
+          put("s", encodeStrokes(sig.strokes))
+          put("ts", sig.signedAtMs)
+          put("ti", sig.signedTitle)
+          put("co", sig.signedContent)
+        })
       }
     }
 
@@ -407,6 +518,8 @@ object VeilPackageCodec {
     val labels = obj.optString("l", "").take(1_000)
     val bgPattern = obj.optString("bg", "none").ifBlank { "none" }.take(24)
     val isLocked = obj.optBoolean("locked", false)
+    val remainingExpMs = obj.optLong("expMs", 0L).coerceIn(0L, 604_800_000L)
+    val notePreventSs = obj.optBoolean("nps", false) || remainingExpMs > 0L || isViewOnce
 
     val checklist = mutableListOf<ChecklistItemData>()
     obj.optJSONArray("cl")?.let { arr ->
@@ -432,7 +545,8 @@ object VeilPackageCodec {
         val o = arr.optJSONObject(i) ?: continue
         val ct = o.optString("ct", "text").ifBlank { "text" }
         val t = o.optString("t", "").take(2_000)
-        val timerSec = o.optInt("ts", 0).coerceIn(0, 120)
+        val timerSec = o.optInt("ts", 0).coerceIn(0, 604_800)
+        val scPreventSs = o.optBoolean("ps", false) || timerSec > 0
         val strokes = decodeStrokes(o.optJSONArray("s"))
         var restoredImgPath = ""
         if (ct == "image") {
@@ -455,7 +569,8 @@ object VeilPackageCodec {
           contentType = ct,
           imagePath = restoredImgPath,
           strokes = strokes,
-          timerSeconds = timerSec
+          timerSeconds = timerSec,
+          preventScreenshot = scPreventSs
         )
         if (card.hasContent()) {
           scratchCards.add(card)
@@ -512,6 +627,7 @@ object VeilPackageCodec {
     val restoredImages = mutableListOf<String>()
     val restoredFitModes = mutableSetOf<String>()
     val restoredCropBiases = mutableMapOf<String, Float>()
+    val restoredImagePans = mutableMapOf<String, com.example.data.ImagePanData>()
     obj.optJSONArray("imgs")?.let { arr ->
       val destDir = File(context.filesDir, "note_images").apply { if (!exists()) mkdirs() }
       val ts = System.currentTimeMillis()
@@ -530,6 +646,14 @@ object VeilPackageCodec {
         if (imgObj.optBoolean("fit", false)) restoredFitModes.add(path)
         if (imgObj.has("bias")) {
           restoredCropBiases[path] = imgObj.optDouble("bias", 0.0).toFloat().coerceIn(-1f, 1f)
+        }
+        if (imgObj.has("px") || imgObj.has("py") || imgObj.has("ps") || imgObj.has("bx")) {
+          restoredImagePans[path] = com.example.data.ImagePanData(
+            panOffsetX = imgObj.optDouble("px", 0.0).toFloat().coerceIn(-2f, 2f),
+            panOffsetY = imgObj.optDouble("py", 0.0).toFloat().coerceIn(-2f, 2f),
+            panScale = imgObj.optDouble("ps", 1.0).toFloat().coerceIn(1f, 4f),
+            biasX = imgObj.optDouble("bx", 0.0).toFloat().coerceIn(-1f, 1f)
+          )
         }
       }
     }
@@ -593,6 +717,20 @@ object VeilPackageCodec {
       }
     }
 
+    val sigObj = obj.optJSONObject("sig")
+    val restoredSignature = if (sigObj != null) {
+      val sigStrokes = decodeStrokes(sigObj.optJSONArray("s"))
+      if (sigStrokes.isNotEmpty()) {
+        com.example.data.NoteSignatureData(
+          strokes = sigStrokes,
+          signedAtMs = sigObj.optLong("ts", 0L).coerceAtLeast(0L),
+          signedTitle = sigObj.optString("ti", "").take(2_000),
+          signedContent = sigObj.optString("co", "").take(250_000)
+        )
+      } else null
+    } else null
+
+    val now = System.currentTimeMillis()
     val extras = NoteExtrasData(
       isChecklistMode = checklist.isNotEmpty(),
       checklist = checklist,
@@ -601,20 +739,23 @@ object VeilPackageCodec {
       backgroundPattern = bgPattern,
       richSpans = richSpans,
       lineHeadings = lineHeadings,
+      expiresAt = if (remainingExpMs > 0L) now + remainingExpMs else 0L,
       codeBlocks = codeBlocks,
       isBiometricLocked = isLocked,
       savedLink = savedLink,
       overlayStrokes = overlayStrokes,
       imageFitModes = restoredFitModes,
       imageCropBiases = restoredCropBiases,
+      imagePans = restoredImagePans,
       voiceNotes = restoredVoices,
       attachedMusic = restoredMusic,
       scratchCards = scratchCards,
       isViewOnce = isViewOnce,
-      sharePacketId = if (isViewOnce) sharePacketId else ""
+      sharePacketId = if (isViewOnce) sharePacketId else "",
+      preventScreenshot = notePreventSs,
+      signature = restoredSignature
     )
 
-    val now = System.currentTimeMillis()
     return NoteEntity(
       id = 0L,
       title = title,
@@ -637,10 +778,11 @@ object VeilPackageCodec {
   }
 
   private fun compressImageFileToJpeg(path: String): ByteArray? = runCatching {
-    val file = File(path)
+    val readablePath = CryptoVaultManager.resolveReadablePath(path)
+    val file = File(readablePath)
     if (!file.exists() || !file.isFile) return null
     val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-    BitmapFactory.decodeFile(path, bounds)
+    BitmapFactory.decodeFile(readablePath, bounds)
     if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
 
     var sample = 1
@@ -654,10 +796,10 @@ object VeilPackageCodec {
       inSampleSize = sample
       inPreferredConfig = Bitmap.Config.ARGB_8888
     }
-    var bitmap = BitmapFactory.decodeFile(path, decodeOpts) ?: return null
+    var bitmap = BitmapFactory.decodeFile(readablePath, decodeOpts) ?: return null
     try {
       val orientation = runCatching {
-        ExifInterface(path).getAttributeInt(
+        ExifInterface(readablePath).getAttributeInt(
           ExifInterface.TAG_ORIENTATION,
           ExifInterface.ORIENTATION_NORMAL
         )

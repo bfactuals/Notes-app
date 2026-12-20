@@ -103,6 +103,8 @@ fun FloatingDrawingToolbar(
       initialColor = activeInkColor,
       title = "Ink Color",
       showAlpha = false,
+      containerColor = containerBg,
+      contentColor = contentInk,
       onSelectColor = { picked ->
         showColorWheel = false
         val argb = picked.toArgb()
@@ -141,6 +143,9 @@ fun FloatingDrawingToolbar(
         activeStamp = activeStamp,
         stampSizeNorm = stampSizeNorm,
         inkColor = activeInkColor,
+        containerBg = containerBg,
+        contentInk = contentInk,
+        mutedInk = mutedInk,
         onSelectStamp = onSelectStamp,
         onStampSizeChange = onStampSizeChange
       )

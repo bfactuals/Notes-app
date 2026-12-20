@@ -35,8 +35,10 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
 import com.example.data.NoteEntity
 import com.example.data.PinnedLinkConfig
+import com.example.ui.components.NotePreviewCache
 import com.example.ui.components.RemotePinnedLinkCard
 import com.example.ui.theme.VeilEasing
+import com.example.ui.theme.VeilThemeTokens
 import kotlinx.coroutines.delay
 
 @Composable
@@ -168,6 +170,56 @@ fun HomeNotesGrid(
   }
 
   val animatePlacement = !reduceMotion
+  val colors = VeilThemeTokens.colors
+  val precomputedPreviews = remember(
+    filteredHiddenNotes,
+    orderedPinnedNotes,
+    orderedOtherNotes,
+    moveTickedToBottom,
+    selfDestructEnabled,
+    smartLinkSaverEnabled
+  ) {
+    val all = ArrayList<NoteEntity>(filteredHiddenNotes.size + orderedPinnedNotes.size + orderedOtherNotes.size)
+    all.addAll(filteredHiddenNotes)
+    all.addAll(orderedPinnedNotes)
+    all.addAll(orderedOtherNotes)
+    all.associate { note ->
+      note.id to NotePreviewCache.getOrBuildPreview(
+        note = note,
+        moveTickedToBottom = moveTickedToBottom,
+        showSelfDestructBadge = selfDestructEnabled,
+        smartLinkSaverEnabled = smartLinkSaverEnabled
+      )
+    }
+  }
+  val precomputedPatterns = remember(filteredHiddenNotes, orderedPinnedNotes, orderedOtherNotes) {
+    val all = ArrayList<NoteEntity>(filteredHiddenNotes.size + orderedPinnedNotes.size + orderedOtherNotes.size)
+    all.addAll(filteredHiddenNotes)
+    all.addAll(orderedPinnedNotes)
+    all.addAll(orderedOtherNotes)
+    all.associate { note ->
+      note.id to NotePreviewCache.getOrDecodeExtras(note.id, note.updatedAt, note.checklistJson).backgroundPattern
+    }
+  }
+  val precomputedThemes = remember(filteredHiddenNotes, orderedPinnedNotes, orderedOtherNotes, colors) {
+    val uniqueColors = HashSet<String>()
+    filteredHiddenNotes.forEach { uniqueColors.add(it.color) }
+    orderedPinnedNotes.forEach { uniqueColors.add(it.color) }
+    orderedOtherNotes.forEach { uniqueColors.add(it.color) }
+    uniqueColors.associateWith { colorKey ->
+      val isColoredCard = colorKey.lowercase().let { it.isNotEmpty() && it != "plain" && it != "white" }
+      val cardInk = colors.noteOnSurfaceColor(colorKey)
+      HomeCardThemeColors(
+        cardBg = colors.noteCardColor(colorKey),
+        cardBorder = colors.noteCardBorderColor(colorKey),
+        isDefaultPlainCard = !isColoredCard,
+        cardInk = cardInk,
+        cardMuted = colors.noteMutedOnSurfaceColor(colorKey),
+        tonalPillBg = if (isColoredCard) colors.noteTonalColor(colorKey) else colors.accentContainer,
+        tonalPillInk = if (isColoredCard) cardInk else colors.onAccentContainer
+      )
+    }
+  }
 
   Box(
     modifier = modifier
@@ -197,7 +249,8 @@ fun HomeNotesGrid(
           itemsIndexed(
             items = topPinnedLinks,
             span = { _, _ -> StaggeredGridItemSpan.FullLine },
-            key = { _, link -> "pinned_top_${link.resolvedId}" }
+            key = { _, link -> "pinned_top_${link.resolvedId}" },
+            contentType = { _, _ -> "pinned_link" }
           ) { _, link ->
             RemotePinnedLinkCard(
               link = link,
@@ -209,7 +262,7 @@ fun HomeNotesGrid(
         }
 
         if (areHiddenUnlocked && filteredHiddenNotes.isNotEmpty()) {
-          item(span = StaggeredGridItemSpan.FullLine, key = "header_hidden") {
+          item(span = StaggeredGridItemSpan.FullLine, key = "header_hidden", contentType = "section_header") {
             SectionLabel(
               text = "HIDDEN NOTES",
               modifier = if (!animatePlacement) Modifier else Modifier.animateItem(
@@ -222,7 +275,8 @@ fun HomeNotesGrid(
           itemsIndexed(
             items = filteredHiddenNotes,
             span = { _, _ -> StaggeredGridItemSpan.FullLine },
-            key = { _, note -> note.id }
+            key = { _, note -> note.id },
+            contentType = { _, _ -> "hidden_note" }
           ) { _, note ->
             Box(
               modifier = if (!animatePlacement) Modifier else Modifier.animateItem(
@@ -240,6 +294,8 @@ fun HomeNotesGrid(
               smartLinkSaverEnabled = smartLinkSaverEnabled,
               showNotePills = showNotePills,
               showLockIconOnLockedCards = showLockIconOnLockedCards,
+              precomputedPreview = precomputedPreviews[note.id],
+              precomputedPattern = precomputedPatterns[note.id],
               onOpenLink = if (selectedIds.isEmpty()) onOpenLink else null,
               onCopyLink = if (selectedIds.isEmpty()) onCopyLink else null,
               onClick = {
@@ -261,7 +317,7 @@ fun HomeNotesGrid(
       }
 
       if (orderedPinnedNotes.isNotEmpty()) {
-        item(span = StaggeredGridItemSpan.FullLine, key = "header_pinned") {
+        item(span = StaggeredGridItemSpan.FullLine, key = "header_pinned", contentType = "section_header") {
           SectionLabel(
             text = "PINNED",
             modifier = if (!animatePlacement) Modifier else Modifier.animateItem(
@@ -271,9 +327,15 @@ fun HomeNotesGrid(
             )
           )
         }
-        itemsIndexed(items = orderedPinnedNotes, key = { _, note -> note.id }) { _, note ->
+        itemsIndexed(
+          items = orderedPinnedNotes,
+          key = { _, note -> note.id },
+          contentType = { _, _ -> "note_card" }
+        ) { _, note ->
           val isDraggingThis = draggingNoteId == note.id
           val canDragThis = selectedIds.isEmpty() || (selectedIds.size == 1 && selectedIds.contains(note.id))
+          val cardPreview = precomputedPreviews[note.id]
+          val isRecProtected = cardPreview?.isReceivedProtected ?: false
           Box(
             modifier = Modifier
               .zIndex(if (isDraggingThis) 10f else 0f)
@@ -291,13 +353,16 @@ fun HomeNotesGrid(
               isListView = !isGridView,
               isContextHighlighted = contextualNoteId == note.id,
               isDragging = isDraggingThis,
-              swipeEnabled = swipeToArchive && draggingNoteId == null && selectedIds.isEmpty() && contextualNoteId == null,
+              swipeEnabled = !isRecProtected && swipeToArchive && draggingNoteId == null && selectedIds.isEmpty() && contextualNoteId == null,
               canStartDrag = canDragThis,
               moveTickedToBottom = moveTickedToBottom,
               showSelfDestructBadge = selfDestructEnabled,
               smartLinkSaverEnabled = smartLinkSaverEnabled,
               showNotePills = showNotePills,
               showLockIconOnLockedCards = showLockIconOnLockedCards,
+              precomputedPreview = cardPreview,
+              precomputedPattern = precomputedPatterns[note.id],
+              precomputedTheme = precomputedThemes[note.color],
               onOpenLink = if (selectedIds.isEmpty() && contextualNoteId == null) onOpenLink else null,
               onCopyLink = if (selectedIds.isEmpty() && contextualNoteId == null) onCopyLink else null,
               onBoundsMeasured = { bounds -> itemBounds[note.id] = bounds },
@@ -357,7 +422,7 @@ fun HomeNotesGrid(
 
       if (orderedOtherNotes.isNotEmpty()) {
         if (orderedPinnedNotes.isNotEmpty() || (areHiddenUnlocked && filteredHiddenNotes.isNotEmpty())) {
-          item(span = StaggeredGridItemSpan.FullLine, key = "header_others") {
+          item(span = StaggeredGridItemSpan.FullLine, key = "header_others", contentType = "section_header") {
             SectionLabel(
               text = "OTHERS",
               modifier = if (!animatePlacement) Modifier else Modifier.animateItem(
@@ -368,9 +433,15 @@ fun HomeNotesGrid(
             )
           }
         }
-        itemsIndexed(items = orderedOtherNotes, key = { _, note -> note.id }) { _, note ->
+        itemsIndexed(
+          items = orderedOtherNotes,
+          key = { _, note -> note.id },
+          contentType = { _, _ -> "note_card" }
+        ) { _, note ->
           val isDraggingThis = draggingNoteId == note.id
           val canDragThis = selectedIds.isEmpty() || (selectedIds.size == 1 && selectedIds.contains(note.id))
+          val cardPreview = precomputedPreviews[note.id]
+          val isRecProtected = cardPreview?.isReceivedProtected ?: false
           Box(
             modifier = Modifier
               .zIndex(if (isDraggingThis) 10f else 0f)
@@ -388,13 +459,16 @@ fun HomeNotesGrid(
               isListView = !isGridView,
               isContextHighlighted = contextualNoteId == note.id,
               isDragging = isDraggingThis,
-              swipeEnabled = swipeToArchive && draggingNoteId == null && selectedIds.isEmpty() && contextualNoteId == null,
+              swipeEnabled = !isRecProtected && swipeToArchive && draggingNoteId == null && selectedIds.isEmpty() && contextualNoteId == null,
               canStartDrag = canDragThis,
               moveTickedToBottom = moveTickedToBottom,
               showSelfDestructBadge = selfDestructEnabled,
               smartLinkSaverEnabled = smartLinkSaverEnabled,
               showNotePills = showNotePills,
               showLockIconOnLockedCards = showLockIconOnLockedCards,
+              precomputedPreview = cardPreview,
+              precomputedPattern = precomputedPatterns[note.id],
+              precomputedTheme = precomputedThemes[note.color],
               onOpenLink = if (selectedIds.isEmpty() && contextualNoteId == null) onOpenLink else null,
               onCopyLink = if (selectedIds.isEmpty() && contextualNoteId == null) onCopyLink else null,
               onBoundsMeasured = { bounds -> itemBounds[note.id] = bounds },
@@ -456,7 +530,8 @@ fun HomeNotesGrid(
         itemsIndexed(
           items = bottomPinnedLinks,
           span = { _, _ -> StaggeredGridItemSpan.FullLine },
-          key = { _, link -> "pinned_bottom_${link.resolvedId}" }
+          key = { _, link -> "pinned_bottom_${link.resolvedId}" },
+          contentType = { _, _ -> "pinned_link" }
         ) { _, link ->
           RemotePinnedLinkCard(
             link = link,

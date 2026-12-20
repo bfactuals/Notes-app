@@ -59,7 +59,7 @@ fun PromoCodeUnlockDialog(
           value = code,
           onValueChange = { code = it.take(48); errorMsg = null },
           singleLine = true,
-          placeholder = { Text("Enter promo code") },
+          placeholder = { Text("Enter Promo Code") },
           modifier = Modifier.fillMaxWidth().testTag("promo_code_input")
         )
         if (errorMsg != null) {
@@ -83,7 +83,7 @@ fun PromoCodeUnlockDialog(
         },
         modifier = Modifier.testTag("promo_code_submit")
       ) {
-        Text("Unlock", color = colors.accent, fontWeight = FontWeight.SemiBold)
+        Text("Apply", color = colors.accent, fontWeight = FontWeight.SemiBold)
       }
     },
     dismissButton = {

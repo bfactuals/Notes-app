@@ -3,27 +3,35 @@ package com.example.ui.components
 import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.graphics.Canvas
+import android.graphics.LinearGradient
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.RectF
+import android.graphics.Shader
 import android.graphics.Typeface
 import android.text.Layout
 import android.text.StaticLayout
 import android.text.TextPaint
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.ImageBitmapConfig
+import androidx.compose.ui.graphics.asAndroidBitmap
+import androidx.compose.ui.graphics.drawscope.CanvasDrawScope
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.core.graphics.ColorUtils
+import com.example.data.DoodleStrokeData
 import com.example.data.NoteImageHelper
 import com.example.data.RichSpanData
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.FileOutputStream
-import kotlin.math.PI
-import kotlin.math.cos
-import kotlin.math.sin
 
 enum class ShareCardTheme(
   val id: String,
@@ -48,6 +56,11 @@ enum class ShareCardAlign(val label: String) {
   CENTER("Center")
 }
 
+data class ShareCardDrawingData(
+  val strokes: List<DoodleStrokeData>,
+  val aspectRatio: Float = 0f
+)
+
 data class ShareCardRenderSpec(
   val title: String,
   val excerptText: String,
@@ -58,11 +71,18 @@ data class ShareCardRenderSpec(
   val showQuoteMarks: Boolean,
   val showVeilBranding: Boolean,
   val igHandle: String,
+  val handlePosition: ShareCardHandlePosition = ShareCardHandlePosition.BOTTOM_RIGHT,
+  val handleSize: ShareCardHandleSize = ShareCardHandleSize.REGULAR,
+  val customImagePath: String? = null,
+  val imageAvgLuminance: Float = 0.5f,
+  val textContrast: ShareCardTextContrast = ShareCardTextContrast.AUTO,
   val originalBgArgb: Int,
   val originalInkArgb: Int,
   val originalMutedArgb: Int,
   val originalAccentArgb: Int,
-  val backgroundPattern: String
+  val backgroundPattern: String,
+  val drawings: List<ShareCardDrawingData> = emptyList(),
+  val drawingPaletteArgb: List<Int> = emptyList()
 )
 
 object ShareCardRenderer {
@@ -76,6 +96,15 @@ object ShareCardRenderer {
 
   fun resolveDefaultInstagramHandle(savedHandle: String, @Suppress("UNUSED_PARAMETER") remoteInstagramUrl: String): String {
     return if (savedHandle.isNotBlank()) formatHandleInput(savedHandle) else DEFAULT_HANDLE
+  }
+
+  fun initialFontSizeSp(charCount: Int, hasDrawings: Boolean): Float = when {
+    charCount <= 45 -> if (hasDrawings) 18.5f else 22.5f
+    charCount <= 90 -> if (hasDrawings) 16.5f else 19.5f
+    charCount <= 180 -> if (hasDrawings) 14.5f else 16.8f
+    charCount <= 320 -> if (hasDrawings) 12.6f else 14.4f
+    charCount <= 480 -> if (hasDrawings) 11.2f else 12.4f
+    else -> 10.4f
   }
 
   suspend fun renderAndShareCard(
@@ -98,80 +127,173 @@ object ShareCardRenderer {
     }.getOrDefault(false)
   }
 
-  /**
-   * Renders a crisp fixed 4:5 (1080 x 1350) Epos-style quote card PNG
-   * with inset vector frame, rich formatting spans, and dynamic auto-fit typography.
-   */
   private fun renderBitmapFile(context: Context, spec: ShareCardRenderSpec): File? = runCatching {
+    val customBgBmp = spec.customImagePath?.takeIf { it.isNotBlank() && File(it).exists() }?.let { path ->
+      BitmapFactory.decodeFile(path)
+    }
+    val hasCustomImage = customBgBmp != null
+    val contrastPalette = if (hasCustomImage) {
+      ShareCardImageHelper.resolveImageContrastPalette(spec.imageAvgLuminance, spec.textContrast)
+    } else null
+
     val bgArgb = if (spec.theme == ShareCardTheme.ORIGINAL) spec.originalBgArgb else spec.theme.bg.toArgb()
-    val inkArgb = if (spec.theme == ShareCardTheme.ORIGINAL) spec.originalInkArgb else spec.theme.ink.toArgb()
-    val mutedArgb = if (spec.theme == ShareCardTheme.ORIGINAL) spec.originalMutedArgb else spec.theme.muted.toArgb()
-    val accentArgb = if (spec.theme == ShareCardTheme.ORIGINAL) spec.originalAccentArgb else spec.theme.accent.toArgb()
-    val isLight = ColorUtils.calculateLuminance(bgArgb) > 0.42
-    val highlightBgArgb = if (isLight) 0x80FDE047.toInt() else 0x70FACC15.toInt()
+    val inkArgb = when {
+      contrastPalette != null -> contrastPalette.ink.toArgb()
+      spec.theme == ShareCardTheme.ORIGINAL -> spec.originalInkArgb
+      else -> spec.theme.ink.toArgb()
+    }
+    val mutedArgb = when {
+      contrastPalette != null -> contrastPalette.muted.toArgb()
+      spec.theme == ShareCardTheme.ORIGINAL -> spec.originalMutedArgb
+      else -> spec.theme.muted.toArgb()
+    }
+    val accentArgb = when {
+      contrastPalette != null -> contrastPalette.accent.toArgb()
+      spec.theme == ShareCardTheme.ORIGINAL -> spec.originalAccentArgb
+      else -> spec.theme.accent.toArgb()
+    }
+    val isDarkCardSurface = contrastPalette?.useLightText ?: (Color(bgArgb).luminance() < 0.45f)
+    val highlightBgArgb = if (!isDarkCardSurface) 0x80FDE047.toInt() else 0x70FACC15.toInt()
 
     val widthPx = 1080
-    val heightPx = 1350 // Fixed 4:5 Instagram portrait ratio
-    val innerPadX = 112f
-    val innerPadTop = 118f
-    val innerPadBottom = 104f
-    val contentW = (widthPx - innerPadX * 2f).toInt()
-    val textAlign = if (spec.align == ShareCardAlign.CENTER) Layout.Alignment.ALIGN_CENTER else Layout.Alignment.ALIGN_NORMAL
-
+    val heightPx = 1350
+    val isTilted = spec.frameStyle == ShareCardFrameStyle.TILTED_LAYERED
     val bitmap = Bitmap.createBitmap(widthPx, heightPx, Bitmap.Config.ARGB_8888)
     val canvas = Canvas(bitmap)
-    val cardRect = RectF(0f, 0f, widthPx.toFloat(), heightPx.toFloat())
+    val fullRect = RectF(0f, 0f, widthPx.toFloat(), heightPx.toFloat())
+    val drawRect = if (isTilted) RectF(76f, 76f, widthPx - 76f, heightPx - 76f) else fullRect
 
-    // Solid background fill
-    canvas.drawColor(bgArgb)
+    if (isTilted) {
+      canvas.drawColor(tiltedLayeredBackdropArgb(bgArgb))
+      val cornerR = 44f
+      val shadowColor = if (!isDarkCardSurface) 0x33000000 else 0x73000000
+      canvas.save()
+      canvas.rotate(-3.4f, widthPx / 2f, heightPx / 2f)
+      val backPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = tiltedLayeredBackSheetArgb(bgArgb, accentArgb)
+        setShadowLayer(24f, 0f, 12f, shadowColor)
+      }
+      canvas.drawRoundRect(drawRect, cornerR, cornerR, backPaint)
+      canvas.restore()
 
-    // Original pattern/art overlay clipped neatly inside card
-    if (spec.theme == ShareCardTheme.ORIGINAL &&
-      spec.backgroundPattern.isNotBlank() &&
-      spec.backgroundPattern != "none"
-    ) {
-      drawOriginalPatternOnCanvas(canvas, cardRect, spec.backgroundPattern, inkArgb)
+      canvas.save()
+      canvas.rotate(0.9f, widthPx / 2f, heightPx / 2f)
+      val fgShadowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = bgArgb
+        setShadowLayer(34f, 0f, 16f, shadowColor)
+      }
+      canvas.drawRoundRect(drawRect, cornerR, cornerR, fgShadowPaint)
+      canvas.clipPath(Path().apply { addRoundRect(drawRect, cornerR, cornerR, Path.Direction.CW) })
     }
 
-    // Crisp 0 KB inset vector border frame
-    drawShareCardFrameOnCanvas(canvas, cardRect, spec.frameStyle, inkArgb, accentArgb)
+    if (customBgBmp != null && contrastPalette != null) {
+      ShareCardImageHelper.drawCenterCroppedBitmap(canvas, customBgBmp, drawRect)
+      customBgBmp.recycle()
+      val baseArgb = contrastPalette.scrimBase.toArgb()
+      val scrimPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        shader = LinearGradient(
+          0f, drawRect.top, 0f, drawRect.bottom,
+          intArrayOf(
+            ColorUtils.setAlphaComponent(baseArgb, (contrastPalette.scrimTopAlpha * 255).toInt()),
+            ColorUtils.setAlphaComponent(baseArgb, (contrastPalette.scrimMidAlpha * 255).toInt()),
+            ColorUtils.setAlphaComponent(baseArgb, (contrastPalette.scrimBottomAlpha * 255).toInt())
+          ),
+          floatArrayOf(0f, 0.55f, 1f),
+          Shader.TileMode.CLAMP
+        )
+      }
+      canvas.drawRect(drawRect, scrimPaint)
+    } else {
+      canvas.drawRect(drawRect, Paint().apply { color = bgArgb })
+      if (spec.theme == ShareCardTheme.ORIGINAL &&
+        spec.backgroundPattern.isNotBlank() &&
+        spec.backgroundPattern != "none"
+      ) {
+        drawOriginalPatternOnCanvas(canvas, drawRect, spec.backgroundPattern, inkArgb)
+      }
+    }
 
-    val hasFooter = spec.showVeilBranding || spec.igHandle.isNotBlank()
-    val footerReserve = if (hasFooter) 118f else 24f
-    val quoteReserve = if (spec.showQuoteMarks) 84f else 0f
-    val availableContentH = (heightPx - innerPadTop - innerPadBottom - footerReserve - quoteReserve).coerceAtLeast(320f)
+    drawShareCardFrameOnCanvas(canvas, drawRect, spec.frameStyle, inkArgb, accentArgb, bgArgb)
 
-    val titleText = spec.title.trim()
-    val isDarkCardSurface = Color(bgArgb).luminance() < 0.45f
-    val bodySpannable = buildShareCardSpannable(
-      text = spec.excerptText,
-      spans = spec.richSpans,
-      showClosingQuote = spec.showQuoteMarks,
-      highlightBgArgb = highlightBgArgb,
-      mutedArgb = mutedArgb,
-      isDarkTheme = isDarkCardSurface
-    )
+    val cardW = drawRect.width()
+    val cardH = drawRect.height()
+    val scale = cardW / 360f
+    val insets = shareCardInsetRatios(spec.frameStyle)
+    val innerPadLeft = cardW * insets.left
+    val innerPadRight = cardW * insets.right
+    val innerPadTop = cardH * insets.top
+    val innerPadBottom = cardH * insets.bottom
+    val contentW = (cardW - innerPadLeft - innerPadRight).toInt().coerceAtLeast(100)
+    val contentLeft = drawRect.left + innerPadLeft
+    val contentRight = drawRect.right - innerPadRight
 
-    fun buildLayout(seq: CharSequence, paint: TextPaint, spacingMult: Float): StaticLayout {
-      return StaticLayout.Builder.obtain(seq, 0, seq.length, paint, contentW)
+    val handle = spec.igHandle.trim()
+    val hasTopHandle = handle.isNotEmpty() && spec.handlePosition == ShareCardHandlePosition.TOP_RIGHT
+    val hasBottomHandle = handle.isNotEmpty() && spec.handlePosition != ShareCardHandlePosition.TOP_RIGHT
+    val hasBottomFooter = spec.showVeilBranding || hasBottomHandle
+    val topHandleReserve = if (hasTopHandle) 22f * scale else 0f
+    val bottomStackCenter = spec.showVeilBranding && hasBottomHandle && spec.handlePosition == ShareCardHandlePosition.BOTTOM_CENTER
+    val footerDividerH = if (spec.frameStyle == ShareCardFrameStyle.CLASSIC_INSET && hasBottomFooter) 12f * scale else 0f
+    val footerReserve = when {
+      !hasBottomFooter -> 0f
+      bottomStackCenter -> (44f * scale) + footerDividerH
+      else -> (28f * scale) + footerDividerH
+    }
+
+    val validDrawings = spec.drawings.filter { it.strokes.isNotEmpty() }
+    val hasDrawings = validDrawings.isNotEmpty()
+    val hasBodyOrFallback = spec.excerptText.isNotBlank() || !hasDrawings
+    val effectiveShowQuotes = spec.showQuoteMarks && hasBodyOrFallback
+    val quoteReserve = if (effectiveShowQuotes) 32f * scale else 0f
+
+    val rawTitle = spec.title.trim()
+    val titleText = if (spec.frameStyle == ShareCardFrameStyle.TYPOGRAPHY_POSTER) rawTitle.uppercase() else rawTitle
+    val bodySpannable = if (hasBodyOrFallback) {
+      buildShareCardSpannable(
+        text = spec.excerptText,
+        spans = spec.richSpans,
+        showClosingQuote = effectiveShowQuotes,
+        highlightBgArgb = highlightBgArgb,
+        mutedArgb = mutedArgb,
+        isDarkTheme = isDarkCardSurface
+      )
+    } else {
+      android.text.SpannableStringBuilder("")
+    }
+
+    val hasText = titleText.isNotEmpty() || bodySpannable.isNotEmpty()
+    val drawingGap = if (hasDrawings && hasText) 12f * scale else 0f
+    val drawingZoneH = when {
+      !hasDrawings -> 0f
+      !hasText -> (cardH - innerPadTop - innerPadBottom - topHandleReserve - footerReserve - quoteReserve).coerceAtLeast(130f * scale)
+      validDrawings.size > 1 -> 108f * scale
+      else -> 102f * scale
+    }
+    val availableContentH = (cardH - innerPadTop - innerPadBottom - topHandleReserve - footerReserve - quoteReserve - drawingGap - drawingZoneH)
+      .coerceAtLeast(60f * scale)
+
+    val textAlign = if (spec.align == ShareCardAlign.CENTER) Layout.Alignment.ALIGN_CENTER else Layout.Alignment.ALIGN_NORMAL
+    fun buildLayout(seq: CharSequence, paint: TextPaint, spacingMult: Float): StaticLayout =
+      StaticLayout.Builder.obtain(seq, 0, seq.length, paint, contentW)
         .setAlignment(textAlign)
         .setLineSpacing(0f, spacingMult)
         .setIncludePad(false)
         .build()
-    }
 
-    // Auto-fit body & title typography cleanly inside the 4:5 frame without overflow
-    var bodySizePx = when {
-      bodySpannable.length <= 80 -> 54f
-      bodySpannable.length <= 180 -> 46f
-      bodySpannable.length <= 320 -> 39f
-      bodySpannable.length <= 500 -> 33f
-      else -> 28f
+    var bodySp = initialFontSizeSp(bodySpannable.length, hasDrawings)
+    val titleBoost = when (spec.frameStyle) {
+      ShareCardFrameStyle.TYPOGRAPHY_POSTER -> 4.2f
+      ShareCardFrameStyle.MAGAZINE_PULL_QUOTE -> 3.0f
+      else -> 2.5f
     }
-    var titleSizePx = if (bodySizePx >= 44f) 50f else 42f
     val titlePaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
       color = inkArgb
-      typeface = Typeface.create(Typeface.SERIF, Typeface.BOLD)
+      typeface = when (spec.frameStyle) {
+        ShareCardFrameStyle.TYPOGRAPHY_POSTER -> Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+        ShareCardFrameStyle.MAGAZINE_PULL_QUOTE -> Typeface.create(Typeface.SERIF, Typeface.BOLD_ITALIC)
+        else -> Typeface.create(Typeface.SERIF, Typeface.BOLD)
+      }
+      if (spec.frameStyle == ShareCardFrameStyle.TYPOGRAPHY_POSTER) letterSpacing = 0.05f
     }
     val bodyPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
       color = inkArgb
@@ -180,200 +302,187 @@ object ShareCardRenderer {
 
     var titleLayout: StaticLayout? = null
     var bodyLayout: StaticLayout? = null
-    while (bodySizePx >= 21f) {
-      titlePaint.textSize = titleSizePx
-      bodyPaint.textSize = bodySizePx
-      titleLayout = titleText.takeIf { it.isNotEmpty() }?.let { buildLayout(it, titlePaint, 1.18f) }
-      bodyLayout = bodySpannable.takeIf { it.isNotEmpty() }?.let { buildLayout(it, bodyPaint, 1.38f) }
-      val totalBlockH = (titleLayout?.height?.plus(30) ?: 0) + (bodyLayout?.height ?: 0)
+    val titleGapPx = 9f * scale
+    while (bodySp >= 9.0f) {
+      titlePaint.textSize = (bodySp + titleBoost).coerceIn(14f, 25f) * scale
+      bodyPaint.textSize = bodySp * scale
+      titleLayout = titleText.takeIf { it.isNotEmpty() }?.let { buildLayout(it, titlePaint, 1.24f) }
+      bodyLayout = bodySpannable.takeIf { it.isNotEmpty() }?.let { buildLayout(it, bodyPaint, 1.40f) }
+      val totalBlockH = (titleLayout?.height?.plus(titleGapPx) ?: 0f) + (bodyLayout?.height?.toFloat() ?: 0f)
       if (totalBlockH <= availableContentH) break
-      bodySizePx -= 2f
-      titleSizePx = (titleSizePx - 1.5f).coerceAtLeast(30f)
+      bodySp -= 0.8f
     }
 
-    val totalTextBlockH = quoteReserve + (titleLayout?.height?.plus(30f) ?: 0f) + (bodyLayout?.height?.toFloat() ?: 0f)
-    val contentZoneH = heightPx - innerPadTop - innerPadBottom - footerReserve
-    var y = innerPadTop + ((contentZoneH - totalTextBlockH).coerceAtLeast(0f) * 0.46f)
+    if (hasTopHandle) {
+      val hp = buildHandlePaint(spec.handleSize, scale, mutedArgb)
+      val hw = hp.measureText(handle)
+      canvas.drawText(handle, contentRight - hw, drawRect.top + innerPadTop + hp.textSize, hp)
+    }
 
-    if (spec.showQuoteMarks) {
+    val totalTextBlockH = quoteReserve + (titleLayout?.height?.plus(titleGapPx) ?: 0f) + (bodyLayout?.height?.toFloat() ?: 0f)
+    val totalAllBlockH = totalTextBlockH + drawingGap + drawingZoneH
+    val contentZoneTop = drawRect.top + innerPadTop + topHandleReserve
+    val contentZoneH = cardH - innerPadTop - innerPadBottom - topHandleReserve - footerReserve
+    var y = contentZoneTop + ((contentZoneH - totalAllBlockH).coerceAtLeast(0f) * 0.48f)
+
+    if (effectiveShowQuotes) {
       val quotePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = ColorUtils.setAlphaComponent(accentArgb, 130)
-        textSize = 114f
+        color = ColorUtils.setAlphaComponent(accentArgb, 148)
+        textSize = 38f * scale
         typeface = Typeface.create(Typeface.SERIF, Typeface.BOLD)
       }
-      val qX = if (spec.align == ShareCardAlign.CENTER) {
-        widthPx / 2f - quotePaint.measureText("“") / 2f
-      } else {
-        innerPadX - 6f
-      }
-      canvas.drawText("“", qX, y + 72f, quotePaint)
+      val qX = if (spec.align == ShareCardAlign.CENTER) drawRect.centerX() - quotePaint.measureText("“") * 0.5f else contentLeft - 2f * scale
+      canvas.drawText("“", qX, y + 26f * scale, quotePaint)
       y += quoteReserve
     }
 
     if (titleLayout != null) {
       canvas.save()
-      canvas.translate(innerPadX, y)
+      canvas.translate(contentLeft, y)
       titleLayout.draw(canvas)
       canvas.restore()
-      y += titleLayout.height + 30f
+      y += titleLayout.height + titleGapPx
     }
 
     if (bodyLayout != null) {
-      val maxBodyH = (heightPx - innerPadBottom - footerReserve - y).coerceAtLeast(120f)
+      val maxBodyH = (drawRect.bottom - innerPadBottom - footerReserve - drawingGap - drawingZoneH - y).coerceAtLeast(36f * scale)
       canvas.save()
-      canvas.translate(innerPadX, y)
+      canvas.translate(contentLeft, y)
       canvas.clipRect(0f, 0f, contentW.toFloat(), maxBodyH)
       bodyLayout.draw(canvas)
       canvas.restore()
+      y += minOf(bodyLayout.height.toFloat(), maxBodyH)
     }
 
-    if (hasFooter) {
-      val dividerY = heightPx - innerPadBottom - 70f
-      canvas.drawLine(
-        innerPadX,
-        dividerY,
-        widthPx - innerPadX,
-        dividerY,
-        Paint(Paint.ANTI_ALIAS_FLAG).apply {
-          color = ColorUtils.setAlphaComponent(inkArgb, 30)
-          strokeWidth = 2f
-        }
-      )
-
-      val footerBaselineY = heightPx - innerPadBottom - 10f
-      if (spec.showVeilBranding) {
-        val brandPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-          color = inkArgb
-          textSize = 28f
-          typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
-        }
-        canvas.drawCircle(
-          innerPadX + 10f,
-          footerBaselineY - 9f,
-          6f,
-          Paint(Paint.ANTI_ALIAS_FLAG).apply { color = accentArgb }
+    if (hasDrawings) {
+      y += drawingGap
+      val maxDrawH = (drawRect.bottom - innerPadBottom - footerReserve - y).coerceAtLeast(48f * scale)
+      val drawH = minOf(drawingZoneH, maxDrawH).toInt().coerceAtLeast(100)
+      val drawPalette = spec.drawingPaletteArgb.map { Color(it) }.ifEmpty {
+        listOf(
+          Color(accentArgb), Color(0xFFEC4899), Color(0xFFFACC15), Color(0xFF10B981),
+          Color(inkArgb), Color(0xFF38BDF8), Color(0xFFFB7185), Color(0xFFA855F7),
+          Color(0xFFF97316), if (isDarkCardSurface) Color(0xFFF8FAFC) else Color(0xFF1E293B)
         )
-        canvas.drawText("Veil Notes", innerPadX + 26f, footerBaselineY, brandPaint)
       }
-
-      val handle = spec.igHandle.trim()
-      if (handle.isNotEmpty()) {
-        val handlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-          color = mutedArgb
-          textSize = 28f
-          typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.NORMAL)
+      val slotGapPx = (8f * scale).toInt()
+      val count = validDrawings.size.coerceAtMost(2)
+      val slotW = ((contentW - slotGapPx * (count - 1)) / count).coerceAtLeast(100)
+      for (i in 0 until count) {
+        val d = validDrawings[i]
+        val offscreen = ImageBitmap(slotW, drawH, ImageBitmapConfig.Argb8888)
+        CanvasDrawScope().draw(
+          density = Density(scale.coerceAtLeast(1f)),
+          layoutDirection = LayoutDirection.Ltr,
+          canvas = androidx.compose.ui.graphics.Canvas(offscreen),
+          size = Size(slotW.toFloat(), drawH.toFloat())
+        ) {
+          drawFittedThumbnailStrokes(d.strokes, drawPalette, d.aspectRatio, widthScale = 0.50f, isDarkCanvas = isDarkCardSurface)
         }
-        val hw = handlePaint.measureText(handle)
-        canvas.drawText(handle, widthPx - innerPadX - hw, footerBaselineY, handlePaint)
+        val androidDrawingBmp = offscreen.asAndroidBitmap()
+        canvas.drawBitmap(androidDrawingBmp, contentLeft + i * (slotW + slotGapPx), y, null)
+        androidDrawingBmp.recycle()
       }
     }
+
+    if (hasBottomFooter) {
+      if (spec.frameStyle == ShareCardFrameStyle.CLASSIC_INSET) {
+        val divY = drawRect.bottom - innerPadBottom - (if (bottomStackCenter) 39f else 24f) * scale
+        canvas.drawLine(
+          contentLeft, divY, contentRight, divY,
+          Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = ColorUtils.setAlphaComponent(inkArgb, 32)
+            strokeWidth = (0.8f * scale).coerceAtLeast(1.5f)
+          }
+        )
+      }
+      val baselineY = drawRect.bottom - innerPadBottom - 3f * scale
+      drawBottomFooterContent(
+        canvas = canvas,
+        contentLeft = contentLeft,
+        contentRight = contentRight,
+        baselineY = baselineY,
+        scale = scale,
+        showVeilBranding = spec.showVeilBranding,
+        handle = if (hasBottomHandle) handle else "",
+        handlePosition = spec.handlePosition,
+        handleSize = spec.handleSize,
+        inkArgb = inkArgb,
+        mutedArgb = mutedArgb,
+        accentArgb = accentArgb
+      )
+    }
+
+    if (isTilted) canvas.restore()
 
     val outDir = File(context.cacheDir, "share_cards").apply { mkdirs() }
     val outFile = File(outDir, "veil_card_${System.currentTimeMillis()}.png")
-    FileOutputStream(outFile).use { fos ->
-      bitmap.compress(Bitmap.CompressFormat.PNG, 96, fos)
-    }
+    FileOutputStream(outFile).use { bitmap.compress(Bitmap.CompressFormat.PNG, 96, it) }
     bitmap.recycle()
     outFile
   }.getOrNull()
 
-  private fun drawOriginalPatternOnCanvas(
-    canvas: Canvas,
-    rect: RectF,
-    pattern: String,
-    inkArgb: Int
-  ) {
-    val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-      color = ColorUtils.setAlphaComponent(inkArgb, 32)
-      style = Paint.Style.STROKE
-      strokeWidth = 2.8f
-      strokeCap = Paint.Cap.ROUND
+  private fun buildHandlePaint(handleSize: ShareCardHandleSize, scale: Float, mutedArgb: Int): Paint =
+    Paint(Paint.ANTI_ALIAS_FLAG).apply {
+      color = mutedArgb
+      textSize = (if (handleSize == ShareCardHandleSize.COMPACT) 9.8f else 11.5f) * scale
+      typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.NORMAL)
     }
-    when (pattern.lowercase()) {
-      "dots" -> {
-        paint.style = Paint.Style.FILL
-        var y = rect.top + 48f
-        while (y < rect.bottom) {
-          var x = rect.left + 48f
-          while (x < rect.right) {
-            canvas.drawCircle(x, y, 3.2f, paint)
-            x += 56f
-          }
-          y += 56f
-        }
+
+  private fun drawBottomFooterContent(
+    canvas: Canvas,
+    contentLeft: Float,
+    contentRight: Float,
+    baselineY: Float,
+    scale: Float,
+    showVeilBranding: Boolean,
+    handle: String,
+    handlePosition: ShareCardHandlePosition,
+    handleSize: ShareCardHandleSize,
+    inkArgb: Int,
+    mutedArgb: Int,
+    accentArgb: Int
+  ) {
+    val brandPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+      color = inkArgb
+      textSize = 11.5f * scale
+      typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+    }
+    val dotPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = accentArgb }
+    val handlePaint = buildHandlePaint(handleSize, scale, mutedArgb)
+
+    fun drawBrandAt(startX: Float, y: Float) {
+      canvas.drawCircle(startX + 3f * scale, y - 3.5f * scale, 2.8f * scale, dotPaint)
+      canvas.drawText("Veil Notes", startX + 9.5f * scale, y, brandPaint)
+    }
+
+    val brandTotalW = 9.5f * scale + brandPaint.measureText("Veil Notes")
+    val hw = if (handle.isNotEmpty()) handlePaint.measureText(handle) else 0f
+    val centerX = (contentLeft + contentRight) * 0.5f
+
+    if (showVeilBranding && handle.isNotEmpty() && handlePosition == ShareCardHandlePosition.BOTTOM_CENTER) {
+      val brandY = baselineY - 15f * scale
+      drawBrandAt(centerX - brandTotalW * 0.5f, brandY)
+      canvas.drawText(handle, centerX - hw * 0.5f, baselineY, handlePaint)
+      return
+    }
+
+    if (showVeilBranding) {
+      val bx = if (handlePosition == ShareCardHandlePosition.BOTTOM_LEFT && handle.isNotEmpty()) {
+        contentRight - brandTotalW
+      } else {
+        contentLeft
       }
-      "grid" -> {
-        var x = rect.left + 60f
-        while (x < rect.right) {
-          canvas.drawLine(x, rect.top, x, rect.bottom, paint)
-          x += 60f
-        }
-        var y = rect.top + 60f
-        while (y < rect.bottom) {
-          canvas.drawLine(rect.left, y, rect.right, y, paint)
-          y += 60f
-        }
+      drawBrandAt(bx, baselineY)
+    }
+
+    if (handle.isNotEmpty()) {
+      val hx = when (handlePosition) {
+        ShareCardHandlePosition.BOTTOM_LEFT -> contentLeft
+        ShareCardHandlePosition.BOTTOM_CENTER -> centerX - hw * 0.5f
+        else -> contentRight - hw
       }
-      "lines" -> {
-        var y = rect.top + 72f
-        while (y < rect.bottom) {
-          canvas.drawLine(rect.left, y, rect.right, y, paint)
-          y += 72f
-        }
-      }
-      "waves" -> {
-        var baseY = rect.top + 96f
-        while (baseY < rect.bottom + 80f) {
-          val p = Path()
-          var x = rect.left
-          while (x <= rect.right + 24f) {
-            val y = baseY + (sin(((x - rect.left) / 160f) * PI).toFloat() * 14f)
-            if (x == rect.left) p.moveTo(x, y) else p.lineTo(x, y)
-            x += 24f
-          }
-          canvas.drawPath(p, paint)
-          baseY += 98f
-        }
-      }
-      "hearts" -> {
-        val cx = rect.right - 170f
-        val cy = rect.bottom - 175f
-        val s = 128f
-        val heart = Path().apply {
-          moveTo(cx, cy + s * 0.65f)
-          cubicTo(cx - s * 1.05f, cy + s * 0.05f, cx - s * 0.95f, cy - s * 0.85f, cx, cy - s * 0.22f)
-          cubicTo(cx + s * 0.95f, cy - s * 0.85f, cx + s * 1.05f, cy + s * 0.05f, cx, cy + s * 0.65f)
-          close()
-        }
-        canvas.drawPath(heart, paint)
-      }
-      "stars", "sparkles" -> {
-        listOf(
-          Triple(rect.right - 150f, rect.bottom - 175f, 78f),
-          Triple(rect.right - 270f, rect.bottom - 115f, 40f),
-          Triple(rect.right - 92f, rect.bottom - 295f, 34f)
-        ).forEach { (cx, cy, r) ->
-          val star = Path().apply {
-            moveTo(cx, cy - r)
-            quadTo(cx + r * 0.12f, cy - r * 0.12f, cx + r, cy)
-            quadTo(cx + r * 0.12f, cy + r * 0.12f, cx, cy + r)
-            quadTo(cx - r * 0.12f, cy + r * 0.12f, cx - r, cy)
-            quadTo(cx - r * 0.12f, cy - r * 0.12f, cx, cy - r)
-            close()
-          }
-          canvas.drawPath(star, paint)
-        }
-      }
-      else -> {
-        val cx = rect.right - 115f
-        val cy = rect.bottom - 140f
-        val r = 215f
-        for (i in 0 until 7) {
-          val angle = (i * (2.0 * PI / 7.0)).toFloat()
-          canvas.drawCircle(cx + cos(angle) * r * 0.52f, cy + sin(angle) * r * 0.52f, r * 0.34f, paint)
-        }
-        canvas.drawCircle(cx, cy, r * 0.16f, paint)
-      }
+      canvas.drawText(handle, hx, baselineY, handlePaint)
     }
   }
 }

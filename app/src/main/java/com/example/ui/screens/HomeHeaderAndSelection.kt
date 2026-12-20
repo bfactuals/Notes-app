@@ -23,6 +23,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -58,6 +59,8 @@ import androidx.core.content.ContextCompat
 import com.example.data.NoteEntity
 import com.example.data.NoteExtrasCodec
 import com.example.data.NoteImageHelper
+import com.example.data.hasNoteScreenshotProtection
+import com.example.data.isReceivedProtectedNote
 import com.example.ui.components.HomeSelectionTopBar
 import com.example.ui.components.LabelManagerDialog
 import com.example.ui.components.NoteColorAndPatternPickerContent
@@ -114,10 +117,11 @@ fun HomeTopHeader(
   AnimatedContent(
     targetState = inSelectionMode,
     transitionSpec = {
-      fadeIn(tween(if (reduceMotion) 0 else 160)) togetherWith fadeOut(tween(if (reduceMotion) 0 else 120))
+      fadeIn(tween(if (reduceMotion) 0 else 180)) togetherWith fadeOut(tween(if (reduceMotion) 0 else 180))
     },
     modifier = Modifier
       .fillMaxWidth()
+      .statusBarsPadding()
       .padding(start = 16.dp, end = 16.dp, top = effectiveTopPadding, bottom = 10.dp),
     label = "home_top_header_switch"
   ) { selecting ->
@@ -125,11 +129,15 @@ fun HomeTopHeader(
       val visibleIds = allVisibleNotes.map { it.id }
       val allSelected = visibleIds.isNotEmpty() && visibleIds.all { selectedIds.contains(it) }
       val allPinned = selectedNotes.isNotEmpty() && selectedNotes.all { it.isPinned }
+      val hasReceivedProtectedSelected = selectedNotes.any { note ->
+        com.example.data.isReceivedProtectedNote(note, NoteExtrasCodec.decode(note.checklistJson))
+      }
       HomeSelectionTopBar(
         selectedCount = selectedIds.size,
         allPinned = allPinned,
         allSelected = allSelected,
-        enableSharing = enableSharing,
+        enableSharing = enableSharing && !hasReceivedProtectedSelected,
+        isReceivedProtectedOnly = hasReceivedProtectedSelected,
         onClearSelection = onClearSelection,
         onTogglePin = { onTogglePin(!allPinned) },
         onOpenColorPicker = onOpenColorPicker,
@@ -449,7 +457,11 @@ fun handleSelectionCopyText(
   if (notes.isEmpty()) return
   val text = NoteImageHelper.formatNotesPlainText(notes)
   if (text.isNotBlank()) {
-    NoteImageHelper.copyTextToClipboard(context, "Veil Notes", text)
+    val hasProtected = notes.any { note ->
+      val extras = NoteExtrasCodec.decode(note.checklistJson)
+      note.isHidden || extras.isBiometricLocked || isReceivedProtectedNote(note, extras) || hasNoteScreenshotProtection(extras)
+    }
+    NoteImageHelper.copyTextToClipboard(context, "Veil Notes", text, isSensitive = hasProtected)
     onShowToast("Copied to clipboard")
   } else {
     onShowToast("Selected notes have no text")

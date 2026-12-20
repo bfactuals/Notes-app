@@ -20,6 +20,7 @@ import com.example.data.NoteVersionSnapshot
 import com.example.ui.NoteShareSheet
 import com.example.ui.components.ExistingImageCropDialog
 import com.example.ui.components.FullScreenDrawingViewer
+import com.example.ui.components.FullScreenImageLightbox
 import com.example.ui.components.FullScreenImageViewer
 import com.example.ui.components.ImagePreviewCropScreen
 import com.example.ui.components.LabelManagerDialog
@@ -30,6 +31,7 @@ import com.example.ui.components.OcrTextViewSheet
 import com.example.ui.components.ReminderPickerDialog
 import com.example.ui.components.SongPickerScreen
 import com.example.ui.components.VeilIcons
+import com.example.ui.components.VeilProIcons
 import com.example.ui.components.VersionHistoryDialog
 import com.example.ui.theme.VeilThemeTokens
 import com.example.viewmodel.*
@@ -53,7 +55,8 @@ fun triggerOfflineOcrExtraction(
     state.isRunningOcr = false
     res.onSuccess { extracted ->
       if (extracted.isNotBlank()) {
-        NoteImageHelper.copyTextToClipboard(context, "Extracted Text", extracted)
+        val isSensitive = state.isHidden || state.isBiometricLocked || state.hasScreenshotProtection || state.isReceivedProtected
+        NoteImageHelper.copyTextToClipboard(context, "Extracted Text", extracted, isSensitive = isSensitive)
         state.extractedOcrText = extracted
         snackbarHostState.showSnackbar("Text copied")
       } else {
@@ -91,13 +94,15 @@ fun NoteEditorDialogsHandler(
   var isInsertingPreviewImages by remember { mutableStateOf(false) }
   var isSavingExistingCrop by remember { mutableStateOf(false) }
 
+  val blockForwardOrCopy = state.isViewOnce || state.isReceivedProtected
+  val isProtectedEditor = state.isHidden || state.isBiometricLocked || state.hasScreenshotProtection || state.isReceivedProtected
   NoteEditorDialogsHandler(
-    showReminderDialog = state.showReminderDialog,
+    showReminderDialog = state.showReminderDialog && !blockForwardOrCopy,
     currentReminderTime = state.reminderTime,
     onDismissReminder = { state.showReminderDialog = false },
     onSetReminder = { ts -> state.showReminderDialog = false; mediaController.applyReminderWithPermission(ts) },
     onClearReminder = { state.reminderTime = 0L; state.showReminderDialog = false },
-    showLabelDialog = state.showLabelDialog,
+    showLabelDialog = state.showLabelDialog && !blockForwardOrCopy,
     allLabels = allLabels,
     assignedLabels = state.assignedLabels,
     onToggleLabel = { lbl ->
@@ -107,7 +112,7 @@ fun NoteEditorDialogsHandler(
     },
     onCreateLabel = { newLbl -> viewModel.addGlobalLabel(newLbl); state.assignedLabels = state.assignedLabels + newLbl },
     onDismissLabel = { state.showLabelDialog = false },
-    showVersionHistoryDialog = state.showVersionHistoryDialog,
+    showVersionHistoryDialog = state.showVersionHistoryDialog && !blockForwardOrCopy,
     currentTitle = state.title,
     currentContent = state.combinedBodyText(),
     versionHistory = state.versionHistory,
@@ -120,17 +125,20 @@ fun NoteEditorDialogsHandler(
     onDismissVersionHistory = { state.showVersionHistoryDialog = false },
     viewingImageIndex = state.viewingImageIndex,
     imagePaths = state.imagePaths,
-    enableSharing = enableSharing && !state.isViewOnce,
-    ocrEnabled = ocrEnabled && !state.isViewOnce,
-    autoStartOcr = state.viewingImageAutoOcr,
-    allowDelete = !state.isViewOnce,
+    enableSharing = enableSharing && !blockForwardOrCopy,
+    ocrEnabled = ocrEnabled && !blockForwardOrCopy,
+    autoStartOcr = state.viewingImageAutoOcr && !blockForwardOrCopy,
+    allowDelete = !blockForwardOrCopy,
+    allowCopyImage = !blockForwardOrCopy,
+    protectScreenshots = isProtectedEditor,
     isRunningOcr = state.isRunningOcr,
     onDismissImageViewer = {
       state.viewingImageIndex = null
       state.viewingImageAutoOcr = false
     },
     onCopyOcrText = { text ->
-      NoteImageHelper.copyTextToClipboard(context, "Extracted Text", text)
+      val isSensitive = state.isHidden || state.isBiometricLocked || state.hasScreenshotProtection || state.isReceivedProtected
+      NoteImageHelper.copyTextToClipboard(context, "Extracted Text", text, isSensitive = isSensitive)
       scope.launch { snackbarHostState.showSnackbar("Extracted text copied.") }
     },
     onInsertOcrText = { text ->
@@ -238,22 +246,21 @@ fun NoteEditorDialogsHandler(
   // Clean Image '⋮' Menu Sheet
   val menuImgPath = state.menuImagePath
   if (menuImgPath != null && !state.isViewOnce) {
-    val imgIndex = state.imagePaths.indexOf(menuImgPath).coerceAtLeast(0)
     val imageMenuItems = buildList {
-      add(
-        MediaMenuActionItem(
-          label = "Full Screen",
-          testTag = "image_menu_fullscreen",
-          icon = { tint -> VeilIcons.ImageOutline(tint = tint, size = 19.dp) },
-          onClick = {
-            state.selectedImagePath = null
-            state.isCropPanActive = false
-            state.viewingImageAutoOcr = false
-            state.viewingImageIndex = imgIndex
-          }
+      if (!blockForwardOrCopy && !state.isReadOnlyMode) {
+        add(
+          MediaMenuActionItem(
+            label = "Pan",
+            testTag = "image_menu_pan",
+            icon = { tint -> VeilProIcons.PanArrows(tint = tint, size = 19.dp) },
+            onClick = {
+              state.selectedImagePath = menuImgPath
+              state.isCropPanActive = true
+            }
+          )
         )
-      )
-      if (ocrEnabled) {
+      }
+      if (ocrEnabled && !blockForwardOrCopy) {
         add(
           MediaMenuActionItem(
             label = "Copy Text",
@@ -273,41 +280,43 @@ fun NoteEditorDialogsHandler(
           )
         )
       }
-      add(
-        MediaMenuActionItem(
-          label = "Crop",
-          testTag = "image_menu_crop",
-          icon = { tint -> VeilIcons.GridOutline(tint = tint, size = 19.dp) },
-          onClick = {
-            state.selectedImagePath = null
-            state.isCropPanActive = false
-            state.croppingExistingImagePath = menuImgPath
-          }
-        )
-      )
-      if (enableSharing) {
+      if (!blockForwardOrCopy) {
         add(
           MediaMenuActionItem(
-            label = "Share",
-            testTag = "image_menu_share",
-            icon = { tint -> VeilIcons.ShareOutline(tint = tint, size = 19.dp) },
-            onClick = { NoteImageHelper.shareImage(context, menuImgPath) }
+            label = "Crop",
+            testTag = "image_menu_crop",
+            icon = { tint -> VeilIcons.GridOutline(tint = tint, size = 19.dp) },
+            onClick = {
+              state.selectedImagePath = null
+              state.isCropPanActive = false
+              state.croppingExistingImagePath = menuImgPath
+            }
+          )
+        )
+        if (enableSharing) {
+          add(
+            MediaMenuActionItem(
+              label = "Share",
+              testTag = "image_menu_share",
+              icon = { tint -> VeilIcons.ShareOutline(tint = tint, size = 19.dp) },
+              onClick = { NoteImageHelper.shareImage(context, menuImgPath) }
+            )
+          )
+        }
+        add(
+          MediaMenuActionItem(
+            label = "Delete",
+            isDestructive = true,
+            testTag = "image_menu_delete",
+            icon = { tint -> VeilIcons.Trash(tint = tint, size = 19.dp) },
+            onClick = {
+              state.deleteImageByPath(menuImgPath)
+              NoteImageHelper.deleteImageFile(menuImgPath)
+              scope.launch { snackbarHostState.showSnackbar("Image deleted.") }
+            }
           )
         )
       }
-      add(
-        MediaMenuActionItem(
-          label = "Delete",
-          isDestructive = true,
-          testTag = "image_menu_delete",
-          icon = { tint -> VeilIcons.Trash(tint = tint, size = 19.dp) },
-          onClick = {
-            state.deleteImageByPath(menuImgPath)
-            NoteImageHelper.deleteImageFile(menuImgPath)
-            scope.launch { snackbarHostState.showSnackbar("Image deleted.") }
-          }
-        )
-      )
     }
     NoteMediaMenuSheet(
       title = "Photo",
@@ -365,7 +374,7 @@ fun NoteEditorDialogsHandler(
             }
           )
         )
-        if (ocrEnabled) {
+        if (ocrEnabled && !blockForwardOrCopy) {
           add(
             MediaMenuActionItem(
               label = "Copy Text",
@@ -375,49 +384,51 @@ fun NoteEditorDialogsHandler(
             )
           )
         }
-        add(
-          MediaMenuActionItem(
-            label = if (drawBlock.isFrameless) "Framed" else "Frameless",
-            testTag = "draw_menu_frameless",
-            icon = { tint -> VeilIcons.GridOutline(tint = tint, size = 19.dp) },
-            onClick = {
-              state.toggleDrawBlockFrameless(menuDrawId)
-            }
+        if (!blockForwardOrCopy) {
+          add(
+            MediaMenuActionItem(
+              label = if (drawBlock.isFrameless) "Framed" else "Frameless",
+              testTag = "draw_menu_frameless",
+              icon = { tint -> VeilIcons.GridOutline(tint = tint, size = 19.dp) },
+              onClick = {
+                state.toggleDrawBlockFrameless(menuDrawId)
+              }
+            )
           )
-        )
-        add(
-          MediaMenuActionItem(
-            label = "Edit",
-            testTag = "draw_menu_edit",
-            icon = { tint -> VeilIcons.FountainPen(tint = tint, size = 19.dp) },
-            onClick = {
-              state.selectedImagePath = null
-              state.selectedDrawBlockId = null
-              state.isCropPanActive = false
-              state.activePanel = ActiveEditorPanel.NONE
-              state.showFormatBar = false
-              state.isAnnotatingOverNote = false
-              state.isResizeMode = false
-              state.activeResizeDrawBlockId = null
-              state.activeDrawBlockId = menuDrawId
-              state.isInlineDrawActive = true
-              state.showInlineBrushPopover = false
-              state.showInlineStampPicker = false
-            }
+          add(
+            MediaMenuActionItem(
+              label = "Edit",
+              testTag = "draw_menu_edit",
+              icon = { tint -> VeilIcons.FountainPen(tint = tint, size = 19.dp) },
+              onClick = {
+                state.selectedImagePath = null
+                state.selectedDrawBlockId = null
+                state.isCropPanActive = false
+                state.activePanel = ActiveEditorPanel.NONE
+                state.showFormatBar = false
+                state.isAnnotatingOverNote = false
+                state.isResizeMode = false
+                state.activeResizeDrawBlockId = null
+                state.activeDrawBlockId = menuDrawId
+                state.isInlineDrawActive = true
+                state.showInlineBrushPopover = false
+                state.showInlineStampPicker = false
+              }
+            )
           )
-        )
-        add(
-          MediaMenuActionItem(
-            label = "Delete",
-            isDestructive = true,
-            testTag = "draw_menu_delete",
-            icon = { tint -> VeilIcons.Trash(tint = tint, size = 19.dp) },
-            onClick = {
-              state.deleteDrawBlock(menuDrawId)
-              scope.launch { snackbarHostState.showSnackbar("Drawing deleted.") }
-            }
+          add(
+            MediaMenuActionItem(
+              label = "Delete",
+              isDestructive = true,
+              testTag = "draw_menu_delete",
+              icon = { tint -> VeilIcons.Trash(tint = tint, size = 19.dp) },
+              onClick = {
+                state.deleteDrawBlock(menuDrawId)
+                scope.launch { snackbarHostState.showSnackbar("Drawing deleted.") }
+              }
+            )
           )
-        )
+        }
       }
       NoteMediaMenuSheet(
         title = "Drawing",
@@ -448,10 +459,11 @@ fun NoteEditorDialogsHandler(
         strokes = viewingBlock.strokes,
         sourceAspectRatio = drawAspect,
         canvasBgColor = surfaceBgColor,
-        ocrEnabled = ocrEnabled && !state.isViewOnce,
+        ocrEnabled = ocrEnabled && !blockForwardOrCopy,
         isRunningOcr = state.isRunningOcr,
+        allowEdit = !blockForwardOrCopy,
         onCopyText = {
-          if (state.isViewOnce) return@FullScreenDrawingViewer
+          if (blockForwardOrCopy) return@FullScreenDrawingViewer
           if (!state.isRunningOcr) {
             state.isRunningOcr = true
             scope.launch {
@@ -474,7 +486,7 @@ fun NoteEditorDialogsHandler(
           }
         },
         onEdit = {
-          if (state.isViewOnce) {
+          if (blockForwardOrCopy) {
             state.viewingFullScreenDrawBlockId = null
             return@FullScreenDrawingViewer
           }
@@ -506,10 +518,12 @@ fun NoteEditorDialogsHandler(
     FullScreenImageViewer(
       imagePaths = listOf(tempDrawPath),
       initialIndex = 0,
-      enableSharing = enableSharing,
-      ocrEnabled = ocrEnabled,
-      autoStartOcr = state.viewingImageAutoOcr,
+      enableSharing = enableSharing && !blockForwardOrCopy,
+      ocrEnabled = ocrEnabled && !blockForwardOrCopy,
+      autoStartOcr = state.viewingImageAutoOcr && !blockForwardOrCopy,
       allowDelete = false,
+      allowCopyImage = !blockForwardOrCopy,
+      protectScreenshots = isProtectedEditor,
       isRunningOcr = state.isRunningOcr,
       customOcrExtractor = viewingDrawBlock?.let { db ->
         {
@@ -525,7 +539,8 @@ fun NoteEditorDialogsHandler(
         runCatching { File(tempDrawPath).delete() }
       },
       onCopyOcrText = { text ->
-        NoteImageHelper.copyTextToClipboard(context, "Extracted Text", text)
+        val isSensitive = state.isHidden || state.isBiometricLocked || state.hasScreenshotProtection || state.isReceivedProtected
+        NoteImageHelper.copyTextToClipboard(context, "Extracted Text", text, isSensitive = isSensitive)
         scope.launch { snackbarHostState.showSnackbar("Extracted text copied.") }
       },
       onInsertOcrText = { text ->
@@ -555,7 +570,8 @@ fun NoteEditorDialogsHandler(
       contentColor = contentInkColor,
       fieldBgColor = surfaceBgColor,
       onCopy = { text ->
-        NoteImageHelper.copyTextToClipboard(context, "Extracted Text", text)
+        val isSensitive = state.isHidden || state.isBiometricLocked || state.hasScreenshotProtection || state.isReceivedProtected
+        NoteImageHelper.copyTextToClipboard(context, "Extracted Text", text, isSensitive = isSensitive)
         state.extractedOcrText = null
         scope.launch { snackbarHostState.showSnackbar("Extracted text copied.") }
       },
@@ -572,7 +588,7 @@ fun NoteEditorDialogsHandler(
     )
   }
 
-  val snapshotForShare = if (state.showShareSheet || state.showShareCardScreen) {
+  val snapshotForShare = if (!blockForwardOrCopy && (state.showShareSheet || state.showShareCardScreen)) {
     NoteEntity(
       id = state.effectiveNoteId,
       title = state.title,
@@ -591,12 +607,20 @@ fun NoteEditorDialogsHandler(
     )
   } else null
 
-  if (state.showShareSheet && snapshotForShare != null) {
+  val savedSigStrokes by viewModel.savedSignatureStrokes.collectAsState()
+  if (!blockForwardOrCopy && state.showShareSheet && snapshotForShare != null) {
     NoteShareSheet(
       note = snapshotForShare,
       appDownloadUrl = appDownloadUrl,
       imageCardShareEnabled = imageCardShareEnabled,
       qrScannerEnabled = qrScannerEnabled,
+      allowSign = !state.isReceivedNote && !state.isReadOnlyMode && !state.isReceivedProtected && !state.isViewOnce,
+      savedSignatureStrokes = savedSigStrokes,
+      onSavePersonalSignature = { strokes -> viewModel.setSavedSignatureStrokes(strokes) },
+      onSignNoteBeforeShare = { strokes ->
+        state.applySignature(strokes)
+        snapshotForShare.copy(checklistJson = state.buildExtrasJson())
+      },
       onOpenShareCard = {
         state.shareCardSelectedText = null
         state.showShareCardScreen = true
@@ -606,12 +630,41 @@ fun NoteEditorDialogsHandler(
     )
   }
 
-  if (state.showShareCardScreen && snapshotForShare != null) {
+  if (!state.isReceivedNote && !state.isReadOnlyMode && !state.isReceivedProtected && state.showSignatureSheet) {
+    com.example.ui.components.SignatureSheet(
+      savedSignatureStrokes = savedSigStrokes,
+      onSavePersonalSignature = { strokes -> viewModel.setSavedSignatureStrokes(strokes) },
+      onConfirmSign = { strokes ->
+        state.applySignature(strokes)
+        state.showSignatureSheet = false
+        scope.launch { snackbarHostState.showSnackbar("Signed") }
+      },
+      onDismiss = { state.showSignatureSheet = false }
+    )
+  }
+
+  val activeSignature = state.signature
+  if (state.showSignatureDiffDialog && activeSignature != null) {
+    val canResign = !state.isReceivedNote && !state.isReadOnlyMode && !state.isReceivedProtected && !state.isViewOnce
+    com.example.ui.components.SignatureDiffDialog(
+      signature = activeSignature,
+      currentTitle = state.title,
+      currentContent = state.combinedBodyText(),
+      canResign = canResign,
+      onResign = { state.showSignatureSheet = true },
+      onDismiss = { state.showSignatureDiffDialog = false }
+    )
+  }
+
+  if (!blockForwardOrCopy && state.showShareCardScreen && snapshotForShare != null) {
     val savedIgHandle by viewModel.shareCardIgHandle.collectAsState()
     val remoteCfg by viewModel.remoteConfig.collectAsState()
     ShareCardScreen(
       note = snapshotForShare,
       selectedPassage = state.shareCardSelectedText,
+      noteBgColor = screenBgColor,
+      noteInkColor = contentInkColor,
+      noteMutedColor = mutedInkColor,
       savedIgHandle = savedIgHandle,
       remoteInstagramUrl = remoteCfg.socialLinks.instagram,
       onSaveIgHandle = { handle -> viewModel.setShareCardIgHandle(handle) },
@@ -623,7 +676,7 @@ fun NoteEditorDialogsHandler(
     )
   }
 
-  if (state.showSongPickerScreen) {
+  if (!blockForwardOrCopy && state.showSongPickerScreen) {
     SongPickerScreen(
       screenBg = screenBgColor,
       tonalSurfaceColor = surfaceBgColor,
@@ -650,7 +703,7 @@ fun NoteEditorDialogsHandler(
     )
   }
 
-  if (state.showMusicPickerScreen || state.showAmbientMusicSheet) {
+  if (!blockForwardOrCopy && (state.showMusicPickerScreen || state.showAmbientMusicSheet)) {
     MusicPickerScreen(
       screenBg = screenBgColor,
       tonalSurfaceColor = surfaceBgColor,
@@ -724,7 +777,7 @@ fun NoteEditorDialogsHandler(
               isMusic -> state.showMusicPickerScreen = true
               else -> state.insertCodeBlockSmart()
             }
-            scope.launch { snackbarHostState.showSnackbar("Pro Unlocked · Early Supporter") }
+            scope.launch { snackbarHostState.showSnackbar("Pro Unlocked") }
           }
           ok
         },
@@ -814,6 +867,18 @@ fun NoteEditorDialogsHandler(
       }
     )
   }
+
+  state.viewingScratchImagePath?.let { scratchImgPath ->
+    FullScreenImageLightbox(
+      imagePaths = listOf(scratchImgPath),
+      initialIndex = 0,
+      protectScreenshots = state.viewingScratchImageProtected || isProtectedEditor,
+      onDismiss = {
+        state.viewingScratchImagePath = null
+        state.viewingScratchImageProtected = false
+      }
+    )
+  }
 }
 
 @Composable
@@ -841,6 +906,8 @@ fun NoteEditorDialogsHandler(
   ocrEnabled: Boolean = true,
   autoStartOcr: Boolean = false,
   allowDelete: Boolean = true,
+  allowCopyImage: Boolean = true,
+  protectScreenshots: Boolean = false,
   isRunningOcr: Boolean,
   onDismissImageViewer: () -> Unit,
   onCopyOcrText: (String) -> Unit,
@@ -888,20 +955,11 @@ fun NoteEditorDialogsHandler(
   }
 
   viewingImageIndex?.let { idx ->
-    FullScreenImageViewer(
+    FullScreenImageLightbox(
       imagePaths = imagePaths,
       initialIndex = idx,
-      enableSharing = enableSharing,
-      ocrEnabled = ocrEnabled,
-      autoStartOcr = autoStartOcr,
-      allowDelete = allowDelete,
-      isRunningOcr = isRunningOcr,
-      onDismiss = onDismissImageViewer,
-      onCopyOcrText = onCopyOcrText,
-      onInsertOcrText = onInsertOcrText,
-      onCopyImage = onCopyImage,
-      onShareImage = onShareImage,
-      onDeleteImage = onDeleteImage
+      protectScreenshots = protectScreenshots,
+      onDismiss = onDismissImageViewer
     )
   }
 }

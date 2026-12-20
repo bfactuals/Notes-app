@@ -51,9 +51,6 @@ fun ProFeaturesScreen(
     )
   }
 
-  val statusBarTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
-  val effectiveTopPadding = if (statusBarTop > 44.dp) statusBarTop + 12.dp else 56.dp
-
   Scaffold(
     containerColor = colors.bg
   ) { innerPadding ->
@@ -66,7 +63,8 @@ fun ProFeaturesScreen(
       Row(
         modifier = Modifier
           .fillMaxWidth()
-          .padding(start = 12.dp, end = 16.dp, top = effectiveTopPadding, bottom = 12.dp),
+          .statusBarsPadding()
+          .padding(start = 12.dp, end = 16.dp, top = 12.dp, bottom = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp)
       ) {
@@ -99,7 +97,7 @@ fun ProFeaturesScreen(
             .testTag("pro_status_badge")
         ) {
           Text(
-            text = if (proGiftClaimed) "Pro Unlocked · Early Supporter" else "Enter Promo Code",
+            text = if (proGiftClaimed) "Pro Unlocked" else "Enter Promo Code",
             style = VeilThemeTokens.labelChipStyle.copy(
               fontSize = 10.5.sp,
               fontWeight = FontWeight.Bold,

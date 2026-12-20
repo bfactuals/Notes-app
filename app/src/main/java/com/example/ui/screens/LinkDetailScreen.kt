@@ -1,8 +1,5 @@
 package com.example.ui.screens
 
-import android.content.ClipData
-import android.content.ClipboardManager
-import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import androidx.activity.compose.BackHandler
@@ -19,8 +16,6 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -29,7 +24,7 @@ import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -72,12 +67,16 @@ import androidx.compose.ui.unit.sp
 import com.example.data.LinkPlatform
 import com.example.data.NoteEntity
 import com.example.data.NoteExtrasCodec
+import com.example.data.NoteImageHelper
 import com.example.data.PinnedLinkConfig
 import com.example.data.SmartLinkUtils
+import com.example.data.hasNoteScreenshotProtection
+import com.example.data.isReceivedProtectedNote
 import com.example.data.toSavedLinkData
 import com.example.ui.components.ArchiveUndoToast
 import com.example.ui.components.LinkPlatformIcons
 import com.example.ui.components.VeilIcons
+import com.example.ui.components.applyAntiOverlayProtection
 import com.example.ui.components.formatReminderChip
 import com.example.ui.components.formatVersionTimestamp
 import com.example.ui.components.isReminderPast
@@ -116,8 +115,13 @@ fun LinkDetailScreen(
   var personalNote by remember { mutableStateOf("") }
   var isPinned by remember { mutableStateOf(false) }
   var isHidden by remember { mutableStateOf(false) }
+  var isReceivedNote by remember { mutableStateOf(false) }
+  var receivedAtMs by remember { mutableStateOf(0L) }
+  var isReceivedProtected by remember { mutableStateOf(false) }
+  var hasScreenshotProtection by remember { mutableStateOf(false) }
   var reminderTime by remember { mutableStateOf(0L) }
   var updatedAt by remember { mutableStateOf(0L) }
+  val allowScreenshotsInVault by viewModel.allowScreenshotsInVault.collectAsState()
 
   var isLoaded by remember { mutableStateOf(false) }
   var skipAutoSave by remember { mutableStateOf(false) }
@@ -158,6 +162,10 @@ fun LinkDetailScreen(
       personalNote = pinnedLink.subtitle
       isPinned = true
       isHidden = false
+      isReceivedNote = false
+      receivedAtMs = 0L
+      isReceivedProtected = false
+      hasScreenshotProtection = false
       reminderTime = 0L
       updatedAt = 0L
       editUrlDraft = pinnedLink.url
@@ -196,6 +204,11 @@ fun LinkDetailScreen(
       if (body.equals(resolvedUrl.trim(), ignoreCase = true)) "" else entity.content
     }
 
+    val receivedFlag = extras.isReceivedNote
+    val resolvedReceivedAt = if (extras.receivedAtMs > 0L) extras.receivedAtMs else entity.createdAt
+    val receivedProtectedFlag = isReceivedProtectedNote(entity, extras)
+    val screenshotProtFlag = hasNoteScreenshotProtection(extras)
+
     loadedNote = entity
     cleanUrl = resolvedUrl
     domain = resolvedDomain
@@ -205,6 +218,11 @@ fun LinkDetailScreen(
     personalNote = initialPersonal
     isPinned = entity.isPinned
     isHidden = entity.isHidden
+    isReceivedNote = receivedFlag
+    receivedAtMs = resolvedReceivedAt
+    isReceivedProtected = receivedProtectedFlag
+    hasScreenshotProtection = screenshotProtFlag
+    if (receivedProtectedFlag) isEditMode = false
     reminderTime = entity.reminderTime
     updatedAt = entity.updatedAt
     editUrlDraft = resolvedUrl
@@ -214,8 +232,19 @@ fun LinkDetailScreen(
     isLoaded = true
   }
 
+  LaunchedEffect(isLoaded, isReceivedNote, isReceivedProtected, isHidden, hasScreenshotProtection, allowScreenshotsInVault) {
+    if (isLoaded) {
+      val secured = when {
+        isRemotePinned -> false
+        isReceivedNote -> isReceivedProtected
+        else -> (isHidden && !allowScreenshotsInVault) || hasScreenshotProtection
+      }
+      viewModel.setEditorFlagSecureOverride(secured)
+    }
+  }
+
   fun persistChanges(force: Boolean = false) {
-    if (isRemotePinned || !isLoaded || skipAutoSave) return
+    if (isRemotePinned || !isLoaded || skipAutoSave || isReceivedProtected) return
     if (!force && !hasDirtyChanges) return
     hasDirtyChanges = false
     viewModel.saveLinkCardDetail(
@@ -230,6 +259,7 @@ fun LinkDetailScreen(
   }
 
   fun commitInlineMetadataEdit() {
+    if (isReceivedProtected) return
     val trimmedUrl = editUrlDraft.trim()
     if (trimmedUrl.isNotEmpty()) {
       val cleaned = SmartLinkUtils.cleanTrackingUrl(trimmedUrl)
@@ -246,12 +276,23 @@ fun LinkDetailScreen(
   }
 
   DisposableEffect(Unit) {
-    onDispose { persistChanges() }
+    onDispose {
+      viewModel.setEditorFlagSecureOverride(null)
+      persistChanges()
+    }
   }
 
   BackHandler {
     persistChanges()
     onBack()
+  }
+
+  val protectedAutoLockTick by viewModel.protectedAutoLockTick.collectAsState()
+  LaunchedEffect(protectedAutoLockTick) {
+    if (protectedAutoLockTick > 0L && isLoaded && !isRemotePinned && (isHidden || hasScreenshotProtection || isReceivedProtected)) {
+      persistChanges()
+      onBack()
+    }
   }
 
   val platformAccent = remember(platform, colors.isDark, colors.accent) {
@@ -262,13 +303,11 @@ fun LinkDetailScreen(
   } else {
     Color(0xFF000000).copy(alpha = 0.08f)
   }
-  val statusBarTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
-  val effectiveTopPadding = if (statusBarTop > 44.dp) statusBarTop + 8.dp else 52.dp
-
   Box(
     modifier = Modifier
       .fillMaxSize()
       .background(colors.bg)
+      .applyAntiOverlayProtection(!isRemotePinned && (isHidden || hasScreenshotProtection || isReceivedProtected))
   ) {
     Column(
       modifier = Modifier
@@ -280,7 +319,8 @@ fun LinkDetailScreen(
       Row(
         modifier = Modifier
           .fillMaxWidth()
-          .padding(top = effectiveTopPadding, start = 10.dp, end = 10.dp, bottom = 8.dp),
+          .statusBarsPadding()
+          .padding(top = 8.dp, start = 10.dp, end = 10.dp, bottom = 8.dp),
         verticalAlignment = Alignment.CenterVertically
       ) {
         Box(
@@ -300,7 +340,7 @@ fun LinkDetailScreen(
 
         Spacer(modifier = Modifier.weight(1f))
 
-        if (!isRemotePinned) {
+        if (!isRemotePinned && !isReceivedProtected) {
           LinkTopActionIcon(
             contentDesc = if (isPinned) "Unpin link" else "Pin link",
             testTag = "link_detail_pin",
@@ -314,27 +354,29 @@ fun LinkDetailScreen(
           }
         }
 
-        LinkTopActionIcon(
-          contentDesc = "Share clean link",
-          testTag = "link_detail_share",
-          onClick = {
-            if (cleanUrl.isNotBlank()) {
-              val shareText = buildString {
-                if (reasonText.isNotBlank()) append(reasonText.trim()).append("\n")
-                append(cleanUrl)
+        if (!isReceivedProtected) {
+          LinkTopActionIcon(
+            contentDesc = "Share clean link",
+            testTag = "link_detail_share",
+            onClick = {
+              if (cleanUrl.isNotBlank()) {
+                val shareText = buildString {
+                  if (reasonText.isNotBlank()) append(reasonText.trim()).append("\n")
+                  append(cleanUrl)
+                }
+                val intent = Intent(Intent.ACTION_SEND).apply {
+                  type = "text/plain"
+                  putExtra(Intent.EXTRA_TEXT, shareText)
+                }
+                runCatching { context.startActivity(Intent.createChooser(intent, "Share link")) }
               }
-              val intent = Intent(Intent.ACTION_SEND).apply {
-                type = "text/plain"
-                putExtra(Intent.EXTRA_TEXT, shareText)
-              }
-              runCatching { context.startActivity(Intent.createChooser(intent, "Share link")) }
             }
+          ) {
+            VeilIcons.ShareOutline(tint = colors.muted, size = 20.dp)
           }
-        ) {
-          VeilIcons.ShareOutline(tint = colors.muted, size = 20.dp)
         }
 
-        if (!isRemotePinned) {
+        if (!isRemotePinned && !isReceivedProtected) {
           LinkTopActionIcon(
             contentDesc = "Archive link",
             testTag = "link_detail_archive",
@@ -475,7 +517,18 @@ fun LinkDetailScreen(
                   maxLines = 1,
                   overflow = TextOverflow.Ellipsis
                 )
-                if (updatedAt > 0L) {
+                if (isReceivedNote && receivedAtMs > 0L) {
+                  val formattedReceived = remember(receivedAtMs) {
+                    java.text.SimpleDateFormat("d MMM yyyy, h:mm a", java.util.Locale.getDefault())
+                      .format(java.util.Date(receivedAtMs))
+                  }
+                  Text(
+                    text = "Received · $formattedReceived",
+                    style = VeilTextStyles.meta.copy(fontSize = 11.5.sp),
+                    color = colors.muted,
+                    modifier = Modifier.testTag("received_timestamp_subtitle")
+                  )
+                } else if (updatedAt > 0L) {
                   Text(
                     text = "Saved ${formatVersionTimestamp(updatedAt)}",
                     style = VeilTextStyles.meta.copy(fontSize = 11.5.sp),
@@ -491,30 +544,38 @@ fun LinkDetailScreen(
               verticalAlignment = Alignment.CenterVertically,
               horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-              val intentChipShape = RoundedCornerShape(12.dp)
-              Row(
-                modifier = Modifier
-                  .height(32.dp)
-                  .clip(intentChipShape)
-                  .background(if (intentTag.isNotBlank()) colors.accentContainer else colors.bg)
-                  .border(
-                    1.dp,
-                    if (intentTag.isNotBlank()) colors.accent.copy(alpha = 0.45f) else cardBorderColor,
-                    intentChipShape
+              if (!isReceivedProtected || intentTag.isNotBlank()) {
+                val intentChipShape = RoundedCornerShape(12.dp)
+                Row(
+                  modifier = Modifier
+                    .height(32.dp)
+                    .clip(intentChipShape)
+                    .background(if (intentTag.isNotBlank()) colors.accentContainer else colors.bg)
+                    .border(
+                      1.dp,
+                      if (intentTag.isNotBlank()) colors.accent.copy(alpha = 0.45f) else cardBorderColor,
+                      intentChipShape
+                    )
+                    .then(
+                      if (!isReceivedProtected) {
+                        Modifier.tactilePress(scaleDown = 0.94f, hapticOnClick = true, role = Role.Button) {
+                          showIntentPicker = !showIntentPicker
+                        }
+                      } else {
+                        Modifier
+                      }
+                    )
+                    .padding(horizontal = 11.dp)
+                    .testTag("link_detail_intent_chip"),
+                  verticalAlignment = Alignment.CenterVertically,
+                  horizontalArrangement = Arrangement.spacedBy(5.dp)
+                ) {
+                  Text(
+                    text = if (intentTag.isNotBlank()) intentTag else "Add Intent",
+                    style = VeilTextStyles.labelChip.copy(fontSize = 12.sp, fontWeight = FontWeight.SemiBold),
+                    color = if (intentTag.isNotBlank()) colors.onAccentContainer else colors.muted
                   )
-                  .tactilePress(scaleDown = 0.94f, hapticOnClick = true, role = Role.Button) {
-                    showIntentPicker = !showIntentPicker
-                  }
-                  .padding(horizontal = 11.dp)
-                  .testTag("link_detail_intent_chip"),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(5.dp)
-              ) {
-                Text(
-                  text = if (intentTag.isNotBlank()) intentTag else "Add Intent",
-                  style = VeilTextStyles.labelChip.copy(fontSize = 12.sp, fontWeight = FontWeight.SemiBold),
-                  color = if (intentTag.isNotBlank()) colors.onAccentContainer else colors.muted
-                )
+                }
               }
 
               val reminderLabel = formatReminderChip(reminderTime)
@@ -542,7 +603,7 @@ fun LinkDetailScreen(
               }
             }
 
-            AnimatedVisibility(visible = isEditMode) {
+            AnimatedVisibility(visible = isEditMode && !isReceivedProtected) {
               Column(
                 modifier = Modifier
                   .fillMaxWidth()
@@ -669,7 +730,7 @@ fun LinkDetailScreen(
               }
             }
 
-            AnimatedVisibility(visible = showIntentPicker) {
+            AnimatedVisibility(visible = showIntentPicker && !isReceivedProtected) {
               Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 val baseTags = remember(quickIntentTags, intentTag) {
                   val list = quickIntentTags.toMutableList()
@@ -801,70 +862,76 @@ fun LinkDetailScreen(
                   color = colors.muted,
                   modifier = Modifier.weight(1f)
                 )
-                Box(
-                  modifier = Modifier
-                    .height(28.dp)
-                    .clip(RoundedCornerShape(9.dp))
-                    .background(if (canTrimUrl) colors.accentContainer else colors.surface)
-                    .border(
-                      1.dp,
-                      if (canTrimUrl) colors.accent.copy(alpha = 0.35f) else cardBorderColor,
-                      RoundedCornerShape(9.dp)
-                    )
-                    .tactilePress(scaleDown = 0.93f, hapticOnClick = true, role = Role.Button) {
-                      if (cleanUrl.isNotBlank()) {
-                        val trimmed = SmartLinkUtils.cleanTrackingUrl(cleanUrl)
-                        if (trimmed != cleanUrl) {
-                          cleanUrl = trimmed
-                          editUrlDraft = trimmed
-                          domain = SmartLinkUtils.extractCleanDomain(trimmed).ifBlank { platform.label }
-                          hasDirtyChanges = true
-                          persistChanges(force = true)
-                          showBriefToast("Tracking stripped")
-                        } else {
-                          showBriefToast("URL already clean")
+                if (!isReceivedProtected) {
+                  Box(
+                    modifier = Modifier
+                      .height(28.dp)
+                      .clip(RoundedCornerShape(9.dp))
+                      .background(if (canTrimUrl) colors.accentContainer else colors.surface)
+                      .border(
+                        1.dp,
+                        if (canTrimUrl) colors.accent.copy(alpha = 0.35f) else cardBorderColor,
+                        RoundedCornerShape(9.dp)
+                      )
+                      .tactilePress(scaleDown = 0.93f, hapticOnClick = true, role = Role.Button) {
+                        if (cleanUrl.isNotBlank()) {
+                          val trimmed = SmartLinkUtils.cleanTrackingUrl(cleanUrl)
+                          if (trimmed != cleanUrl) {
+                            cleanUrl = trimmed
+                            editUrlDraft = trimmed
+                            domain = SmartLinkUtils.extractCleanDomain(trimmed).ifBlank { platform.label }
+                            hasDirtyChanges = true
+                            persistChanges(force = true)
+                            showBriefToast("Tracking stripped")
+                          } else {
+                            showBriefToast("URL already clean")
+                          }
                         }
                       }
-                    }
-                    .padding(horizontal = 9.dp)
-                    .testTag("link_detail_trim_tracking_button"),
-                  contentAlignment = Alignment.Center
-                ) {
-                  Text(
-                    text = "✂ Trim tracking",
-                    style = VeilTextStyles.labelChip.copy(fontSize = 11.sp, fontWeight = FontWeight.SemiBold),
-                    color = if (canTrimUrl) colors.onAccentContainer else colors.muted,
-                    maxLines = 1
-                  )
-                }
-
-                Box(
-                  modifier = Modifier
-                    .height(28.dp)
-                    .clip(RoundedCornerShape(9.dp))
-                    .background(colors.accentContainer)
-                    .tactilePress(scaleDown = 0.93f, hapticOnClick = true, role = Role.Button) {
-                      if (cleanUrl.isNotBlank()) {
-                        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-                        cm?.setPrimaryClip(ClipData.newPlainText("Clean URL", cleanUrl))
-                        showBriefToast("Clean URL copied")
-                      }
-                    }
-                    .padding(horizontal = 9.dp)
-                    .testTag("link_detail_copy_button"),
-                  contentAlignment = Alignment.Center
-                ) {
-                  Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                      .padding(horizontal = 9.dp)
+                      .testTag("link_detail_trim_tracking_button"),
+                    contentAlignment = Alignment.Center
                   ) {
-                    VeilIcons.CopyOutline(tint = colors.onAccentContainer, size = 12.dp)
                     Text(
-                      text = "Copy",
+                      text = "✂ Trim tracking",
                       style = VeilTextStyles.labelChip.copy(fontSize = 11.sp, fontWeight = FontWeight.SemiBold),
-                      color = colors.onAccentContainer,
+                      color = if (canTrimUrl) colors.onAccentContainer else colors.muted,
                       maxLines = 1
                     )
+                  }
+
+                  Box(
+                    modifier = Modifier
+                      .height(28.dp)
+                      .clip(RoundedCornerShape(9.dp))
+                      .background(colors.accentContainer)
+                      .tactilePress(scaleDown = 0.93f, hapticOnClick = true, role = Role.Button) {
+                        if (cleanUrl.isNotBlank()) {
+                          NoteImageHelper.copyTextToClipboard(
+                            context,
+                            "Clean URL",
+                            cleanUrl,
+                            isSensitive = isHidden || hasScreenshotProtection
+                          )
+                          showBriefToast("Clean URL copied")
+                        }
+                      }
+                      .padding(horizontal = 9.dp)
+                      .testTag("link_detail_copy_button"),
+                    contentAlignment = Alignment.Center
+                  ) {
+                    Row(
+                      verticalAlignment = Alignment.CenterVertically,
+                      horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                      VeilIcons.CopyOutline(tint = colors.onAccentContainer, size = 12.dp)
+                      Text(
+                        text = "Copy",
+                        style = VeilTextStyles.labelChip.copy(fontSize = 11.sp, fontWeight = FontWeight.SemiBold),
+                        color = colors.onAccentContainer,
+                        maxLines = 1
+                      )
+                    }
                   }
                 }
               }
@@ -925,13 +992,14 @@ fun LinkDetailScreen(
               BasicTextField(
                 value = reasonText,
                 onValueChange = {
-                  if (it.length <= 200) {
+                  if (!isReceivedProtected && it.length <= 200) {
                     val cleaned = it.replace("\n", " ")
                     reasonText = cleaned
                     editTitleDraft = cleaned
                     hasDirtyChanges = true
                   }
                 },
+                readOnly = isReceivedProtected,
                 textStyle = VeilThemeTokens.cardBodyStyle.copy(
                   fontWeight = FontWeight.Normal,
                   color = colors.text
@@ -987,9 +1055,12 @@ fun LinkDetailScreen(
               BasicTextField(
                 value = personalNote,
                 onValueChange = {
-                  personalNote = it
-                  hasDirtyChanges = true
+                  if (!isReceivedProtected) {
+                    personalNote = it
+                    hasDirtyChanges = true
+                  }
                 },
+                readOnly = isReceivedProtected,
                 textStyle = VeilThemeTokens.editorBodyStyle.copy(
                   fontWeight = FontWeight.Normal,
                   color = colors.text
@@ -1044,7 +1115,7 @@ fun LinkDetailScreen(
           )
         }
 
-        if (!isRemotePinned) {
+        if (!isRemotePinned && !isReceivedProtected) {
           Row(
             modifier = Modifier
               .weight(0.95f)

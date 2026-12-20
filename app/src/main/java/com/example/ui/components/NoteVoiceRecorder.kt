@@ -25,6 +25,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.backup.CryptoVaultManager
 import com.example.data.VoiceNoteData
 import com.example.ui.theme.VeilTextStyles
 import com.example.ui.theme.VeilThemeTokens
@@ -61,7 +62,7 @@ object NoteVoicePlayer {
       return
     }
     stop()
-    val f = File(filePath)
+    val f = CryptoVaultManager.resolveReadableFile(null, filePath)
     if (!f.exists() || f.length() < 256L) return
 
     val mp = runCatching {
@@ -72,7 +73,7 @@ object NoteVoicePlayer {
             .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
             .build()
         )
-        setDataSource(filePath)
+        setDataSource(f.absolutePath)
         prepare()
         setVolume(1f, 1f)
         start()
@@ -117,7 +118,7 @@ object NoteVoicePlayer {
 private fun probeVoiceDurationMs(path: String, fallbackMs: Long): Long {
   val retriever = MediaMetadataRetriever()
   return try {
-    retriever.setDataSource(path)
+    retriever.setDataSource(CryptoVaultManager.resolveReadablePath(path))
     retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull()
       ?.takeIf { it > 0L } ?: fallbackMs.coerceAtLeast(1_000L)
   } catch (_: Throwable) {

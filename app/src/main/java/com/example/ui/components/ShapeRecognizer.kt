@@ -34,6 +34,7 @@ data class RecognizedShape(
   val halfW: Float,
   val halfH: Float,
   val verticesPx: List<Offset> = emptyList(),
+  val committedVerticesPx: List<Offset> = emptyList(),
   val isAbsoluteDp: Boolean = false,
   val canvasWidthPx: Float = 1f,
   val canvasHeightPx: Float = 1f
@@ -43,8 +44,6 @@ data class RecognizedShape(
 
   val siblingKind: RecognizedShapeKind?
     get() = when (kind) {
-      RecognizedShapeKind.LINE -> RecognizedShapeKind.ARROW
-      RecognizedShapeKind.ARROW -> RecognizedShapeKind.LINE
       RecognizedShapeKind.RECTANGLE -> RecognizedShapeKind.SQUARE
       RecognizedShapeKind.SQUARE -> RecognizedShapeKind.RECTANGLE
       RecognizedShapeKind.CIRCLE -> RecognizedShapeKind.OVAL
@@ -60,7 +59,8 @@ data class RecognizedShape(
  * Geometric shape recognizer with:
  * - Accurate Line, Arrow, Square, Rectangle, Circle, Oval, Triangle, and symmetrical Heart snapping
  * - Live endpoint drag/rotate/resize while holding finger down after snap
- * - 1-tap sibling shape toggle (Rectangle <-> Square, Line <-> Arrow, Circle <-> Oval)
+ * - Single-stroke hold-and-bend corner locking for connected polylines & bent arrows
+ * - 1-tap sibling shape toggle (Rectangle <-> Square, Circle <-> Oval)
  * - Magnetic corner snap within 16dp to existing line/shape vertices
  */
 object ShapeRecognizer {
@@ -154,6 +154,7 @@ object ShapeRecognizer {
           centerPx = Offset((start.x + snappedEnd.x) * 0.5f, (start.y + snappedEnd.y) * 0.5f),
           halfW = abs(snappedEnd.x - start.x) * 0.5f,
           halfH = abs(snappedEnd.y - start.y) * 0.5f,
+          committedVerticesPx = listOf(start),
           isAbsoluteDp = isAbsoluteDp,
           canvasWidthPx = canvasWidthPx,
           canvasHeightPx = canvasHeightPx
@@ -171,6 +172,7 @@ object ShapeRecognizer {
           centerPx = Offset((shaftStart.x + snappedEnd.x) * 0.5f, (shaftStart.y + snappedEnd.y) * 0.5f),
           halfW = abs(snappedEnd.x - shaftStart.x) * 0.5f,
           halfH = abs(snappedEnd.y - shaftStart.y) * 0.5f,
+          committedVerticesPx = listOf(shaftStart),
           isAbsoluteDp = isAbsoluteDp,
           canvasWidthPx = canvasWidthPx,
           canvasHeightPx = canvasHeightPx
@@ -309,8 +311,9 @@ object ShapeRecognizer {
     return when (shape.kind) {
       RecognizedShapeKind.LINE -> {
         val end = snapLineAngle(shape.anchorStartPx, currentPx, 6f)
+        val polyVerts = buildBentVertices(shape.committedVerticesPx, shape.anchorStartPx, end)
         shape.copy(
-          snappedPoints = enc(listOf(shape.anchorStartPx, end)),
+          snappedPoints = enc(polyVerts),
           anchorEndPx = end,
           centerPx = Offset((shape.anchorStartPx.x + end.x) * 0.5f, (shape.anchorStartPx.y + end.y) * 0.5f),
           halfW = abs(end.x - shape.anchorStartPx.x) * 0.5f,
@@ -319,8 +322,9 @@ object ShapeRecognizer {
       }
       RecognizedShapeKind.ARROW -> {
         val end = snapLineAngle(shape.anchorStartPx, currentPx, 6f)
+        val polyVerts = buildBentVertices(shape.committedVerticesPx, shape.anchorStartPx, end)
         shape.copy(
-          snappedPoints = enc(buildArrow(shape.anchorStartPx, end)),
+          snappedPoints = enc(buildPolylineArrow(polyVerts)),
           anchorEndPx = end,
           centerPx = Offset((shape.anchorStartPx.x + end.x) * 0.5f, (shape.anchorStartPx.y + end.y) * 0.5f),
           halfW = abs(end.x - shape.anchorStartPx.x) * 0.5f,
@@ -398,7 +402,35 @@ object ShapeRecognizer {
   }
 
   /**
-   * 1-tap toggle between sibling shapes (Rectangle <-> Square, Line <-> Arrow, Circle <-> Oval).
+   * Locks the current endpoint of a snapped Line/Arrow as a fixed corner vertex so continuing
+   * to drag without lifting bends into a connected straight segment or arrow.
+   */
+  fun lockCornerAndBend(shape: RecognizedShape): RecognizedShape? {
+    if (shape.kind != RecognizedShapeKind.LINE && shape.kind != RecognizedShapeKind.ARROW) return null
+    if (dist(shape.anchorStartPx, shape.anchorEndPx) < 16f) return null
+    val base = if (shape.committedVerticesPx.isNotEmpty()) {
+      shape.committedVerticesPx
+    } else {
+      listOf(shape.anchorStartPx)
+    }
+    if (base.size >= 8) return null
+    val corner = shape.anchorEndPx
+    val nextCommitted = if (dist(base.last(), corner) >= 12f) base + corner else return null
+    val pts = if (shape.kind == RecognizedShapeKind.ARROW) {
+      buildPolylineArrow(nextCommitted)
+    } else {
+      nextCommitted
+    }
+    return shape.copy(
+      snappedPoints = encodeOffsets(pts, shape.canvasWidthPx, shape.canvasHeightPx, shape.isAbsoluteDp),
+      anchorStartPx = corner,
+      anchorEndPx = corner,
+      committedVerticesPx = nextCommitted
+    )
+  }
+
+  /**
+   * 1-tap toggle between sibling shapes (Rectangle <-> Square, Circle <-> Oval).
    */
   fun toggleSibling(shape: RecognizedShape): RecognizedShape? {
     val target = shape.siblingKind ?: return null
@@ -406,14 +438,6 @@ object ShapeRecognizer {
       encodeOffsets(list, shape.canvasWidthPx, shape.canvasHeightPx, shape.isAbsoluteDp)
 
     return when (target) {
-      RecognizedShapeKind.ARROW -> shape.copy(
-        kind = target,
-        snappedPoints = enc(buildArrow(shape.anchorStartPx, shape.anchorEndPx))
-      )
-      RecognizedShapeKind.LINE -> shape.copy(
-        kind = target,
-        snappedPoints = enc(listOf(shape.anchorStartPx, shape.anchorEndPx))
-      )
       RecognizedShapeKind.SQUARE -> {
         val side = ((shape.halfW + shape.halfH) * 0.5f).coerceAtLeast(16f)
         shape.copy(
@@ -481,15 +505,30 @@ object ShapeRecognizer {
     return end
   }
 
-  private fun buildArrow(start: Offset, end: Offset): List<Offset> {
+  private fun buildBentVertices(
+    committed: List<Offset>,
+    activeStart: Offset,
+    activeEnd: Offset
+  ): List<Offset> {
+    val base = if (committed.isNotEmpty()) committed else listOf(activeStart)
+    return if (dist(activeStart, activeEnd) >= 4f) base + activeEnd else base
+  }
+
+  private fun buildPolylineArrow(vertices: List<Offset>): List<Offset> {
+    if (vertices.size < 2) return vertices
+    val start = vertices[vertices.lastIndex - 1]
+    val end = vertices.last()
     val len = dist(start, end).coerceAtLeast(1f)
     val headLen = (len * 0.22f).coerceIn(16f, 46f)
     val theta = atan2((end.y - start.y).toDouble(), (end.x - start.x).toDouble())
     val spread = 0.54
     val w1 = Offset(end.x - (cos(theta - spread) * headLen).toFloat(), end.y - (sin(theta - spread) * headLen).toFloat())
     val w2 = Offset(end.x - (cos(theta + spread) * headLen).toFloat(), end.y - (sin(theta + spread) * headLen).toFloat())
-    return listOf(start, end, w1, end, w2)
+    return vertices + listOf(w1, end, w2)
   }
+
+  private fun buildArrow(start: Offset, end: Offset): List<Offset> =
+    buildPolylineArrow(listOf(start, end))
 
   private fun detectArrowShaft(pts: List<Offset>, diag: Float, pathLen: Float): Pair<Offset, Offset>? {
     if (pts.size < 9 || pathLen > diag * 3.1f) return null

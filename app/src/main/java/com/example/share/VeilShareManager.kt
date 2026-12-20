@@ -222,7 +222,10 @@ object VeilShareManager {
   fun exportNoteAsVeilFileAndShare(
     context: Context,
     note: NoteEntity,
-    viewOnce: Boolean = false
+    viewOnce: Boolean = false,
+    preventScreenshot: Boolean = false,
+    password: String = "",
+    passwordHint: String = ""
   ): Result<Unit> {
     return runCatching {
       val shareDir = File(context.cacheDir, "shared_veil")
@@ -237,7 +240,21 @@ object VeilShareManager {
         .ifBlank { "veil_note" }
       val outFile = File(shareDir, "${safeBase}_${System.currentTimeMillis() % 10000}.veil")
 
-      val pkgBytes = VeilPackageCodec.encodeNotePackage(note, viewOnce = viewOnce)
+      val pkgBytes = if (password.isNotBlank()) {
+        VeilPackageCodec.encodeEncryptedNotePackage(
+          note = note,
+          password = password,
+          hint = passwordHint,
+          viewOnce = viewOnce,
+          preventScreenshot = preventScreenshot
+        )
+      } else {
+        VeilPackageCodec.encodeNotePackage(
+          note = note,
+          viewOnce = viewOnce,
+          preventScreenshot = preventScreenshot
+        )
+      }
       require(pkgBytes.size <= VeilPackageCodec.MAX_VEIL_FILE_BYTES) {
         "Note attachments exceed 16 MB .veil export limit"
       }
@@ -305,6 +322,9 @@ object VeilShareManager {
       if (note.color != "plain" && note.color.isNotEmpty()) put("col", note.color)
       if (note.labels.isNotEmpty()) put("l", note.labels)
       if (isLocked) put("lkd", true)
+      val remainingExpMs = (extras.expiresAt - System.currentTimeMillis()).coerceIn(0L, 604_800_000L)
+      if (remainingExpMs > 0L) put("expMs", remainingExpMs)
+      if (extras.preventScreenshot || remainingExpMs > 0L) put("nps", true)
       if (extras.checklist.isNotEmpty()) {
         val arr = JSONArray()
         extras.checklist.forEach { item ->
@@ -342,6 +362,8 @@ object VeilShareManager {
     val color = obj.optString("col", obj.optString("color", "plain")).ifBlank { "plain" }
     val labels = obj.optString("l", obj.optString("labels", ""))
     val isLocked = obj.optBoolean("lkd", false)
+    val remainingExpMs = obj.optLong("expMs", 0L).coerceIn(0L, 604_800_000L)
+    val notePreventSs = obj.optBoolean("nps", false) || remainingExpMs > 0L
 
     val checklist = mutableListOf<ChecklistItemData>()
     obj.optJSONArray("cl")?.let { arr ->
@@ -378,14 +400,16 @@ object VeilShareManager {
       )
     } else null
 
+    val now = System.currentTimeMillis()
     val extras = NoteExtrasData(
       isChecklistMode = checklist.isNotEmpty(),
       checklist = checklist,
+      expiresAt = if (remainingExpMs > 0L) now + remainingExpMs else 0L,
       codeBlocks = codeBlocks,
       isBiometricLocked = isLocked,
-      savedLink = savedLink
+      savedLink = savedLink,
+      preventScreenshot = notePreventSs
     )
-    val now = System.currentTimeMillis()
     return NoteEntity(
       id = 0L,
       title = title,

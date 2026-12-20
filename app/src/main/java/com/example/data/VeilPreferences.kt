@@ -47,6 +47,7 @@ class VeilPreferences(private val context: Context) {
     val PRO_BIOMETRIC_LOCK = booleanPreferencesKey("pro_biometric_lock")
     val PRO_SMART_LINK_SAVER = booleanPreferencesKey("pro_smart_link_saver")
     val PRO_BACKGROUND_MUSIC = booleanPreferencesKey("pro_background_music")
+    val PRO_TOOLS_INITIALIZED = booleanPreferencesKey("pro_tools_initialized")
     val FIRST_INSTALL_TIME_MS = longPreferencesKey("first_install_time_ms")
     val PRO_GIFT_RESOLVED = booleanPreferencesKey("pro_gift_resolved")
     val PRO_GIFT_CLAIMED = booleanPreferencesKey("pro_gift_claimed")
@@ -105,9 +106,13 @@ class VeilPreferences(private val context: Context) {
     val RECENT_WHEEL_COLORS = stringPreferencesKey("recent_wheel_colors")
     val RECENT_NOTE_TINT_COLORS = stringPreferencesKey("recent_note_tint_colors")
     val SHARE_CARD_IG_HANDLE = stringPreferencesKey("share_card_ig_handle")
+    val ALLOW_SCREENSHOTS_IN_VAULT = booleanPreferencesKey("allow_screenshots_in_vault")
+    val FILTER_PILL_ORDER = stringPreferencesKey("filter_pill_order")
+    val SAVED_SIGNATURE_JSON = stringPreferencesKey("saved_signature_json")
 
     private const val PREF_LAUNCH_THEME = "veil_launch_theme"
     private const val KEY_LAUNCH_THEME_MODE = "mode"
+    private const val KEY_FILTER_PILL_ORDER = "filter_pill_order"
 
     fun readThemeModeSync(context: Context): String {
       return context.applicationContext
@@ -122,6 +127,24 @@ class VeilPreferences(private val context: Context) {
         .getSharedPreferences(PREF_LAUNCH_THEME, Context.MODE_PRIVATE)
         .edit()
         .putString(KEY_LAUNCH_THEME_MODE, mode)
+        .apply()
+    }
+
+    fun readFilterPillOrderSync(context: Context): List<String> {
+      val raw = context.applicationContext
+        .getSharedPreferences(PREF_LAUNCH_THEME, Context.MODE_PRIVATE)
+        .getString(KEY_FILTER_PILL_ORDER, "")
+        .orEmpty()
+      if (raw.isBlank()) return emptyList()
+      return raw.split("\n").map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+    }
+
+    fun writeFilterPillOrderSync(context: Context, order: List<String>) {
+      val cleaned = order.map { it.replace("\n", " ").trim() }.filter { it.isNotEmpty() }.distinct()
+      context.applicationContext
+        .getSharedPreferences(PREF_LAUNCH_THEME, Context.MODE_PRIVATE)
+        .edit()
+        .putString(KEY_FILTER_PILL_ORDER, cleaned.joinToString("\n"))
         .apply()
     }
   }
@@ -179,16 +202,18 @@ class VeilPreferences(private val context: Context) {
   }
 
   val proFeatures: Flow<ProFeaturesConfig> = context.dataStore.data.map { prefs ->
+    val initialized = prefs[PRO_TOOLS_INITIALIZED] ?: false
     val claimed = prefs[PRO_GIFT_CLAIMED] ?: false
+    val fallback = claimed && !initialized
     ProFeaturesConfig(
-      selfDestructEnabled = prefs[PRO_SELF_DESTRUCT] ?: false,
-      inlineCalcEnabled = prefs[PRO_INLINE_CALC] ?: false,
-      codeBlocksEnabled = prefs[PRO_CODE_BLOCKS] ?: false,
-      versionHistoryEnabled = prefs[PRO_VERSION_HISTORY] ?: false,
-      pinNotificationEnabled = prefs[PRO_PIN_NOTIFICATION] ?: false,
-      biometricLockEnabled = prefs[PRO_BIOMETRIC_LOCK] ?: false,
+      selfDestructEnabled = prefs[PRO_SELF_DESTRUCT] ?: fallback,
+      inlineCalcEnabled = prefs[PRO_INLINE_CALC] ?: fallback,
+      codeBlocksEnabled = prefs[PRO_CODE_BLOCKS] ?: fallback,
+      versionHistoryEnabled = prefs[PRO_VERSION_HISTORY] ?: fallback,
+      pinNotificationEnabled = prefs[PRO_PIN_NOTIFICATION] ?: fallback,
+      biometricLockEnabled = prefs[PRO_BIOMETRIC_LOCK] ?: fallback,
       smartLinkSaverEnabled = prefs[PRO_SMART_LINK_SAVER] ?: claimed,
-      backgroundMusicEnabled = prefs[PRO_BACKGROUND_MUSIC] ?: false
+      backgroundMusicEnabled = prefs[PRO_BACKGROUND_MUSIC] ?: fallback
     )
   }
 
@@ -237,7 +262,22 @@ class VeilPreferences(private val context: Context) {
   }
 
   val showTopFilterTabs: Flow<Boolean> = context.dataStore.data.map { prefs ->
-    prefs[SHOW_TOP_FILTER_TABS] ?: false
+    prefs[SHOW_TOP_FILTER_TABS] ?: true
+  }
+
+  val allowScreenshotsInVault: Flow<Boolean> = context.dataStore.data.map { prefs ->
+    prefs[ALLOW_SCREENSHOTS_IN_VAULT] ?: false
+  }
+
+  val filterPillOrder: Flow<List<String>> = context.dataStore.data.map { prefs ->
+    val raw = prefs[FILTER_PILL_ORDER]
+    if (raw == null) {
+      readFilterPillOrderSync(context)
+    } else if (raw.isBlank()) {
+      emptyList()
+    } else {
+      raw.split("\n").map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+    }
   }
 
   val swipeToArchive: Flow<Boolean> = context.dataStore.data.map { prefs ->
@@ -327,6 +367,17 @@ class VeilPreferences(private val context: Context) {
 
   val shareCardIgHandle: Flow<String> = context.dataStore.data.map { prefs ->
     prefs[SHARE_CARD_IG_HANDLE] ?: ""
+  }
+
+  val savedSignatureStrokes: Flow<List<DoodleStrokeData>> = context.dataStore.data.map { prefs ->
+    val raw = prefs[SAVED_SIGNATURE_JSON].orEmpty()
+    if (raw.isBlank()) {
+      emptyList()
+    } else {
+      runCatching {
+        NoteExtrasCodec.decodeStrokesArray(org.json.JSONArray(raw))
+      }.getOrDefault(emptyList())
+    }
   }
 
   suspend fun setThemeMode(mode: String) {
@@ -468,6 +519,22 @@ class VeilPreferences(private val context: Context) {
     return recorded
   }
 
+  suspend fun ensureProToolsInitializedIfNeeded() {
+    context.dataStore.edit { prefs ->
+      if (prefs[PRO_TOOLS_INITIALIZED] != true) {
+        prefs[PRO_SELF_DESTRUCT] = prefs[PRO_SELF_DESTRUCT] ?: true
+        prefs[PRO_INLINE_CALC] = prefs[PRO_INLINE_CALC] ?: true
+        prefs[PRO_CODE_BLOCKS] = prefs[PRO_CODE_BLOCKS] ?: true
+        prefs[PRO_VERSION_HISTORY] = prefs[PRO_VERSION_HISTORY] ?: true
+        prefs[PRO_PIN_NOTIFICATION] = prefs[PRO_PIN_NOTIFICATION] ?: true
+        prefs[PRO_BIOMETRIC_LOCK] = prefs[PRO_BIOMETRIC_LOCK] ?: true
+        prefs[PRO_SMART_LINK_SAVER] = prefs[PRO_SMART_LINK_SAVER] ?: true
+        prefs[PRO_BACKGROUND_MUSIC] = prefs[PRO_BACKGROUND_MUSIC] ?: true
+        prefs[PRO_TOOLS_INITIALIZED] = true
+      }
+    }
+  }
+
   suspend fun claimProGift() {
     context.dataStore.edit { prefs ->
       prefs[PRO_SELF_DESTRUCT] = true
@@ -477,6 +544,8 @@ class VeilPreferences(private val context: Context) {
       prefs[PRO_PIN_NOTIFICATION] = true
       prefs[PRO_BIOMETRIC_LOCK] = true
       prefs[PRO_SMART_LINK_SAVER] = true
+      prefs[PRO_BACKGROUND_MUSIC] = true
+      prefs[PRO_TOOLS_INITIALIZED] = true
       prefs[PRO_GIFT_RESOLVED] = true
       prefs[PRO_GIFT_CLAIMED] = true
     }
@@ -498,6 +567,7 @@ class VeilPreferences(private val context: Context) {
       prefs[PRO_BIOMETRIC_LOCK] = enabled
       prefs[PRO_SMART_LINK_SAVER] = enabled
       prefs[PRO_BACKGROUND_MUSIC] = enabled
+      prefs[PRO_TOOLS_INITIALIZED] = true
       if (enabled) {
         prefs[PRO_GIFT_RESOLVED] = true
         prefs[PRO_GIFT_CLAIMED] = true
@@ -506,35 +576,59 @@ class VeilPreferences(private val context: Context) {
   }
 
   suspend fun setProSelfDestruct(enabled: Boolean) {
-    context.dataStore.edit { it[PRO_SELF_DESTRUCT] = enabled }
+    context.dataStore.edit {
+      it[PRO_TOOLS_INITIALIZED] = true
+      it[PRO_SELF_DESTRUCT] = enabled
+    }
   }
 
   suspend fun setProInlineCalc(enabled: Boolean) {
-    context.dataStore.edit { it[PRO_INLINE_CALC] = enabled }
+    context.dataStore.edit {
+      it[PRO_TOOLS_INITIALIZED] = true
+      it[PRO_INLINE_CALC] = enabled
+    }
   }
 
   suspend fun setProCodeBlocks(enabled: Boolean) {
-    context.dataStore.edit { it[PRO_CODE_BLOCKS] = enabled }
+    context.dataStore.edit {
+      it[PRO_TOOLS_INITIALIZED] = true
+      it[PRO_CODE_BLOCKS] = enabled
+    }
   }
 
   suspend fun setProVersionHistory(enabled: Boolean) {
-    context.dataStore.edit { it[PRO_VERSION_HISTORY] = enabled }
+    context.dataStore.edit {
+      it[PRO_TOOLS_INITIALIZED] = true
+      it[PRO_VERSION_HISTORY] = enabled
+    }
   }
 
   suspend fun setProPinNotification(enabled: Boolean) {
-    context.dataStore.edit { it[PRO_PIN_NOTIFICATION] = enabled }
+    context.dataStore.edit {
+      it[PRO_TOOLS_INITIALIZED] = true
+      it[PRO_PIN_NOTIFICATION] = enabled
+    }
   }
 
   suspend fun setProBiometricLock(enabled: Boolean) {
-    context.dataStore.edit { it[PRO_BIOMETRIC_LOCK] = enabled }
+    context.dataStore.edit {
+      it[PRO_TOOLS_INITIALIZED] = true
+      it[PRO_BIOMETRIC_LOCK] = enabled
+    }
   }
 
   suspend fun setProSmartLinkSaver(enabled: Boolean) {
-    context.dataStore.edit { it[PRO_SMART_LINK_SAVER] = enabled }
+    context.dataStore.edit {
+      it[PRO_TOOLS_INITIALIZED] = true
+      it[PRO_SMART_LINK_SAVER] = enabled
+    }
   }
 
   suspend fun setProBackgroundMusic(enabled: Boolean) {
-    context.dataStore.edit { it[PRO_BACKGROUND_MUSIC] = enabled }
+    context.dataStore.edit {
+      it[PRO_TOOLS_INITIALIZED] = true
+      it[PRO_BACKGROUND_MUSIC] = enabled
+    }
   }
 
   suspend fun setShareCardIgHandle(handle: String) {
@@ -611,6 +705,16 @@ class VeilPreferences(private val context: Context) {
     context.dataStore.edit { it[SHOW_TOP_FILTER_TABS] = enabled }
   }
 
+  suspend fun setAllowScreenshotsInVault(enabled: Boolean) {
+    context.dataStore.edit { it[ALLOW_SCREENSHOTS_IN_VAULT] = enabled }
+  }
+
+  suspend fun setFilterPillOrder(order: List<String>) {
+    val cleaned = order.map { it.replace("\n", " ").trim() }.filter { it.isNotEmpty() }.distinct()
+    writeFilterPillOrderSync(context, cleaned)
+    context.dataStore.edit { it[FILTER_PILL_ORDER] = cleaned.joinToString("\n") }
+  }
+
   suspend fun setSwipeToArchive(enabled: Boolean) {
     context.dataStore.edit { it[SWIPE_TO_ARCHIVE] = enabled }
   }
@@ -669,6 +773,19 @@ class VeilPreferences(private val context: Context) {
     context.dataStore.edit { it[TELEGRAM_MILESTONE_SHOWN_ID] = popupId }
   }
 
+  suspend fun resetPopupAndHintCounters() {
+    context.dataStore.edit {
+      it[DISMISSED_TELEGRAM_POPUP_ID] = ""
+      it[TELEGRAM_POPUP_REMIND_AFTER_MS] = 0L
+      it[JOINED_TELEGRAM_POPUP_ID] = ""
+      it[TELEGRAM_MILESTONE_SHOWN_ID] = ""
+      it[DISMISSED_ANNOUNCEMENT_HASH] = ""
+      it[DISMISSED_PROMO_ID] = ""
+      it[STAR_NUDGE_DISMISSED] = false
+      it[GIFT_PRO_MILESTONE_DISMISSED] = false
+    }
+  }
+
   suspend fun dismissPinnedLink(linkId: String) {
     val clean = linkId.trim()
     if (clean.isEmpty()) return
@@ -707,6 +824,14 @@ class VeilPreferences(private val context: Context) {
         .filter { it != 0 && it != argb }
       val updated = (listOf(argb) + existing).take(4)
       prefs[RECENT_NOTE_TINT_COLORS] = updated.joinToString(",")
+    }
+  }
+
+  suspend fun setSavedSignatureStrokes(strokes: List<DoodleStrokeData>) {
+    val clean = strokes.filter { it.points.isNotEmpty() }
+    val encoded = if (clean.isEmpty()) "" else NoteExtrasCodec.encodeStrokesArray(clean).toString()
+    context.dataStore.edit { prefs ->
+      prefs[SAVED_SIGNATURE_JSON] = encoded
     }
   }
 

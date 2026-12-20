@@ -12,6 +12,7 @@ import android.media.MediaMuxer
 import android.media.MediaPlayer
 import android.net.Uri
 import android.provider.OpenableColumns
+import com.example.backup.CryptoVaultManager
 import com.example.data.NoteMusicData
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -182,7 +183,8 @@ object NoteMusicEngine {
     stopAllInternal()
     val quality = AudioQuality.fromId(data.quality)
     if (data.mode == "my_song" && data.songPath.isNotBlank() && File(data.songPath).exists()) {
-      val dur = data.songDurationMs.takeIf { it > 1_000L } ?: probeDurationMs(data.songPath).coerceAtLeast(1_000L)
+      val readablePath = CryptoVaultManager.resolveReadablePath(data.songPath)
+      val dur = data.songDurationMs.takeIf { it > 1_000L } ?: probeDurationMs(readablePath).coerceAtLeast(1_000L)
       val s = data.trimStartMs.coerceIn(0L, (dur - 1_000L).coerceAtLeast(0L))
       val e = data.trimEndMs.coerceIn((s + 1_000L).coerceAtMost(dur), (s + MAX_TRIM_MS).coerceAtMost(dur))
       trimStart = s
@@ -255,7 +257,7 @@ object NoteMusicEngine {
   suspend fun trimCurrentSongIfSupported(context: Context): NoteMusicData = withContext(Dispatchers.IO) {
     val current = toNoteMusicData(forceMode = MusicSourceMode.MY_SONG)
     if (current.mode != "my_song" || current.songPath.isBlank()) return@withContext current
-    val srcFile = File(current.songPath)
+    val srcFile = CryptoVaultManager.resolveReadableFile(context, current.songPath)
     if (!srcFile.exists()) return@withContext current
     val spanMs = (current.trimEndMs - current.trimStartMs).coerceIn(1_000L, MAX_TRIM_MS)
     val needsTrim = current.songDurationMs > MAX_TRIM_MS + 1_500L || current.trimStartMs > 500L
@@ -449,7 +451,7 @@ object NoteMusicEngine {
   }
 
   private fun startSong() {
-    val path = _state.value.songPath
+    val path = CryptoVaultManager.resolveReadablePath(_state.value.songPath)
     if (path.isBlank() || !File(path).exists()) return
     stopAllInternal()
     val mp = runCatching {
