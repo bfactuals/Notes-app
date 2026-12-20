@@ -166,6 +166,11 @@ fun VeilViewModel.setSavedSignatureStrokes(strokes: List<com.example.data.Doodle
   viewModelScope.launch { preferences.setSavedSignatureStrokes(strokes) }
 }
 
+fun VeilViewModel.setReadModePaged(paged: Boolean) {
+  com.example.data.VeilPreferences.writeReadModePagedSync(getApplication(), paged)
+  viewModelScope.launch { preferences.setReadModePaged(paged) }
+}
+
 fun VeilViewModel.setQuickIntentTags(tags: List<String>) {
   viewModelScope.launch { preferences.setQuickIntentTags(tags) }
 }

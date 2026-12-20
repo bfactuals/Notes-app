@@ -1,89 +1,260 @@
-name: Build & Sign Veil Notes APK
+name: Build, Release & Publish Update
+
+# Every push to main (or a v* tag) builds a signed release APK and publishes it to
+# GitHub Releases together with update.json, which the in-app update checker reads from
+#   https://github.com/<owner>/<repo>/releases/latest/download/update.json
+# CI never commits to main, so pushes from AI Studio can never conflict with it.
 
 on:
   push:
     branches: [ "main" ]
+    tags: [ "v*" ]
+    paths-ignore:
+      - "**.md"
   pull_request:
     branches: [ "main" ]
   workflow_dispatch:
+    inputs:
+      release_notes:
+        description: "Release notes (one item per line). Empty = use commit messages."
+        required: false
+        default: ""
 
-permissions:
-  contents: read
+env:
+  # Bump this when you want a new major/minor line. Main-branch builds are
+  # named BASE_VERSION.<versionCode>, e.g. 1.3.12. Tag builds use the tag (v1.4.0 -> 1.4.0).
+  BASE_VERSION: "1.3"
+  # Set the repo variable BUILD_UNIVERSAL=false to skip the (larger) universal APK.
+  BUILD_UNIVERSAL: ${{ vars.BUILD_UNIVERSAL || 'true' }}
+
+concurrency:
+  group: veil-release-${{ github.event_name == 'pull_request' && github.ref || 'main' }}
+  cancel-in-progress: false
 
 jobs:
-  build:
+  # ---------------------------------------------------------------------------
+  # Pull requests: compile check only (no secrets, no publishing).
+  # ---------------------------------------------------------------------------
+  pr-check:
+    if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          java-version: "17"
+          distribution: "temurin"
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Build debug APK
+        run: |
+          chmod +x gradlew
+          keytool -genkey -keystore debug.keystore -storepass android -alias androiddebugkey \
+            -keypass android -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
+          ./gradlew :app:assembleDebug --no-daemon
 
+  # ---------------------------------------------------------------------------
+  # Push to main / tag / manual run: signed release + GitHub Release + update.json
+  # ---------------------------------------------------------------------------
+  release:
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Set up JDK 17
         uses: actions/setup-java@v4
         with:
-          java-version: '17'
-          distribution: 'temurin'
+          java-version: "17"
+          distribution: "temurin"
 
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
-        with:
-          gradle-version: wrapper
 
-      - name: Build Signed Release or Debug APK
+      - name: Compute version
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # Previous versionCode = the one in the latest release's update.json.
+          PREV_CODE=$(gh release download --repo "$GITHUB_REPOSITORY" --pattern update.json --output - 2>/dev/null | jq -r '.versionCode // 0' 2>/dev/null || echo 0)
+          [[ "$PREV_CODE" =~ ^[0-9]+$ ]] || PREV_CODE=0
+          VERSION_CODE=$(( PREV_CODE + 1 ))
+          (( VERSION_CODE < 4 )) && VERSION_CODE=4   # last hand-built release was versionCode 3
+
+          if [[ "$GITHUB_REF_TYPE" == "tag" ]]; then
+            VERSION_NAME="${GITHUB_REF_NAME#v}"
+          else
+            VERSION_NAME="${BASE_VERSION}.${VERSION_CODE}"
+          fi
+          echo "VERSION_CODE=$VERSION_CODE" >> "$GITHUB_ENV"
+          echo "VERSION_NAME=$VERSION_NAME" >> "$GITHUB_ENV"
+          echo "RELEASE_TAG=v$VERSION_NAME" >> "$GITHUB_ENV"
+          echo "Building versionCode=$VERSION_CODE versionName=$VERSION_NAME"
+
+      - name: Decode and verify release keystore
         env:
           KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
           STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
           KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
+          if [ -z "$KEYSTORE_BASE64" ]; then
+            echo "::error::KEYSTORE_BASE64 secret is missing. Release builds must be signed."
+            exit 1
+          fi
+          KS="$RUNNER_TEMP/veil-upload-key.jks"
+          printf '%s' "$KEYSTORE_BASE64" | tr -d '[:space:]' | base64 --decode > "$KS"
+          chmod 600 "$KS"
+          CLEAN_ALIAS=$(printf '%s' "${KEY_ALIAS:-upload}" | tr -d '[:space:]')
+          CLEAN_STORE_PASS=$(printf '%s' "$STORE_PASSWORD" | tr -d '\r\n')
+          CLEAN_KEY_PASS=$(printf '%s' "$KEY_PASSWORD" | tr -d '\r\n')
+          if [ -z "$CLEAN_STORE_PASS" ] || [ -z "$CLEAN_KEY_PASS" ]; then
+            echo "::error::STORE_PASSWORD or KEY_PASSWORD secret is empty."
+            exit 1
+          fi
+          if ! keytool -list -keystore "$KS" -storepass "$CLEAN_STORE_PASS" -alias "$CLEAN_ALIAS" > /dev/null 2>&1; then
+            echo "::error::Keystore verification failed. Check STORE_PASSWORD / KEY_ALIAS (alias: $CLEAN_ALIAS)."
+            exit 1
+          fi
+          echo "::add-mask::$CLEAN_STORE_PASS"
+          echo "::add-mask::$CLEAN_KEY_PASS"
+          {
+            echo "KEYSTORE_PATH=$KS"
+            echo "STORE_PASSWORD=$CLEAN_STORE_PASS"
+            echo "KEY_ALIAS=$CLEAN_ALIAS"
+            echo "KEY_PASSWORD=$CLEAN_KEY_PASS"
+          } >> "$GITHUB_ENV"
+
+      - name: Build signed release APKs
+        run: |
           sed -i 's/\r$//' gradlew
           chmod +x gradlew
-          if [ -n "$KEYSTORE_BASE64" ] && [ "${{ github.event_name }}" != "pull_request" ]; then
-            echo "Decoding release keystore..."
-            echo "$KEYSTORE_BASE64" | tr -d '[:space:]' | base64 --decode > "${{ runner.temp }}/veil-upload-key.jks"
-            chmod 600 "${{ runner.temp }}/veil-upload-key.jks"
-            CLEAN_ALIAS=$(printf '%s' "${KEY_ALIAS:-upload}" | tr -d '[:space:]')
-            CLEAN_STORE_PASS=$(printf '%s' "$STORE_PASSWORD" | tr -d '\r\n')
-            CLEAN_KEY_PASS=$(printf '%s' "$KEY_PASSWORD" | tr -d '\r\n')
-            if [ -z "$CLEAN_STORE_PASS" ] || [ -z "$CLEAN_KEY_PASS" ]; then
-              echo "::error::STORE_PASSWORD or KEY_PASSWORD secret is empty."
-              exit 1
-            fi
-            if ! keytool -list -keystore "${{ runner.temp }}/veil-upload-key.jks" -storepass "$CLEAN_STORE_PASS" -alias "$CLEAN_ALIAS" > /dev/null 2>&1; then
-              echo "::error::Keystore verification failed! Check STORE_PASSWORD or KEY_ALIAS (expected alias: $CLEAN_ALIAS)."
-              keytool -list -keystore "${{ runner.temp }}/veil-upload-key.jks" -storepass "$CLEAN_STORE_PASS" -alias "$CLEAN_ALIAS" || true
-              exit 1
-            fi
-            export KEYSTORE_PATH="${{ runner.temp }}/veil-upload-key.jks"
-            export STORE_PASSWORD="$CLEAN_STORE_PASS"
-            export KEY_ALIAS="$CLEAN_ALIAS"
-            export KEY_PASSWORD="$CLEAN_KEY_PASS"
-            ./gradlew assembleRelease --no-daemon
-            echo "BUILT_RELEASE=true" >> "$GITHUB_ENV"
+          # Stamp the version into this CI checkout only (never committed), so it works
+          # even if AI Studio later rewrites app/build.gradle.kts with fixed numbers.
+          sed -i -E "s/^([[:space:]]*)versionCode = .*/\1versionCode = $VERSION_CODE/; s/^([[:space:]]*)versionName = .*/\1versionName = \"$VERSION_NAME\"/" app/build.gradle.kts
+          grep -nE '^[[:space:]]*version(Code|Name) = ' app/build.gradle.kts
+          ./gradlew :app:assembleRelease -Pveil.universalApk="$BUILD_UNIVERSAL" --no-daemon
+
+      - name: Clean up keystore
+        if: always()
+        run: rm -f "$RUNNER_TEMP/veil-upload-key.jks"
+
+      - name: Verify signatures and rename APKs
+        run: |
+          APKSIGNER="$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)/apksigner"
+          OUT=app/build/outputs/apk/release
+          mkdir -p dist
+          ARM="$OUT/app-arm64-v8a-release.apk"
+          # Fallback if ABI splits are off (e.g. build.gradle.kts rewritten with an arm64-only abiFilter).
+          [ -f "$ARM" ] || ARM="$OUT/app-release.apk"
+          [ -f "$ARM" ] || { echo "::error::release APK not found"; ls -la "$OUT"; exit 1; }
+          "$APKSIGNER" verify --print-certs "$ARM"
+          cp "$ARM" "dist/Veil-v${VERSION_NAME}-arm64-v8a.apk"
+          if [ "$BUILD_UNIVERSAL" = "true" ] && [ -f "$OUT/app-universal-release.apk" ]; then
+            "$APKSIGNER" verify "$OUT/app-universal-release.apk"
+            cp "$OUT/app-universal-release.apk" "dist/Veil-v${VERSION_NAME}-universal.apk"
+          fi
+          echo "ARM_APK=Veil-v${VERSION_NAME}-arm64-v8a.apk" >> "$GITHUB_ENV"
+          echo "ARM_SHA256=$(sha256sum "dist/Veil-v${VERSION_NAME}-arm64-v8a.apk" | cut -d' ' -f1)" >> "$GITHUB_ENV"
+          ls -la dist
+
+      - name: Keep R8 mapping as a workflow artifact (for decoding crash stack traces)
+        uses: actions/upload-artifact@v4
+        with:
+          name: r8-mapping-v${{ env.VERSION_NAME }}
+          path: app/build/outputs/mapping/release/mapping.txt
+          retention-days: 90
+
+      - name: Write release notes
+        env:
+          MANUAL_NOTES: ${{ github.event.inputs.release_notes }}
+        run: |
+          if [ -n "$MANUAL_NOTES" ]; then
+            printf '%s\n' "$MANUAL_NOTES" | sed '/^[[:space:]]*$/d' | sed 's/^[-•*] *//' > notes.txt
           else
-            if [ ! -f debug.keystore ]; then
-              keytool -genkey -v -keystore debug.keystore -storepass android -alias androiddebugkey -keypass android -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
-            fi
-            ./gradlew assembleDebug --no-daemon
-            echo "BUILT_RELEASE=false" >> "$GITHUB_ENV"
+            PREV_TAG=$(git describe --tags --abbrev=0 --match 'v*' HEAD^ 2>/dev/null || true)
+            RANGE="${PREV_TAG:+$PREV_TAG..}HEAD"
+            git log --no-merges --pretty='%s' $RANGE | grep -v '\[skip ci\]' | head -n 10 > notes.txt || true
+          fi
+          [ -s notes.txt ] || echo "Bug fixes and improvements" > notes.txt
+          { echo "## What's new"; sed 's/^/- /' notes.txt; echo; echo "**arm64-v8a** is the recommended download for modern phones."; echo "SHA-256 (arm64-v8a): \`$ARM_SHA256\`"; } > release-body.md
+
+      - name: Generate update.json
+        run: |
+          REPO_URL="https://github.com/$GITHUB_REPOSITORY"
+          jq -n \
+            --argjson versionCode "$VERSION_CODE" \
+            --arg latestVersion "$VERSION_NAME" \
+            --arg updateUrl "$REPO_URL/releases/download/$RELEASE_TAG/$ARM_APK" \
+            --arg releaseUrl "$REPO_URL/releases/tag/$RELEASE_TAG" \
+            --arg sha256 "$ARM_SHA256" \
+            --arg publishedAt "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+            --rawfile notes notes.txt \
+            '{
+              versionCode: $versionCode,
+              latestVersion: $latestVersion,
+              minVersion: "",
+              title: "Update Available",
+              updateMessage: ("Veil v" + $latestVersion + " is ready to install."),
+              forceUpdate: false,
+              whatsNew: ($notes | split("\n") | map(select(length > 0))),
+              updateUrl: $updateUrl,
+              fallbackBrowserUrl: $releaseUrl,
+              sha256: $sha256,
+              publishedAt: $publishedAt
+            }' > dist/update.json
+          cp dist/update.json "$RUNNER_TEMP/update.json"
+          cat dist/update.json
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if gh release view "$RELEASE_TAG" > /dev/null 2>&1; then
+            gh release upload "$RELEASE_TAG" dist/*.apk dist/update.json --clobber
+            gh release edit "$RELEASE_TAG" --notes-file release-body.md --latest
+          else
+            gh release create "$RELEASE_TAG" dist/*.apk dist/update.json \
+              --target "$GITHUB_SHA" \
+              --title "Veil v$VERSION_NAME" \
+              --notes-file release-body.md \
+              --latest
           fi
 
-      - name: Clean up temporary keystore
-        if: always()
-        run: rm -f "${{ runner.temp }}/veil-upload-key.jks"
-
-      - name: Upload Signed Release APK
-        if: env.BUILT_RELEASE == 'true'
-        uses: actions/upload-artifact@v4
-        with:
-          name: Veil-Notes-Release-APK
-          path: app/build/outputs/apk/release/*.apk
-          retention-days: 30
-
-      - name: Upload Debug APK
-        if: env.BUILT_RELEASE != 'true'
-        uses: actions/upload-artifact@v4
-        with:
-          name: Veil-Notes-Debug-APK
-          path: app/build/outputs/apk/debug/*.apk
-          retention-days: 14
+      # Optional: keeps installs from before this change (which only read the Gist) updating too.
+      # Needs a classic PAT with the "gist" scope saved as the GIST_TOKEN secret.
+      - name: Sync app_update block in remote-config Gist
+        env:
+          GIST_TOKEN: ${{ secrets.GIST_TOKEN }}
+          GIST_ID: a5cb4da843bf0e2e28edaf3fb155a6ed
+          GIST_FILE: veil_remote_config.json
+        run: |
+          if [ -z "$GIST_TOKEN" ]; then
+            echo "GIST_TOKEN not set; skipping Gist sync (update.json is already published)."
+            exit 0
+          fi
+          export GH_TOKEN="$GIST_TOKEN"
+          gh api "gists/$GIST_ID" --jq ".files[\"$GIST_FILE\"].content" > gist.json
+          U="$RUNNER_TEMP/update.json"
+          jq --slurpfile u "$U" '
+            .app_update = ((.app_update // {}) + {
+              enabled: true,
+              is_force_update: false,
+              latest_version_code: $u[0].versionCode,
+              latest_version_name: $u[0].latestVersion,
+              title: ("New Update Available (v" + $u[0].latestVersion + ")"),
+              changelog: ($u[0].whatsNew | map("• " + .) | join("\n")),
+              apk_download_url: $u[0].updateUrl,
+              fallback_browser_url: $u[0].fallbackBrowserUrl,
+              play_store_url: "",
+              sha256: $u[0].sha256
+            })' gist.json > gist.new.json
+          jq -n --arg f "$GIST_FILE" --rawfile c gist.new.json '{files: {($f): {content: $c}}}' > payload.json
+          gh api --method PATCH "gists/$GIST_ID" --input payload.json > /dev/null
+          echo "Gist app_update synced to v$VERSION_NAME"

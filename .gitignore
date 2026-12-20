@@ -1,20 +1,32 @@
-*.iml
-.gradle
-.kotlin
-/local.properties
-/.idea/caches
-/.idea/libraries
-/.idea/modules.xml
-/.idea/workspace.xml
-/.idea/navEditor.xml
-/.idea/assetWizardSettings.xml
-.DS_Store
+# --- Build outputs (never commit) ---
+build/
+/app/build
 /build
-/captures
+release/
+*.apk
+*.aab
+*.apks
+*.ap_
+*.dex
+output-metadata.json
+mapping.txt
+
+# --- Gradle / Kotlin caches ---
+.gradle/
+.kotlin/
 .externalNativeBuild
 .cxx
+/captures
+
+# --- IDE ---
+*.iml
+.idea/
+.DS_Store
+
+# --- Local config & secrets (never commit) ---
 local.properties
 .env
+keystore.properties
 debug.keystore
 *.jks
 *.keystore
@@ -23,7 +35,5 @@ debug.keystore
 *.key
 *.pfx
 *.bks
-keystore.properties
 google-services.json
 **/secrets.properties
-/app/build

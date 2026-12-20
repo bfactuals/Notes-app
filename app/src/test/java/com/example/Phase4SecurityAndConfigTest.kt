@@ -23,7 +23,7 @@ class Phase4SecurityAndConfigTest {
       AppIntegrityGuard.configEndpoint()
     )
     assertEquals(
-      "https://raw.githubusercontent.com/bfactuals/Notes-app/main/version.json",
+      "https://github.com/bfactuals/Notes-app/releases/latest/download/update.json",
       AppIntegrityGuard.versionEndpoint()
     )
   }

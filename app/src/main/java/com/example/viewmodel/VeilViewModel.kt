@@ -178,6 +178,13 @@ class VeilViewModel(application: Application) : AndroidViewModel(application) {
     preferences.savedSignatureStrokes
       .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
+  val isReadModePaged: StateFlow<Boolean> = preferences.isReadModePaged
+    .stateIn(
+      viewModelScope,
+      SharingStarted.WhileSubscribed(5000),
+      VeilPreferences.readReadModePagedSync(application)
+    )
+
   val customAboutLogoPath: StateFlow<String> = preferences.customAboutLogoPath
     .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), "")
 

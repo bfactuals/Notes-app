@@ -68,14 +68,13 @@ class RemoteConfigRepository(
   }
 
   /**
-   * Resolves version update info from the master Gist's `app_update` block first,
-   * falling back to cached legacy version info only if absent.
+   * Resolves update info from the CI-published update.json in the repo (written by GitHub Actions
+   * on every release) and the master Gist's `app_update` block, returning whichever is newer.
    */
-  suspend fun fetchVersionInfo(force: Boolean): RemoteVersionInfo? = withContext(Dispatchers.IO) {
-    val cfg = loadCachedConfig()
-    val gistUpdate = cfg.appUpdate.toRemoteVersionInfo()
-    if (gistUpdate != null) return@withContext gistUpdate
-    null
+  suspend fun fetchVersionInfo(cfg: RemoteConfig): RemoteVersionInfo? = withContext(Dispatchers.IO) {
+    val repoUpdate = fetchUtf8Safely(AppIntegrityGuard.versionEndpoint())
+      ?.let { RemoteConfigParser.parseVersionInfo(it) }
+    listOfNotNull(repoUpdate, cfg.appUpdate.toRemoteVersionInfo()).maxByOrNull { it.versionCode }
   }
 
   /**

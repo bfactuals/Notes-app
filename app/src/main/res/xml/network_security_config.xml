@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <network-security-config>
-    <!-- External internet requests (e.g. optional GitHub config.json/version.json) strictly require HTTPS. -->
+    <!-- External internet requests (e.g. optional GitHub config.json/update.json) strictly require HTTPS. -->
     <base-config cleartextTrafficPermitted="false">
         <trust-anchors>
             <certificates src="system" />

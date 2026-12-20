@@ -36,8 +36,11 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -102,6 +105,10 @@ fun NoteEditorScreen(
   val recentWheelColors by viewModel.recentWheelColors.collectAsState()
   val recentNoteTintColors by viewModel.recentNoteTintColors.collectAsState()
   val allowScreenshotsInVault by viewModel.allowScreenshotsInVault.collectAsState()
+  val isReadModePagedPref by viewModel.isReadModePaged.collectAsState()
+  var isPagedReadMode by remember(isReadModePagedPref) { mutableStateOf(isReadModePagedPref) }
+  var currentReadPage by remember { mutableIntStateOf(0) }
+  var totalReadPages by remember { mutableIntStateOf(1) }
   val remoteConfig by viewModel.remoteConfig.collectAsState()
   val remoteControls = remoteConfig.remoteControls
 
@@ -511,6 +518,14 @@ fun NoteEditorScreen(
           isColoredNote = isColoredNote,
           enableSharing = enableSharing && !state.isViewOnce && !state.isReceivedProtected,
           findMatchCount = findMatches.size,
+          isPagedReadMode = isPagedReadMode,
+          currentReadPage = currentReadPage,
+          totalReadPages = totalReadPages,
+          onToggleReadViewMode = {
+            val next = !isPagedReadMode
+            isPagedReadMode = next
+            viewModel.setReadModePaged(next)
+          },
           musicLabel = topBarMusicLabel,
           isMusicPlaying = ambientMusicState.isPlaying,
           onToggleMusicPill = {
@@ -545,6 +560,11 @@ fun NoteEditorScreen(
           findQuery = state.findQuery,
           activeFindIndex = if (findMatches.isNotEmpty()) state.activeFindIndex else -1,
           isReadOnlyMode = state.isReadOnlyMode || state.isViewOnce || state.isReceivedProtected,
+          isPagedReadMode = isPagedReadMode,
+          onReadPageStateChanged = { pageIdx, pageCount ->
+            currentReadPage = pageIdx
+            totalReadPages = pageCount
+          },
           isViewOnce = state.isViewOnce,
           isReceivedNote = state.isReceivedNote,
           receivedAtMs = if (state.receivedAtMs > 0L) state.receivedAtMs else (state.note?.createdAt ?: 0L),

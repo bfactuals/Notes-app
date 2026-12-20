@@ -1,5 +1,6 @@
 package com.example.ui.screens
 
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.spring
@@ -8,6 +9,7 @@ import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -67,6 +69,10 @@ fun NoteEditorTopBar(
   isColoredNote: Boolean,
   enableSharing: Boolean = true,
   findMatchCount: Int,
+  isPagedReadMode: Boolean = false,
+  currentReadPage: Int = 0,
+  totalReadPages: Int = 1,
+  onToggleReadViewMode: () -> Unit = {},
   musicLabel: String = "",
   isMusicPlaying: Boolean = false,
   onToggleMusicPill: () -> Unit = {},
@@ -78,6 +84,10 @@ fun NoteEditorTopBar(
   NoteEditorTopBar(
     noteId = state.effectiveNoteId,
     isReadOnlyMode = state.isReadOnlyMode || state.isViewOnce || state.isReceivedProtected,
+    isPagedReadMode = isPagedReadMode,
+    currentReadPage = currentReadPage,
+    totalReadPages = totalReadPages,
+    onToggleReadViewMode = onToggleReadViewMode,
     isViewOnce = state.isViewOnce,
     isReceivedProtected = state.isReceivedProtected,
     isAnnotatingOverNote = state.isAnnotatingOverNote,
@@ -160,6 +170,10 @@ fun NoteEditorTopBar(
 fun NoteEditorTopBar(
   noteId: Long,
   isReadOnlyMode: Boolean,
+  isPagedReadMode: Boolean = false,
+  currentReadPage: Int = 0,
+  totalReadPages: Int = 1,
+  onToggleReadViewMode: () -> Unit = {},
   isViewOnce: Boolean = false,
   isReceivedProtected: Boolean = false,
   isAnnotatingOverNote: Boolean = false,
@@ -342,6 +356,8 @@ fun NoteEditorTopBar(
         enter = fadeIn(tween(150)),
         exit = fadeOut(tween(120))
       ) {
+        val safeTotal = totalReadPages.coerceAtLeast(1)
+        val safePage = (currentReadPage + 1).coerceIn(1, safeTotal)
         Row(
           modifier = Modifier
             .padding(end = 8.dp)
@@ -349,12 +365,42 @@ fun NoteEditorTopBar(
             .background(activePillBg)
             .tactilePress(scaleDown = 0.94f, hapticOnClick = true, onClick = onToggleReadOnlyMode)
             .padding(horizontal = 10.dp, vertical = 7.dp)
-            .testTag("read_mode_indicator_pill"),
+            .semantics {
+              contentDescription = if (isPagedReadMode) {
+                "Page $safePage of $safeTotal, tap to exit read mode"
+              } else {
+                "Read mode active, tap to exit"
+              }
+            }
+            .testTag(if (isPagedReadMode) "read_mode_page_indicator_pill" else "read_mode_indicator_pill"),
           verticalAlignment = Alignment.CenterVertically,
           horizontalArrangement = Arrangement.spacedBy(5.dp)
         ) {
-          VeilIcons.ReadBookOutline(tint = activeLabelTint, size = 15.dp)
-          Text("Read mode", style = VeilTextStyles.labelChip, color = activeLabelTint)
+          AnimatedContent(
+            targetState = isPagedReadMode,
+            transitionSpec = { fadeIn(tween(140)).togetherWith(fadeOut(tween(100))) },
+            label = "read_mode_topbar_pill"
+          ) { paged ->
+            if (paged) {
+              Text(
+                text = "$safePage / $safeTotal",
+                style = VeilTextStyles.labelChip.copy(
+                  fontWeight = FontWeight.SemiBold,
+                  fontFeatureSettings = "tnum"
+                ),
+                color = activeLabelTint,
+                maxLines = 1
+              )
+            } else {
+              Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(5.dp)
+              ) {
+                VeilIcons.ReadBookOutline(tint = activeLabelTint, size = 15.dp)
+                Text("Read mode", style = VeilTextStyles.labelChip, color = activeLabelTint)
+              }
+            }
+          }
         }
       }
 
@@ -423,45 +469,83 @@ fun NoteEditorTopBar(
       }
 
       if (!isAnnotatingOverNote && !isViewOnce && !isReceivedProtected) {
-        val pinShape = RoundedCornerShape(12.dp)
-        Box(
-          modifier = Modifier
-            .size(40.dp)
-            .clip(pinShape)
-            .background(if (isPinned) pinnedPillBg else tonalSurfaceColor)
-            .then(
-              if (!isPinned && isLightSurface) {
-                Modifier.border(1.dp, surfaceInk.copy(alpha = 0.08f), pinShape)
-              } else {
-                Modifier
+        val pillShape = RoundedCornerShape(12.dp)
+        if (isReadOnlyMode) {
+          Box(
+            modifier = Modifier
+              .size(40.dp)
+              .clip(pillShape)
+              .background(tonalSurfaceColor)
+              .then(
+                if (isLightSurface) {
+                  Modifier.border(1.dp, surfaceInk.copy(alpha = 0.08f), pillShape)
+                } else {
+                  Modifier
+                }
+              )
+              .tactilePress(scaleDown = 0.90f, hapticOnClick = true, onClick = onToggleReadViewMode)
+              .semantics {
+                contentDescription = if (isPagedReadMode) {
+                  "Switch to vertical scroll view"
+                } else {
+                  "Switch to swipeable pages view"
+                }
               }
-            )
-            .pointerInput(noteId) {
-              awaitEachGesture {
-                awaitFirstDown(requireUnconsumed = false)
-                var triggeredVault = false
-                val holdJob = scope.launch {
-                  delay(1500L)
-                  triggeredVault = true
-                  haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                  onStealthVaultHold()
-                }
-                val up = waitForUpOrCancellation()
-                holdJob.cancel()
-                if (!triggeredVault && up != null) {
-                  haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                  onTogglePin()
-                }
+              .testTag("editor_read_view_toggle_button"),
+            contentAlignment = Alignment.Center
+          ) {
+            AnimatedContent(
+              targetState = isPagedReadMode,
+              transitionSpec = { fadeIn(tween(140)).togetherWith(fadeOut(tween(100))) },
+              label = "read_view_toggle_icon"
+            ) { paged ->
+              if (paged) {
+                VeilIcons.VerticalScrollOutline(tint = surfaceInk, size = 20.dp)
+              } else {
+                VeilIcons.ReadBookOutline(tint = surfaceInk, size = 20.dp)
               }
             }
-            .semantics { contentDescription = if (isPinned) "Unpin note" else "Pin note" }
-            .testTag("editor_pin_button"),
-          contentAlignment = Alignment.Center
-        ) {
-          VeilIcons.Pin(
-            tint = if (isPinned) pinnedIconTint else surfaceInk,
-            size = 20.dp
-          )
+          }
+        } else {
+          Box(
+            modifier = Modifier
+              .size(40.dp)
+              .clip(pillShape)
+              .background(if (isPinned) pinnedPillBg else tonalSurfaceColor)
+              .then(
+                if (!isPinned && isLightSurface) {
+                  Modifier.border(1.dp, surfaceInk.copy(alpha = 0.08f), pillShape)
+                } else {
+                  Modifier
+                }
+              )
+              .pointerInput(noteId) {
+                awaitEachGesture {
+                  awaitFirstDown(requireUnconsumed = false)
+                  var triggeredVault = false
+                  val holdJob = scope.launch {
+                    delay(1500L)
+                    triggeredVault = true
+                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                    onStealthVaultHold()
+                  }
+                  val up = waitForUpOrCancellation()
+                  holdJob.cancel()
+                  if (!triggeredVault && up != null) {
+                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    onTogglePin()
+                  }
+                }
+              }
+              .semantics { contentDescription = if (isPinned) "Unpin note" else "Pin note" }
+              .testTag("editor_pin_button"),
+            contentAlignment = Alignment.Center
+          ) {
+            VeilIcons.Pin(
+              tint = if (isPinned) pinnedIconTint else surfaceInk,
+              size = 20.dp
+            )
+          }
         }
       }
     }

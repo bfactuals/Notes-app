@@ -17,8 +17,9 @@ android {
     applicationId = "com.aistudio.veil.kxmpzq"
     minSdk = 24
     targetSdk = 36
-    versionCode = 3
-    versionName = "1.2"
+    // CI (GitHub Actions) injects VERSION_CODE / VERSION_NAME for every release build.
+    versionCode = System.getenv("VERSION_CODE")?.trim()?.toIntOrNull() ?: 3
+    versionName = System.getenv("VERSION_NAME")?.trim()?.takeIf { it.isNotEmpty() } ?: "1.2"
     buildConfigField("boolean", "IS_PLAY_STORE", "false")
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
@@ -50,8 +51,19 @@ android {
     }
   }
 
-  val isBundleBuild = gradle.startParameter.taskNames.any {
-    it.contains("bundle", ignoreCase = true)
+  // Release APK builds are split per ABI: a lean arm64-v8a APK (+ optional universal APK).
+  val isReleaseApkBuild = gradle.startParameter.taskNames.any {
+    it.contains("assemble", ignoreCase = true) && it.contains("release", ignoreCase = true)
+  }
+  val buildUniversalApk = (project.findProperty("veil.universalApk") as String?)?.toBoolean() ?: true
+
+  splits {
+    abi {
+      isEnable = isReleaseApkBuild
+      reset()
+      include("arm64-v8a")
+      isUniversalApk = buildUniversalApk
+    }
   }
 
   buildTypes {
@@ -60,18 +72,16 @@ android {
       isMinifyEnabled = true
       isShrinkResources = true
       proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
-      if (!isBundleBuild) {
-        ndk {
-          abiFilters += listOf("arm64-v8a")
-        }
-      }
       // Do not remove or modify this signingConfig assignment. It is necessary for Android apps in
       // AI Studio.
       signingConfig = signingConfigs.getByName("release")
     }
     debug {
-      ndk {
-        abiFilters += listOf("arm64-v8a", "x86_64")
+      // ndk.abiFilters conflict with ABI splits, so only apply them when splits are off.
+      if (!isReleaseApkBuild) {
+        ndk {
+          abiFilters += listOf("arm64-v8a", "x86_64")
+        }
       }
       // Do not remove or modify this signingConfig assignment. It is necessary for Android apps in
       // AI Studio.

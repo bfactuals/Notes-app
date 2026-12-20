@@ -1470,4 +1470,32 @@ object VeilIcons {
       )
     }
   }
+
+  @Composable
+  fun VerticalScrollOutline(tint: Color, modifier: Modifier = Modifier, size: Dp = 21.dp) {
+    Canvas(modifier = modifier.size(size)) {
+      val s = this.size.width / 24f
+      val stroke = Stroke(width = 2.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
+      // Top chevron
+      val up = Path().apply {
+        moveTo(8.5f * s, 7.2f * s)
+        lineTo(12f * s, 3.8f * s)
+        lineTo(15.5f * s, 7.2f * s)
+      }
+      drawPath(up, tint, style = stroke)
+      // Center vertical scroll spine + horizontal lines
+      drawLine(tint, Offset(12f * s, 4.2f * s), Offset(12f * s, 19.8f * s), strokeWidth = stroke.width, cap = StrokeCap.Round)
+      drawLine(tint, Offset(5.5f * s, 10.5f * s), Offset(9.2f * s, 10.5f * s), strokeWidth = stroke.width, cap = StrokeCap.Round)
+      drawLine(tint, Offset(14.8f * s, 10.5f * s), Offset(18.5f * s, 10.5f * s), strokeWidth = stroke.width, cap = StrokeCap.Round)
+      drawLine(tint, Offset(5.5f * s, 13.8f * s), Offset(9.2f * s, 13.8f * s), strokeWidth = stroke.width, cap = StrokeCap.Round)
+      drawLine(tint, Offset(14.8f * s, 13.8f * s), Offset(18.5f * s, 13.8f * s), strokeWidth = stroke.width, cap = StrokeCap.Round)
+      // Bottom chevron
+      val down = Path().apply {
+        moveTo(8.5f * s, 16.8f * s)
+        lineTo(12f * s, 20.2f * s)
+        lineTo(15.5f * s, 16.8f * s)
+      }
+      drawPath(down, tint, style = stroke)
+    }
+  }
 }

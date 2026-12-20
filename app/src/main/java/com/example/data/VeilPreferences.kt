@@ -109,10 +109,12 @@ class VeilPreferences(private val context: Context) {
     val ALLOW_SCREENSHOTS_IN_VAULT = booleanPreferencesKey("allow_screenshots_in_vault")
     val FILTER_PILL_ORDER = stringPreferencesKey("filter_pill_order")
     val SAVED_SIGNATURE_JSON = stringPreferencesKey("saved_signature_json")
+    val READ_MODE_PAGED = booleanPreferencesKey("read_mode_paged")
 
     private const val PREF_LAUNCH_THEME = "veil_launch_theme"
     private const val KEY_LAUNCH_THEME_MODE = "mode"
     private const val KEY_FILTER_PILL_ORDER = "filter_pill_order"
+    private const val KEY_READ_MODE_PAGED = "read_mode_paged"
 
     fun readThemeModeSync(context: Context): String {
       return context.applicationContext
@@ -145,6 +147,20 @@ class VeilPreferences(private val context: Context) {
         .getSharedPreferences(PREF_LAUNCH_THEME, Context.MODE_PRIVATE)
         .edit()
         .putString(KEY_FILTER_PILL_ORDER, cleaned.joinToString("\n"))
+        .apply()
+    }
+
+    fun readReadModePagedSync(context: Context): Boolean {
+      return context.applicationContext
+        .getSharedPreferences(PREF_LAUNCH_THEME, Context.MODE_PRIVATE)
+        .getBoolean(KEY_READ_MODE_PAGED, false)
+    }
+
+    fun writeReadModePagedSync(context: Context, paged: Boolean) {
+      context.applicationContext
+        .getSharedPreferences(PREF_LAUNCH_THEME, Context.MODE_PRIVATE)
+        .edit()
+        .putBoolean(KEY_READ_MODE_PAGED, paged)
         .apply()
     }
   }
@@ -378,6 +394,10 @@ class VeilPreferences(private val context: Context) {
         NoteExtrasCodec.decodeStrokesArray(org.json.JSONArray(raw))
       }.getOrDefault(emptyList())
     }
+  }
+
+  val isReadModePaged: Flow<Boolean> = context.dataStore.data.map { prefs ->
+    prefs[READ_MODE_PAGED] ?: readReadModePagedSync(context)
   }
 
   suspend fun setThemeMode(mode: String) {
@@ -832,6 +852,13 @@ class VeilPreferences(private val context: Context) {
     val encoded = if (clean.isEmpty()) "" else NoteExtrasCodec.encodeStrokesArray(clean).toString()
     context.dataStore.edit { prefs ->
       prefs[SAVED_SIGNATURE_JSON] = encoded
+    }
+  }
+
+  suspend fun setReadModePaged(paged: Boolean) {
+    writeReadModePagedSync(context, paged)
+    context.dataStore.edit { prefs ->
+      prefs[READ_MODE_PAGED] = paged
     }
   }
 

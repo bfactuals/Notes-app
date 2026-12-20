@@ -136,7 +136,7 @@ fun PrivacyPolicyScreen(
           PolicySectionCard(
             title = "3. Android Permissions Breakdown",
             body = buildString {
-              append("• Internet (INTERNET): Used strictly for optional read-only fetches of app configuration (config.json) and release version info (version.json) from GitHub, loading optional creator QR/avatar images, and opening external URLs you tap. Your note content never touches the network.\n\n")
+              append("• Internet (INTERNET): Used strictly for optional read-only fetches of app configuration (config.json) and release version info (update.json) from GitHub, loading optional creator QR/avatar images, and opening external URLs you tap. Your note content never touches the network.\n\n")
               append("• Notifications (POST_NOTIFICATIONS): Requested only when you schedule a note reminder, Watch Later link alert, or pin a note to the notification shade.\n\n")
               append("• Vibration (VIBRATE): Powers subtle tactile haptic feedback (configurable in Settings).\n\n")
               append("• Biometric (USE_BIOMETRIC): Optional local lock for sensitive notes using Android's system BiometricPrompt. Biometric data stays inside your device hardware.\n\n")

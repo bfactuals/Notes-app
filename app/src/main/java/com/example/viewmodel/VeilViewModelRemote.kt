@@ -32,7 +32,7 @@ fun VeilViewModel.refreshRemoteData(force: Boolean = false, onFinished: ((Boolea
         }
       }
 
-      val verInfo = cfg.appUpdate.toRemoteVersionInfo() ?: remoteConfigRepository.fetchVersionInfo(force)
+      val verInfo = remoteConfigRepository.fetchVersionInfo(cfg)
       _remoteVersionInfo.value = verInfo
       evaluateVersionUpdate(verInfo, reopenIfOptional = force)
     } finally {

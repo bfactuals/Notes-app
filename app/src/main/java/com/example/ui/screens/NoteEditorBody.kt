@@ -116,6 +116,8 @@ fun NoteEditorBody(
   findQuery: String,
   activeFindIndex: Int,
   isReadOnlyMode: Boolean,
+  isPagedReadMode: Boolean = false,
+  onReadPageStateChanged: (currentPage: Int, totalPages: Int) -> Unit = { _, _ -> },
   isViewOnce: Boolean = false,
   isReceivedNote: Boolean = false,
   receivedAtMs: Long = 0L,
@@ -334,17 +336,75 @@ fun NoteEditorBody(
     val viewportHeight = maxHeight
     val centeredAudioMinHeight = (viewportHeight - 160.dp).coerceAtLeast(220.dp)
 
-    Box(
-      modifier = Modifier
-        .fillMaxSize()
-        .verticalScroll(state = scrollState, enabled = !isInlineGestureLocked && !isAnnotatingOverNote)
-        .pointerInput(Unit) {
-          detectTapGestures {
-            activeDiffPopover = null
-            latestDismissOverlays()
+    if (isReadOnlyMode && isPagedReadMode && !isAnnotatingOverNote && !isViewOnce && !isReceivedProtected) {
+      ReadModePagedContent(
+        title = title,
+        bodyBlocks = bodyBlocks,
+        showChecklist = showChecklist,
+        checklistItems = checklistItems,
+        moveTickedToBottom = moveTickedToBottom,
+        isViewOnce = isViewOnce,
+        isReceivedNote = isReceivedNote,
+        receivedAtMs = receivedAtMs,
+        isReceivedProtected = isReceivedProtected,
+        signature = signature,
+        isSignatureModified = isSignatureModified,
+        showInlineSignatureDiff = showInlineSignatureDiff,
+        inlineDiffMap = inlineDiffMap,
+        diffHighlightBg = diffHighlightBg,
+        onOpenSignatureDiff = onOpenSignatureDiff,
+        orderedImagePaths = orderedImagePaths,
+        imageCropBiases = imageCropBiases,
+        imagePans = imagePans,
+        onImageClick = onImageClick,
+        countdownBadge = countdownBadge,
+        reminderLabel = reminderLabel,
+        reminderIsPast = reminderIsPast,
+        isPinnedNotification = isPinnedNotification,
+        isBiometricLocked = isBiometricLocked,
+        assignedLabels = assignedLabels,
+        onCountdownClick = onCountdownClick,
+        onReminderClick = onReminderClick,
+        onPinnedNotifClick = onPinnedNotifClick,
+        onBiometricLockClick = onBiometricLockClick,
+        onLabelClick = onLabelClick,
+        showFindBar = showFindBar,
+        findQuery = findQuery,
+        activeFindIndex = activeFindIndex,
+        showInlineMusicCard = showInlineMusicCard,
+        attachedMusic = attachedMusic,
+        isMusicPlaying = isMusicPlaying,
+        onToggleMusicPlay = onToggleMusicPlay,
+        detectedUrls = detectedUrls,
+        onOpenUrl = onOpenUrl,
+        onCopyUrl = onCopyUrl,
+        onOpenScratchImageLightbox = onOpenScratchImageLightbox,
+        onToggleChecklistItem = onToggleChecklistItem,
+        onExpiredScratchCard = onExpiredScratchCard,
+        onUpdateScratchCard = onUpdateScratchCard,
+        onDeleteVoiceNote = onDeleteVoiceNote,
+        onDeleteCodeBlock = onDeleteCodeBlock,
+        onUpdateCodeBlock = onUpdateCodeBlock,
+        tonalSurfaceColor = tonalSurfaceColor,
+        noteContentInk = noteContentInk,
+        noteMutedInk = noteMutedInk,
+        isColoredNote = isColoredNote,
+        onActiveDiffPopoverChange = { activeDiffPopover = it },
+        onPageStateChanged = onReadPageStateChanged,
+        modifier = Modifier.fillMaxSize()
+      )
+    } else {
+      Box(
+        modifier = Modifier
+          .fillMaxSize()
+          .verticalScroll(state = scrollState, enabled = !isInlineGestureLocked && !isAnnotatingOverNote)
+          .pointerInput(Unit) {
+            detectTapGestures {
+              activeDiffPopover = null
+              latestDismissOverlays()
+            }
           }
-        }
-    ) {
+      ) {
       Column(
         modifier = Modifier
           .fillMaxWidth()
@@ -983,22 +1043,23 @@ fun NoteEditorBody(
 
       Spacer(modifier = Modifier.height(if (imeBottomPx > 0) 96.dp else 56.dp))
       }
-    }
+      }
 
-    NoteAnnotationOverlay(
-      strokes = overlayStrokes,
-      isAnnotating = isAnnotatingOverNote && !isReadOnlyMode,
-      scrollOffsetPx = scrollState.value,
-      selectedTool = selectedTool,
-      selectedStrokeStyle = selectedStrokeStyle,
-      selectedColorIndex = selectedColorIndex,
-      customColorArgb = customColorArgb,
-      strokeSizeDp = toolStrokeSizes[selectedTool] ?: selectedTool.defaultSize,
-      onGestureLockChanged = onInlineGestureLockChanged,
-      onDrawStart = onInlineDrawStart,
-      onAddStroke = onAddOverlayStroke,
-      modifier = Modifier.matchParentSize()
-    )
+      NoteAnnotationOverlay(
+        strokes = overlayStrokes,
+        isAnnotating = isAnnotatingOverNote && !isReadOnlyMode,
+        scrollOffsetPx = scrollState.value,
+        selectedTool = selectedTool,
+        selectedStrokeStyle = selectedStrokeStyle,
+        selectedColorIndex = selectedColorIndex,
+        customColorArgb = customColorArgb,
+        strokeSizeDp = toolStrokeSizes[selectedTool] ?: selectedTool.defaultSize,
+        onGestureLockChanged = onInlineGestureLockChanged,
+        onDrawStart = onInlineDrawStart,
+        onAddStroke = onAddOverlayStroke,
+        modifier = Modifier.matchParentSize()
+      )
+    }
 
     activeDiffPopover?.let { anchor ->
       WordDiffFloatingPopover(
@@ -1010,7 +1071,7 @@ fun NoteEditorBody(
 }
 
 @Composable
-private fun MetaChipPill(
+internal fun MetaChipPill(
   bg: Color,
   enabled: Boolean = true,
   onClick: () -> Unit,
@@ -1038,7 +1099,7 @@ private fun MetaChipPill(
 }
 
 @Composable
-private fun Modifier.observeTapWithoutConsuming(onTap: (Offset) -> Unit): Modifier {
+internal fun Modifier.observeTapWithoutConsuming(onTap: (Offset) -> Unit): Modifier {
   val latestOnTap by rememberUpdatedState(onTap)
   return pointerInput(Unit) {
     val touchSlop = viewConfiguration.touchSlop
@@ -1065,7 +1126,7 @@ private fun Modifier.observeTapWithoutConsuming(onTap: (Offset) -> Unit): Modifi
   }
 }
 
-private fun resolveTappedWordDiffAnchor(
+internal fun resolveTappedWordDiffAnchor(
   blockId: Long,
   diffSpans: List<WordDiffSpan>,
   tapOffset: Offset,
