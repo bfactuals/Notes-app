@@ -164,10 +164,17 @@ jobs:
           echo "ARM_SHA256=$(sha256sum "dist/Veil-v${VERSION_NAME}-arm64-v8a.apk" | cut -d' ' -f1)" >> "$GITHUB_ENV"
           ls -la dist
 
-      - name: Keep R8 mapping as a workflow artifact (for decoding crash stack traces)
+      - name: Upload APKs as workflow artifact
         uses: actions/upload-artifact@v4
         with:
-          name: r8-mapping-v${{ env.VERSION_NAME }}
+          name: Veil-v${{ env.VERSION_NAME }}-APK
+          path: dist/*.apk
+          retention-days: 30
+
+      - name: Keep R8 mapping (debug file for crash traces, NOT the app)
+        uses: actions/upload-artifact@v4
+        with:
+          name: zz-debug-r8-mapping-v${{ env.VERSION_NAME }}-not-apk
           path: app/build/outputs/mapping/release/mapping.txt
           retention-days: 90
 
@@ -226,6 +233,12 @@ jobs:
               --notes-file release-body.md \
               --latest
           fi
+          {
+            echo "## Veil v$VERSION_NAME published"
+            echo "- APK (arm64-v8a): https://github.com/$GITHUB_REPOSITORY/releases/download/$RELEASE_TAG/$ARM_APK"
+            echo "- Release page: https://github.com/$GITHUB_REPOSITORY/releases/tag/$RELEASE_TAG"
+            echo "- update.json: https://github.com/$GITHUB_REPOSITORY/releases/latest/download/update.json"
+          } >> "$GITHUB_STEP_SUMMARY"
 
       # Optional: keeps installs from before this change (which only read the Gist) updating too.
       # Needs a classic PAT with the "gist" scope saved as the GIST_TOKEN secret.
